@@ -20,7 +20,8 @@ test("sanitizeLogText redacts JWTs, Authorization headers and token JSON fields"
   const out = sanitizeLogText(input);
   assert.match(out, /raw \[JWT已脱敏\] tail/);
   assert.ok(!out.includes(jwt));
-  assert.match(out, /Authorization: Bearer \[已脱敏\]/);
+  assert.match(out, /Authorization: \[已脱敏\]/);
+  assert.ok(!out.includes("Bearer abc"));
   for (const secret of ["tok123", "acc456", "ref789", "oid", "cuid1", "13800138000", "pw", "sess"]) {
     assert.ok(!out.includes(`"${secret}"`), `leaked ${secret}`);
   }

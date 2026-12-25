@@ -9,19 +9,19 @@ export function sanitizeLogText(text, maxLength = 2000) {
   out = out.replace(/\r\n|\r|\n|\t/g, " ").replace(/[\u0000-\u001f\u007f]/g, " ");
   // JWTs
   out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[JWT已脱敏]");
-  // Authorization headers, including "Bearer xxx"
+  // Authorization headers, including "Bearer xxx"; drop the scheme and token.
   out = out.replace(
-    /\b(authorization)\b(\s*[:=]\s*)(bearer\s+)?([^\s",;&}]+)/gi,
-    (_match, key, sep, bearer) => `${key}${sep}${bearer ? "Bearer " : ""}${REDACTED}`,
+    /\b(authorization)\b(\s*[:=]\s*)(?:bearer\s+)?([^\s",;&}]+)/gi,
+    (_match, key, sep) => `${key}${sep}${REDACTED}`,
   );
   // JSON "key":"value" pairs
   out = out.replace(
     /("(?:token|access_token|refresh_token|sdk_openid|cuid|phone|mobile|password|passwd|secret|authorization|cookie|session)"\s*:\s*")[^"]*(")/gi,
     `$1${REDACTED}$2`,
   );
-  // key=value / key: value pairs in plain text
+  // key=value / key: value pairs in plain text; skip already-redacted values
   out = out.replace(
-    /\b(token|access_token|refresh_token|sdk_openid|cuid|phone|mobile|password|passwd|secret|authorization|cookie|session)\b(\s*[:=]\s*)("?)([^\s",;&}\]]+)\3/gi,
+    /\b(token|access_token|refresh_token|sdk_openid|cuid|phone|mobile|password|passwd|secret|authorization|cookie|session)\b(\s*[:=]\s*)("?)(?!\[已脱敏\])([^\s",;&}\]]+)\3/gi,
     (_match, key, sep, quote) => `${key}${sep}${quote}${REDACTED}${quote}`,
   );
   // Mainland China mobile numbers
