@@ -1,0 +1,17 @@
+{
+  "name": "cloud-wuwa-direct-experiment",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browserless experiment: phone-number login via the H5 web SDK, cloud dispatch, and direct Welink WebRTC stream relay",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node cli.mjs",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "werift": "0.29.4"
+  }
+}

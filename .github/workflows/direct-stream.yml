@@ -1,0 +1,51 @@
+name: direct-stream-test
+
+# 实验分支实验原型（experiment/direct-stream）的离线单元测试：
+# 只做语法检查和 node --test（不访问任何线上接口）。
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - experiment/direct-stream
+    paths:
+      - 'experiment/direct-stream/**'
+      - '.github/workflows/direct-stream.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: direct-stream-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: experiment/direct-stream
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --ignore-scripts --no-package-lock
+
+      - name: Syntax check
+        shell: bash
+        run: |
+          set -e
+          node --check cli.mjs
+          for f in src/*.mjs test/*.mjs; do
+            node --check "$f"
+          done
+          echo "syntax check ok"
+
+      - name: Unit tests (offline)
+        run: npm test
