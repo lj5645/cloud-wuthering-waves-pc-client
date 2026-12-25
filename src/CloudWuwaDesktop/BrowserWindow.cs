@@ -461,22 +461,18 @@ namespace CloudWuwaDesktop
                 }
                 _smokePending = false;
 
-                string url = _core != null ? _core.Source : string.Empty;
-                string version = WebViewEnvironment.VersionString;
                 if (e.IsSuccess)
                 {
-                    FinishSmoke(
-                        "init_ok=1\nnavigation_ok=1\nurl=" + OneLine(url) + "\ntitle=" + OneLine(Text) +
-                        "\nwebview2=" + OneLine(version) + "\nexit_code=0\n",
-                        0);
+                    _ = RunSmokeDomCheckAsync();
+                    return;
                 }
-                else
-                {
-                    FinishSmoke(
-                        "init_ok=1\nnavigation_ok=0\nerror=" + OneLine(e.WebErrorStatus.ToString()) +
-                        "\nurl=" + OneLine(url) + "\nwebview2=" + OneLine(version) + "\nexit_code=2\n",
-                        2);
-                }
+
+                string url = _core != null ? _core.Source : string.Empty;
+                string version = WebViewEnvironment.VersionString;
+                FinishSmoke(
+                    "init_ok=1\nnavigation_ok=0\nerror=" + OneLine(e.WebErrorStatus.ToString()) +
+                    "\nurl=" + OneLine(url) + "\nwebview2=" + OneLine(version) + "\nexit_code=2\n",
+                    2);
                 return;
             }
 
@@ -520,6 +516,53 @@ namespace CloudWuwaDesktop
             catch
             {
             }
+        }
+
+        private async Task RunSmokeDomCheckAsync()
+        {
+            string mounted = "false";
+            string hotkeys = "false";
+            try
+            {
+                // Wait for the Vite SPA to render anything into #app.
+                for (int i = 0; i < 30 && !_smokeDone && _core != null; i++)
+                {
+                    string result = await _core.ExecuteScriptAsync(
+                        "(function(){var e=document.querySelector('#app');return !!(e && e.children.length>0);})()");
+                    if (string.Equals(result, "true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mounted = "true";
+                        break;
+                    }
+                    await Task.Delay(500);
+                }
+
+                if (!_smokeDone && _core != null)
+                {
+                    string result = await _core.ExecuteScriptAsync("window.__cloudWuwaDesktopHotkeys === true");
+                    if (string.Equals(result, "true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hotkeys = "true";
+                    }
+                }
+            }
+            catch
+            {
+                // Leave the flags as false; the smoke result records what was confirmed.
+            }
+
+            if (_smokeDone)
+            {
+                return;
+            }
+
+            string url = _core != null ? _core.Source : string.Empty;
+            string version = WebViewEnvironment.VersionString;
+            FinishSmoke(
+                "init_ok=1\nnavigation_ok=1\napp_mounted=" + mounted + "\nhotkeys=" + hotkeys +
+                "\nurl=" + OneLine(url) + "\ntitle=" + OneLine(Text) +
+                "\nwebview2=" + OneLine(version) + "\nexit_code=0\n",
+                0);
         }
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)

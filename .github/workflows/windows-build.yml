@@ -89,13 +89,21 @@ jobs:
           if ($text -match 'init_ok=0' -or $text -match 'timeout=1') { throw "WebView2 smoke test failed (init or timeout)" }
           if ($text -notmatch 'init_ok=1') { throw "smoke result missing init_ok=1" }
           if ($text -notmatch 'navigation_ok=1') { Write-Warning "site navigation failed in CI smoke (initialization succeeded); see result above" }
+          if ($text -notmatch 'app_mounted=true') { throw "SPA mount check failed (#app has no rendered content)" }
+          if ($text -notmatch 'hotkeys=true') { throw "hotkey script injection check failed" }
 
           $wv = ''
           if ($text -match 'webview2=([^\r\n]+)') { $wv = $Matches[1].Trim() }
           $nav = 'unknown'
           if ($text -match 'navigation_ok=(\d)') { $nav = $Matches[1] }
+          $mount = 'unknown'
+          if ($text -match 'app_mounted=(true|false)') { $mount = $Matches[1] }
+          $hk = 'unknown'
+          if ($text -match 'hotkeys=(true|false)') { $hk = $Matches[1] }
           "SMOKE_WEBVIEW2=$wv" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "SMOKE_NAV=$nav" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SMOKE_MOUNT=$mount" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SMOKE_HOTKEYS=$hk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Package zip and checksums
         shell: pwsh
@@ -141,7 +149,7 @@ jobs:
 
           - commit: ${{ github.sha }}
           - workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          - smoke: WebView2 $env:SMOKE_WEBVIEW2, navigation_ok=$env:SMOKE_NAV
+          - smoke: WebView2 $env:SMOKE_WEBVIEW2, navigation_ok=$env:SMOKE_NAV, app_mounted=$env:SMOKE_MOUNT, hotkeys=$env:SMOKE_HOTKEYS
           - exe md5: $env:EXE_MD5
           - zip md5: $env:ZIP_MD5
 
@@ -156,7 +164,7 @@ jobs:
           @(
             "## 构建完成 v$env:APP_VER"
             ""
-            "- smoke: init_ok=1, navigation_ok=$env:SMOKE_NAV, WebView2 ``$env:SMOKE_WEBVIEW2``"
+            "- smoke: init_ok=1, navigation_ok=$env:SMOKE_NAV, app_mounted=$env:SMOKE_MOUNT, hotkeys=$env:SMOKE_HOTKEYS, WebView2 ``$env:SMOKE_WEBVIEW2``"
             "- exe MD5: ``$env:EXE_MD5``"
             "- zip MD5: ``$env:ZIP_MD5``"
             "- 下载: ${{ github.server_url }}/${{ github.repository }}/releases/download/$tag/$env:ZIP_NAME"
