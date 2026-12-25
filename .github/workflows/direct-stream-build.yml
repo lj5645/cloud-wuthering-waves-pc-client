@@ -42,6 +42,7 @@ jobs:
 
       - name: Build portable Windows x64 zip
         shell: pwsh
+        working-directory: .
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path (Get-Location) 'experiment/direct-stream'
@@ -100,6 +101,7 @@ jobs:
 
       - name: Publish rolling prerelease (direct-stream-latest)
         shell: pwsh
+        working-directory: .
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
