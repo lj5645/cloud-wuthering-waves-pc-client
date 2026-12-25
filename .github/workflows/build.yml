@@ -55,6 +55,7 @@ jobs:
           if ($text -notmatch 'gamepad_api=true') { throw "Gamepad API check failed" }
           if ($text -notmatch 'menu_ok=true') { throw "window menu check failed" }
           if ($text -notmatch 'data_dir_ok=true') { throw "portable data dir check failed" }
+          if ($text -notmatch 'fullscreen_ok=true') { throw "fullscreen enter/exit check failed" }
           if ($text -notmatch 'content_size=1920x1080') { throw "fixed content size check failed" }
           if ($text -notmatch 'resolution_tiers_ok=true') { throw "fixed resolution tier check failed" }
           $expectedTiers = 'resolution_tiers=720p:1280x720,900p:1600x900,1080p:1920x1080,1200p:1920x1200,2160x1440:2160x1440,1440p:2560x1440,3440x1440:3440x1440,2160p:3840x2160'
@@ -145,6 +146,10 @@ jobs:
           fi
           if ! grep -q 'data_dir_ok=true' "$out"; then
             echo "portable data dir check failed"
+            exit 1
+          fi
+          if ! grep -q 'fullscreen_ok=true' "$out"; then
+            echo "fullscreen enter/exit check failed"
             exit 1
           fi
           if ! grep -q 'content_size=1920x1080' "$out"; then

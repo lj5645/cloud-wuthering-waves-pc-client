@@ -139,6 +139,7 @@ app_mounted=true
 gamepad_api=true
 menu_ok=true
 data_dir_ok=true
+fullscreen_ok=true
 user_data=...
 url=...
 title=...
@@ -154,13 +155,16 @@ exit_code=0
 ```
 
 CI 要求进程退出码为 0，且 `init_ok=1`、`navigation_ok=1`、`app_mounted=true`、
-`gamepad_api=true`、`menu_ok=true`、`data_dir_ok=true`、`content_size=1920x1080`、
+`gamepad_api=true`、`menu_ok=true`、`data_dir_ok=true`、`fullscreen_ok=true`、
+`content_size=1920x1080`、
 `resolution_tiers_ok=true`，并核对 `resolution_tiers` 与全部 8 档字面值一致
 （冒烟会先给窗口挂上菜单栏，再依次切到全部 8 档并核对内容区实际尺寸（DIP），
 同时检查「分辨率」子菜单为 8 个单选项（当前 1080P 选中）+ 分隔线 + 未勾选的
 「全屏」复选框，且「刷新页面」紧邻「分辨率」之后，并核对 `userData` 位于
-主程序同目录的 `data`），出现 `init_ok=0`、`timeout=1` 或非零退出码即失败。
-冒烟不点击菜单，菜单点击交互（含全屏进出）、刷新按钮实际重载、登录弹窗、
+主程序同目录的 `data`；随后通过窗口辅助函数进入原生全屏，再切回当前档位，
+核对已退出全屏且内容区恢复该档位尺寸），出现 `init_ok=0`、`timeout=1` 或
+非零退出码即失败。
+冒烟不点击菜单，菜单点击交互、Alt 唤出菜单栏、刷新按钮实际重载、登录弹窗、
 云游戏串流、实体手柄、单实例等仍需实机验证。
 
 本地开发（非 CI 构建）参考：`npm ci`、`npm start`、`npm run smoke`、
