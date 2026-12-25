@@ -8,6 +8,7 @@ import {
   MOUSE_BUTTON_ACTIONS,
   clampMovementDelta,
   clampNumber,
+  computeVideoContentRect,
   createMouseState,
   encodeCoordinatePos,
   encodeCtrlMsg,
@@ -427,4 +428,87 @@ test("updateMouseState falls back to state dimensions when input omits them", ()
   assert.equal(state.gameHeight, 360);
   assert.equal(state.cursorX, 325);
   assert.equal(state.cursorY, 185);
+});
+
+test("computeVideoContentRect keeps a matching rect unchanged", () => {
+  assert.deepEqual(
+    computeVideoContentRect({
+      rectLeft: 20,
+      rectTop: 30,
+      rectWidth: 1920,
+      rectHeight: 1080,
+      videoWidth: 1920,
+      videoHeight: 1080,
+    }),
+    { left: 20, top: 30, width: 1920, height: 1080 },
+  );
+});
+
+test("computeVideoContentRect removes object-fit contain letterbox bars", () => {
+  // 16:9 video inside a 16:10 box: 50px bars top and bottom.
+  assert.deepEqual(
+    computeVideoContentRect({
+      rectLeft: 100,
+      rectTop: 50,
+      rectWidth: 1600,
+      rectHeight: 1000,
+      videoWidth: 1280,
+      videoHeight: 720,
+    }),
+    { left: 100, top: 100, width: 1600, height: 900 },
+  );
+  // Square box: pillarbox-equivalent top/bottom letterbox bars.
+  assert.deepEqual(
+    computeVideoContentRect({
+      rectLeft: 0,
+      rectTop: 0,
+      rectWidth: 1000,
+      rectHeight: 1000,
+      videoWidth: 1600,
+      videoHeight: 900,
+    }),
+    { left: 0, top: 218.75, width: 1000, height: 562.5 },
+  );
+  // Missing video dimensions falls back to the element rect.
+  assert.deepEqual(
+    computeVideoContentRect({ rectLeft: 5, rectTop: 6, rectWidth: 800, rectHeight: 600 }),
+    { left: 5, top: 6, width: 800, height: 600 },
+  );
+  assert.deepEqual(computeVideoContentRect(), { left: 0, top: 0, width: 0, height: 0 });
+});
+
+test("click-seeded unlocked mapping carries into pointer-locked movement", () => {
+  const content = computeVideoContentRect({
+    rectLeft: 0,
+    rectTop: 0,
+    rectWidth: 1000,
+    rectHeight: 1000,
+    videoWidth: 1600,
+    videoHeight: 900,
+  });
+  let state = updateMouseState(createMouseState(1920, 1080), {
+    gameWidth: 1920,
+    gameHeight: 1080,
+    rectWidth: content.width,
+    rectHeight: content.height,
+    rectLeft: content.left,
+    rectTop: content.top,
+    clientX: 500,
+    clientY: 500,
+    pointerLocked: false,
+  });
+  assert.equal(state.cursorX, 960);
+  assert.equal(state.cursorY, 540);
+
+  state = updateMouseState(state, {
+    gameWidth: 1920,
+    gameHeight: 1080,
+    rectWidth: content.width,
+    rectHeight: content.height,
+    movementX: 10,
+    movementY: -5,
+    pointerLocked: true,
+  });
+  assert.equal(state.cursorX, 979);
+  assert.equal(state.cursorY, 531);
 });

@@ -5,6 +5,9 @@
 import { WELINK, HEARTBEAT_BYTES, EXIT_BYTES } from "../src/constants.mjs";
 import {
   buildBusinessDataConfirmCmdBytes,
+  buildChannelTypeCmdBytes,
+  buildInterceptAppCmdBytes,
+  buildLocalImCmdBytes,
   buildPackedDataCmdBytes,
   buildSdpInfoBrowser,
   decodeSimpleCmdBytes,
@@ -15,6 +18,7 @@ import {
 } from "../src/browser-protocol.mjs";
 import {
   INPUT_STATE,
+  computeVideoContentRect,
   createMouseState,
   encodeCtrlMsg,
   keyboardEntry,
@@ -664,7 +668,10 @@ function setStageLogOpen(open) {
   const next = Boolean(open);
   ui.stageLogPanel.hidden = !next;
   if (ui.btnStageLog) ui.btnStageLog.textContent = next ? "收起日志" : "运行日志";
-  if (next) renderLogViews();
+  if (next) {
+    renderLogViews();
+    if (runtime) releaseAllInputs(runtime);
+  }
 }
 
 function updateStreamingWaitingOverlay(title, message) {
@@ -681,20 +688,28 @@ function refreshStageStatus(rt) {
   else parts.push("等待画面");
   if (!rt.dcOpen) parts.push("等待数据通道");
   else if (locked) parts.push("键鼠已锁定");
-  else parts.push("点击画面启用键鼠");
+  else if (rt.cursorStatus === "show") parts.push("游戏光标模式");
+  else parts.push("点击画面锁定键鼠");
   ui.stageStatus.textContent = parts.join(" · ");
   const showHint = Boolean(rt.videoPlaying && rt.dcOpen);
   ui.inputHint.hidden = !showHint;
   if (showHint) {
     ui.inputHint.textContent = locked
       ? "键鼠已锁定 · 按 Esc 释放鼠标 · F11 全屏"
-      : "点击画面锁定鼠标和键盘 · Esc 释放鼠标 · F11 全屏";
+      : rt.cursorStatus === "show"
+        ? "游戏显示光标：直接点击/拖动画面 · 「锁定键鼠」可强制锁定 · F11 全屏"
+        : "点击画面锁定鼠标和键盘（未锁定时也会发送键鼠） · Esc 释放 · F11 全屏";
   }
 }
 
 function cleanupStageUi() {
   try {
     if (document.pointerLockElement) document.exitPointerLock();
+  } catch {
+    // ignore
+  }
+  try {
+    ui.gameVideo.style.cursor = "";
   } catch {
     // ignore
   }
@@ -727,6 +742,10 @@ function cancelledError() {
   return err;
 }
 
+function createInputStats() {
+  return { counts: {}, total: 0, bytes: 0, pending: false, firstLogged: false };
+}
+
 function createRuntime(options, sdkData, target) {
   return {
     options,
@@ -740,17 +759,35 @@ function createRuntime(options, sdkData, target) {
     dcOpen: false,
     remoteSet: false,
     packedDataSent: false,
+    localImSent: false,
+    channelTypeSent: false,
+    interceptAppSent: false,
     readyTimer: null,
     heartbeatTimer: null,
+    inputStatsTimer: null,
+    cursorExitTimer: null,
     readyLogged: false,
     keepLiveLogged: false,
     heartbeatAckLogged: false,
+    noInputNotifyLogged: false,
+    noInputNotifyCount: 0,
+    noInputNotifyRet: false,
     rejectSignal: null,
     mouseState: createMouseState(options.width, options.height),
     pressedKeys: new Map(),
     pressedButtons: new Set(),
     mouseRaf: 0,
     pendingMouse: null,
+    pointerLocked: false,
+    pointerLockPending: false,
+    pointerLockPendingAt: 0,
+    cursorStatus: "",
+    cursorIconUrl: "",
+    cursorXHotspot: 0,
+    cursorYHotspot: 0,
+    cursorUnknownLogged: false,
+    serverNoteSeen: new Set(),
+    unknownCmdSeen: new Set(),
     videoTrack: null,
     audioTrack: null,
     videoPlaying: false,
@@ -762,6 +799,7 @@ function createRuntime(options, sdkData, target) {
     lastStats: null,
     lastStatsAt: 0,
     playingStatsLogged: false,
+    inputStats: createInputStats(),
   };
 }
 
@@ -779,6 +817,20 @@ function canCaptureInput(rt) {
   );
 }
 
+function isStageLogDrawerOpen() {
+  return Boolean(ui.stageLogPanel && !ui.stageLogPanel.hidden);
+}
+
+function canSendGameInput(rt) {
+  return Boolean(
+    rt &&
+      !rt.closed &&
+      rt.videoPlaying &&
+      canCaptureInput(rt) &&
+      !isStageLogDrawerOpen(),
+  );
+}
+
 function sendDcBytes(rt, bytes) {
   if (!rt || rt.closed || !rt.dc || rt.dc.readyState !== "open") return false;
   try {
@@ -787,6 +839,123 @@ function sendDcBytes(rt, bytes) {
   } catch (err) {
     logLine(`数据通道发送失败：${err?.message || err}`);
     return false;
+  }
+}
+
+function flushInputStats(rt) {
+  if (!rt || rt.closed || !isRuntimeActive(rt)) return;
+  const stats = rt.inputStats;
+  if (!stats || !stats.pending) return;
+  const c = stats.counts || {};
+  const labels = [
+    ["keyDown", "按键↓"],
+    ["keyUp", "按键↑"],
+    ["mouseDown", "鼠标↓"],
+    ["mouseUp", "鼠标↑"],
+    ["mouseMove", "移动"],
+    ["mouseWheel", "滚轮"],
+    ["release", "释放"],
+  ];
+  const parts = [];
+  for (const [key, label] of labels) {
+    const count = Number(c[key]) || 0;
+    if (count > 0) parts.push(`${label}${count}`);
+    if (key in c) c[key] = 0;
+  }
+  stats.pending = false;
+  if (parts.length === 0) return;
+  const locked = document.pointerLockElement === ui.gameVideo ? "是" : "否";
+  logLine(
+    `键鼠输入已发送（最近 5 秒）：${parts.join(" ")}；累计 ${stats.total} 包/${stats.bytes}B；` +
+      `指针锁定=${locked}，云端光标=${rt.cursorStatus || "未知"}`,
+  );
+}
+
+function noteInputSent(rt, kind, byteLength = 0) {
+  if (!rt || rt.closed) return;
+  const stats = (rt.inputStats ||= createInputStats());
+  stats.counts[kind] = (Number(stats.counts[kind]) || 0) + 1;
+  stats.total += 1;
+  stats.bytes += Number(byteLength) || 0;
+  stats.pending = true;
+  if (rt.noInputNotifyRet) {
+    rt.noInputNotifyRet = false;
+    logLine("已重新发送用户输入（此前云端提示 NoInputNotify）");
+  }
+  if (!stats.firstLogged) {
+    stats.firstLogged = true;
+    logLine("已开始向云端发送键鼠输入（CtrlMsg）");
+  }
+  if (!rt.inputStatsTimer) {
+    rt.inputStatsTimer = setInterval(() => flushInputStats(rt), 5000);
+  }
+}
+
+function sendInputEntries(rt, entries, kind) {
+  let bytes;
+  try {
+    bytes = encodeCtrlMsg(entries);
+  } catch (err) {
+    logLine(`编码键鼠输入失败：${String(err?.message || err).slice(0, 120)}`);
+    return false;
+  }
+  if (!sendDcBytes(rt, bytes)) return false;
+  noteInputSent(rt, kind, bytes.length);
+  return true;
+}
+
+function getGameVideoContentRect() {
+  const el = ui.gameVideo;
+  if (!el) return { left: 0, top: 0, width: 0, height: 0 };
+  const rect = el.getBoundingClientRect();
+  return computeVideoContentRect({
+    rectLeft: rect.left,
+    rectTop: rect.top,
+    rectWidth: rect.width,
+    rectHeight: rect.height,
+    videoWidth: el.videoWidth,
+    videoHeight: el.videoHeight,
+  });
+}
+
+function updateMouseFromEvent(rt, event, pointerLocked) {
+  const rect = getGameVideoContentRect();
+  const next = updateMouseState(rt.mouseState, {
+    gameWidth: rt.options.width,
+    gameHeight: rt.options.height,
+    rectWidth: rect.width,
+    rectHeight: rect.height,
+    rectLeft: rect.left,
+    rectTop: rect.top,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    movementX: event.movementX,
+    movementY: event.movementY,
+    pointerLocked: Boolean(pointerLocked),
+  });
+  rt.mouseState = next;
+  return next;
+}
+
+function applyGameCursorStyle(rt) {
+  const el = ui.gameVideo;
+  if (!el) return;
+  try {
+    if (
+      rt &&
+      rt.cursorStatus === "show" &&
+      rt.cursorIconUrl &&
+      /^data:image\/x-icon;base64,[A-Za-z0-9+/=]+$/.test(rt.cursorIconUrl)
+    ) {
+      el.style.cursor =
+        `url("${rt.cursorIconUrl}") ${Number(rt.cursorXHotspot) || 0} ${Number(rt.cursorYHotspot) || 0}, auto`;
+    } else if (rt && rt.cursorStatus === "show") {
+      el.style.cursor = "default";
+    } else {
+      el.style.cursor = "";
+    }
+  } catch {
+    // ignore cursor style failures
   }
 }
 
@@ -820,7 +989,9 @@ function releaseAllInputs(rt) {
   rt.pressedButtons.clear();
   if (entries.length > 0 && rt.dc && rt.dc.readyState === "open") {
     try {
-      rt.dc.send(encodeCtrlMsg(entries));
+      const bytes = encodeCtrlMsg(entries);
+      rt.dc.send(bytes);
+      noteInputSent(rt, "release", bytes.length);
     } catch {
       // ignore release send failures while tearing down
     }
@@ -857,11 +1028,20 @@ function closeRuntime(rt, { sendExit = true } = {}) {
     clearInterval(rt.heartbeatTimer);
     rt.heartbeatTimer = null;
   }
+  if (rt.inputStatsTimer) {
+    clearInterval(rt.inputStatsTimer);
+    rt.inputStatsTimer = null;
+  }
+  if (rt.cursorExitTimer) {
+    clearTimeout(rt.cursorExitTimer);
+    rt.cursorExitTimer = null;
+  }
   if (rt.mouseRaf) {
     cancelAnimationFrame(rt.mouseRaf);
     rt.mouseRaf = 0;
   }
   rt.pendingMouse = null;
+  rt.pointerLockPending = false;
 
   const dc = rt.dc;
   const remoteDc = rt.remoteDc;
@@ -1027,6 +1207,39 @@ function sendPackedDataResponse(rt) {
     logLine("云端请求 PackedData，但下发的 sdkData 缺少 packedData 字段");
     return;
   }
+  // Official protoVersion handler order: LocalIm -> ChannelType -> PackedData.
+  // LocalIm/ChannelType register this DataChannel as the active main channel
+  // with the GS; sending only PackedData left input/game routing uninitialized.
+  if (!rt.localImSent) {
+    let localIm;
+    try {
+      localIm = buildLocalImCmdBytes();
+    } catch (err) {
+      logLine(`构造 LocalIm 失败：${err?.message || err}`);
+      return;
+    }
+    if (!sendDcBytes(rt, localIm)) {
+      logLine("发送 LocalIm 失败，暂不发送 PackedData");
+      return;
+    }
+    rt.localImSent = true;
+    logLine("已发送 LocalIm（本地数据通道握手）");
+  }
+  if (!rt.channelTypeSent) {
+    let channelType;
+    try {
+      channelType = buildChannelTypeCmdBytes();
+    } catch (err) {
+      logLine(`构造 ChannelType 失败：${err?.message || err}`);
+      return;
+    }
+    if (!sendDcBytes(rt, channelType)) {
+      logLine("发送 ChannelType 失败，暂不发送 PackedData");
+      return;
+    }
+    rt.channelTypeSent = true;
+    logLine("已发送 ChannelType（注册主通道 501500001）");
+  }
   const sdpInfo = buildSdpInfoBrowser(rt.sdkData, {
     width: rt.options.width,
     height: rt.options.height,
@@ -1053,6 +1266,74 @@ function sendPackedDataResponse(rt) {
     });
     refreshStageStatus(rt);
   }
+}
+
+function maybeSendInterceptApp(rt) {
+  if (!rt || rt.closed || rt.interceptAppSent) return false;
+  if (!rt.dc || rt.dc.readyState !== "open") return false;
+  let cmd;
+  try {
+    cmd = buildInterceptAppCmdBytes();
+  } catch (err) {
+    logLine(`构造 intercept_app 失败：${err?.message || err}`);
+    return false;
+  }
+  if (!sendDcBytes(rt, cmd)) return false;
+  rt.interceptAppSent = true;
+  logLine("已发送 intercept_app（首帧通知云端）");
+  return true;
+}
+
+function handleCursorCommand(rt, result) {
+  if (!rt || rt.closed) return;
+  const status = result?.status === "show" || result?.status === "hide" ? result.status : "";
+  if (!status) {
+    if (!rt.cursorUnknownLogged) {
+      rt.cursorUnknownLogged = true;
+      logLine("收到未知状态的 OnCursorData（既非 show 也非 hide），已忽略");
+    }
+    return;
+  }
+  const prev = rt.cursorStatus;
+  const iconChanged =
+    status === "show" && String(result.icon || "") !== String(rt.cursorIconUrl || "");
+  rt.cursorStatus = status;
+  if (status === "show") {
+    rt.cursorIconUrl = String(result.icon || "");
+    rt.cursorXHotspot = Number(result.xHotspot) || 0;
+    rt.cursorYHotspot = Number(result.yHotspot) || 0;
+  }
+  applyGameCursorStyle(rt);
+  if (prev !== status || iconChanged) {
+    if (status === "show") {
+      logLine(
+        rt.cursorIconUrl
+          ? `云端光标模式：显示（自定义光标 hotspot=${rt.cursorXHotspot},${rt.cursorYHotspot}）`
+          : "云端光标模式：显示（系统光标）",
+      );
+    } else {
+      logLine("云端光标模式：隐藏（键鼠操作游戏画面）");
+    }
+  }
+  if (status === "show") {
+    if (document.pointerLockElement === ui.gameVideo) {
+      if (rt.cursorExitTimer) clearTimeout(rt.cursorExitTimer);
+      rt.cursorExitTimer = setTimeout(() => {
+        rt.cursorExitTimer = null;
+        if (!isRuntimeActive(rt) || rt.cursorStatus !== "show") return;
+        try {
+          document.exitPointerLock();
+        } catch {
+          // ignore
+        }
+      }, 0);
+    }
+  } else if (prev !== "hide") {
+    if (canSendGameInput(rt) && document.pointerLockElement !== ui.gameVideo) {
+      requestGamePointerLock({ auto: true });
+    }
+  }
+  refreshStageStatus(rt);
 }
 
 function handleServerData(rt, data) {
@@ -1086,9 +1367,41 @@ function handleServerData(rt, data) {
   const result = interpretServerCommand(msg);
   switch (result.action) {
     case "packedData":
-      if (rt.packedDataSent) break;
-      logLine("收到云端 protoVersion，正在按官方流程发送 PackedData（SDPInfo）");
+      rt.protoVersionCount = (Number(rt.protoVersionCount) || 0) + 1;
+      if (rt.packedDataSent) {
+        if (!rt.repeatedProtoVersionLogged) {
+          rt.repeatedProtoVersionLogged = true;
+          logLine(
+            `云端再次下发 protoVersion（第 ${rt.protoVersionCount} 次），PackedData 已发送，本版暂不重复发送`,
+          );
+        }
+        break;
+      }
+      logLine("收到云端 protoVersion，正在按官方流程发送 LocalIm / ChannelType / PackedData（SDPInfo）");
       sendPackedDataResponse(rt);
+      break;
+    case "cursor":
+      handleCursorCommand(rt, result);
+      break;
+    case "no_input_notify":
+      rt.noInputNotifyCount = (Number(rt.noInputNotifyCount) || 0) + 1;
+      rt.noInputNotifyRet = true;
+      if (!rt.noInputNotifyLogged) {
+        rt.noInputNotifyLogged = true;
+        logLine(
+          `云端提示长时间无输入（NoInputNotify time=${result.noInputTime || "?"} total=${result.noInputTotal || "?"}）；下次输入将自动恢复`,
+        );
+      }
+      break;
+    case "server_note": {
+      const key = `${result.cmd}:${result.detail || ""}`;
+      if (!rt.serverNoteSeen.has(key)) {
+        rt.serverNoteSeen.add(key);
+        logLine(`云端通知 ${result.cmd}${result.detail ? `：${result.detail}` : ""}`);
+      }
+      break;
+    }
+    case "ignore":
       break;
     case "confirm": {
       if (sendDcBytes(rt, buildBusinessDataConfirmCmdBytes(result.arg))) {
@@ -1154,7 +1467,13 @@ function handleServerData(rt, data) {
       handleServerExit(rt, result);
       break;
     default:
-      if (msg.cmd) logLine(`未处理的云端命令：${String(msg.cmd).slice(0, 100)}`);
+      if (msg.cmd) {
+        const key = String(msg.cmd).slice(0, 100);
+        if (!rt.unknownCmdSeen.has(key)) {
+          rt.unknownCmdSeen.add(key);
+          logLine(`未处理的云端命令：${key}`);
+        }
+      }
       break;
   }
 }
@@ -1166,6 +1485,7 @@ function setupDataChannel(rt, dc) {
     logLine("本机数据通道 welink 已打开");
     startHeartbeatLoop(rt);
     maybeStartReadyLoop(rt);
+    if (rt.videoPlaying) maybeSendInterceptApp(rt);
     refreshStageStatus(rt);
   };
   dc.onclose = () => {
@@ -1245,10 +1565,13 @@ function mediaNote(rt, key, text) {
 function rtcStatusPlain(rt) {
   if (!rt || !rt.pc) return "pc=unavailable";
   const pc = rt.pc;
+  const locked = document.pointerLockElement === ui.gameVideo ? "yes" : "no";
   return (
     `conn=${pc.connectionState || "?"} ice=${pc.iceConnectionState || "?"} ` +
     `gather=${pc.iceGatheringState || "?"} sig=${pc.signalingState || "?"} ` +
-    `dc=${rt.dc?.readyState || "none"} remoteDc=${rt.remoteDc?.readyState || "none"} localCand=${rt.localCandidateCount || 0}`
+    `dc=${rt.dc?.readyState || "none"} remoteDc=${rt.remoteDc?.readyState || "none"} localCand=${rt.localCandidateCount || 0} ` +
+    `lock=${locked} cursor=${rt.cursorStatus || "unknown"} localIm=${rt.localImSent ? "yes" : "no"} ` +
+    `channelType=${rt.channelTypeSent ? "yes" : "no"} intercept=${rt.interceptAppSent ? "yes" : "no"}`
   );
 }
 
@@ -1845,19 +2168,57 @@ async function stopGame(reason = "已停止游戏") {
 // Game input (legacy Welink CtrlMsg protocol)
 // ---------------------------------------------------------------------------
 
-function requestGamePointerLock() {
+function notePointerLockError(rt, detail) {
+  if (rt) {
+    rt.pointerLockPending = false;
+    const now = Date.now();
+    if (rt.lastPointerLockErrorAt && now - rt.lastPointerLockErrorAt < 3000) return;
+    rt.lastPointerLockErrorAt = now;
+  }
+  logLine(detail ? `请求锁定鼠标失败：${detail}` : "浏览器拒绝了鼠标锁定请求");
+}
+
+function requestGamePointerLock(options = {}) {
   const rt = runtime;
-  if (!rt || rt.closed) return;
-  if (document.pointerLockElement === ui.gameVideo) return;
-  if (!rt.videoPlaying) return;
+  if (!rt || rt.closed || !isRuntimeActive(rt)) return false;
+  const force = Boolean(options?.force);
+  if (document.pointerLockElement === ui.gameVideo) return false;
+  if (!rt.videoPlaying || !canCaptureInput(rt)) return false;
+  if (!force && rt.cursorStatus === "show") return false;
+  if (isStageLogDrawerOpen()) return false;
+  const now = Date.now();
+  if (rt.pointerLockPending && now - Number(rt.pointerLockPendingAt || 0) < 1500) return false;
+  rt.pointerLockPending = true;
+  rt.pointerLockPendingAt = now;
+  setTimeout(() => {
+    if (rt.pointerLockPending && rt.pointerLockPendingAt === now) {
+      rt.pointerLockPending = false;
+    }
+  }, 1600);
   try {
     const result = ui.gameVideo.requestPointerLock();
-    if (result && typeof result.catch === "function") {
-      result.catch((err) => logLine(`请求锁定鼠标失败：${err?.message || err}`));
+    if (result && typeof result.then === "function") {
+      result.then(
+        () => {},
+        (err) => notePointerLockError(rt, err?.message || String(err)),
+      );
+    } else if (result && typeof result.catch === "function") {
+      result.catch((err) => notePointerLockError(rt, err?.message || String(err)));
     }
   } catch (err) {
-    logLine(`请求锁定鼠标失败：${err?.message || err}`);
+    notePointerLockError(rt, err?.message || String(err));
   }
+  return true;
+}
+
+function isStageUiEventTarget(target) {
+  if (!(target instanceof Element)) return false;
+  if (target === ui.gameVideo) return false;
+  return Boolean(
+    target.closest(
+      "button, a, input, textarea, select, [contenteditable='true'], .stage-log-panel, .stage-overlay, .stage-toolbar",
+    ),
+  );
 }
 
 function keyIdForEvent(event, rawKeyCode) {
@@ -1871,9 +2232,8 @@ function onKeyDown(event) {
     return;
   }
   const rt = runtime;
-  if (!rt || rt.closed || !canCaptureInput(rt)) return;
-  if (isEditableTarget(event.target)) return;
-  if (document.pointerLockElement !== ui.gameVideo) return;
+  if (!rt || rt.closed || !canSendGameInput(rt)) return;
+  if (isEditableTarget(event.target) || isStageUiEventTarget(event.target)) return;
   const rawKeyCode = resolveKeyCode(event);
   const action = normalizeModifierKeyCode(rawKeyCode, event.code);
   if (!action) return;
@@ -1881,15 +2241,15 @@ function onKeyDown(event) {
   if (event.repeat) return;
   const id = keyIdForEvent(event, rawKeyCode);
   if (!id || rt.pressedKeys.has(id)) return;
-  rt.pressedKeys.set(id, action);
-  sendDcBytes(rt, encodeCtrlMsg([keyboardEntry(action, INPUT_STATE.DOWN)]));
+  if (sendInputEntries(rt, [keyboardEntry(action, INPUT_STATE.DOWN)], "keyDown")) {
+    rt.pressedKeys.set(id, action);
+  }
 }
 
 function onKeyUp(event) {
   if (event.key === "F11") return;
   const rt = runtime;
   if (!rt || rt.closed) return;
-  if (isEditableTarget(event.target)) return;
   const rawKeyCode = resolveKeyCode(event);
   const action = normalizeModifierKeyCode(rawKeyCode, event.code);
   const id = keyIdForEvent(event, rawKeyCode);
@@ -1906,61 +2266,62 @@ function onKeyUp(event) {
     rt.pressedKeys.delete(id);
   }
   if (stored === undefined) return;
-  if (canCaptureInput(rt) || (rt.dc && rt.dc.readyState === "open")) {
-    sendDcBytes(rt, encodeCtrlMsg([keyboardEntry(stored, INPUT_STATE.UP)]));
-    event.preventDefault();
+  if (rt.dc && rt.dc.readyState === "open") {
+    if (sendInputEntries(rt, [keyboardEntry(stored, INPUT_STATE.UP)], "keyUp")) {
+      event.preventDefault();
+    }
   }
 }
 
 function onMouseMove(event) {
   const rt = runtime;
-  if (!rt || rt.closed || !canCaptureInput(rt)) return;
-  if (document.pointerLockElement !== ui.gameVideo) return;
-  const rect = ui.gameVideo.getBoundingClientRect();
-  const next = updateMouseState(rt.mouseState, {
-    gameWidth: rt.options.width,
-    gameHeight: rt.options.height,
-    rectWidth: rect.width,
-    rectHeight: rect.height,
-    rectLeft: rect.left,
-    rectTop: rect.top,
-    clientX: event.clientX,
-    clientY: event.clientY,
-    movementX: event.movementX,
-    movementY: event.movementY,
-    pointerLocked: true,
-  });
-  rt.mouseState = next;
+  if (!rt || rt.closed || !canSendGameInput(rt)) return;
+  const locked = document.pointerLockElement === ui.gameVideo;
+  if (!locked && event.target !== ui.gameVideo) return;
+  const next = updateMouseFromEvent(rt, event, locked);
   rt.pendingMouse = next;
+  rt.pendingMouseLocked = locked;
   if (rt.mouseRaf) return;
   rt.mouseRaf = requestAnimationFrame(() => {
     rt.mouseRaf = 0;
     const pending = rt.pendingMouse;
+    const pendingLocked = Boolean(rt.pendingMouseLocked);
     rt.pendingMouse = null;
-    if (!pending || !isRuntimeActive(rt) || !canCaptureInput(rt)) return;
-    sendDcBytes(
+    if (!pending || !isRuntimeActive(rt) || !canSendGameInput(rt)) return;
+    const nowLocked = document.pointerLockElement === ui.gameVideo;
+    if (pendingLocked !== nowLocked) return;
+    sendInputEntries(
       rt,
-      encodeCtrlMsg([
+      [
         mouseMoveEntry({
           cursorX: pending.cursorX,
           cursorY: pending.cursorY,
           mouseX: pending.mouseX,
           mouseY: pending.mouseY,
         }),
-      ]),
+      ],
+      "mouseMove",
     );
   });
 }
 
 function onMouseDown(event) {
   const rt = runtime;
-  if (!rt || rt.closed || !canCaptureInput(rt)) return;
-  if (document.pointerLockElement !== ui.gameVideo) return;
+  if (!rt || rt.closed || !canSendGameInput(rt)) return;
+  const locked = document.pointerLockElement === ui.gameVideo;
+  if (!locked) updateMouseFromEvent(rt, event, false);
   const entry = makeMouseButtonEntry(rt, event.button, INPUT_STATE.DOWN);
   if (!entry) return;
   event.preventDefault();
-  rt.pressedButtons.add(event.button);
-  sendDcBytes(rt, encodeCtrlMsg([entry]));
+  if (!locked && document.activeElement instanceof HTMLElement) {
+    try {
+      document.activeElement.blur();
+    } catch {
+      // ignore
+    }
+  }
+  if (sendInputEntries(rt, [entry], "mouseDown")) rt.pressedButtons.add(event.button);
+  if (!locked && event.button === 0) requestGamePointerLock({ auto: true });
 }
 
 function onMouseUp(event) {
@@ -1969,22 +2330,25 @@ function onMouseUp(event) {
   const button = event.button;
   if (!rt.pressedButtons.has(button)) return;
   rt.pressedButtons.delete(button);
+  if (document.pointerLockElement !== ui.gameVideo) updateMouseFromEvent(rt, event, false);
   const entry = makeMouseButtonEntry(rt, button, INPUT_STATE.UP);
-  if (entry) sendDcBytes(rt, encodeCtrlMsg([entry]));
-  event.preventDefault();
+  if (entry && rt.dc && rt.dc.readyState === "open") {
+    if (sendInputEntries(rt, [entry], "mouseUp")) event.preventDefault();
+  }
 }
 
 function onMouseWheel(event) {
   const rt = runtime;
-  if (!rt || rt.closed || !canCaptureInput(rt)) return;
-  if (document.pointerLockElement !== ui.gameVideo) return;
+  if (!rt || rt.closed || !canSendGameInput(rt)) return;
+  const locked = document.pointerLockElement === ui.gameVideo;
+  if (!locked) updateMouseFromEvent(rt, event, false);
   event.preventDefault();
   const value = normalizeWheelValue(event);
   if (!value) return;
   const ms = rt.mouseState;
-  sendDcBytes(
+  sendInputEntries(
     rt,
-    encodeCtrlMsg([
+    [
       mouseWheelEntry({
         cursorX: ms.cursorX,
         cursorY: ms.cursorY,
@@ -1992,15 +2356,33 @@ function onMouseWheel(event) {
         mouseY: ms.mouseY,
         value,
       }),
-    ]),
+    ],
+    "mouseWheel",
   );
 }
 
 function onPointerLockChange() {
   const rt = runtime;
-  if (!rt) return;
-  if (document.pointerLockElement !== ui.gameVideo) releaseAllInputs(rt);
+  if (!rt || rt.closed) return;
+  const locked = document.pointerLockElement === ui.gameVideo;
+  if (locked) {
+    rt.pointerLockPending = false;
+    if (rt.pointerLocked !== true) {
+      rt.pointerLocked = true;
+      logLine("键鼠已锁定到游戏画面（按 Esc 释放鼠标）");
+    }
+  } else {
+    const wasLocked = rt.pointerLocked === true;
+    rt.pointerLocked = false;
+    rt.pointerLockPending = false;
+    if (wasLocked) logLine("键鼠锁定已释放");
+    releaseAllInputs(rt);
+  }
   refreshStageStatus(rt);
+}
+
+function onPointerLockError() {
+  notePointerLockError(runtime, "");
 }
 
 // ---------------------------------------------------------------------------
@@ -2056,7 +2438,7 @@ function bindUiEvents() {
   });
   ui.btnFullscreen.addEventListener("click", toggleFullscreen);
   ui.btnStageFullscreen.addEventListener("click", toggleFullscreen);
-  ui.btnStageLock.addEventListener("click", requestGamePointerLock);
+  ui.btnStageLock.addEventListener("click", () => requestGamePointerLock({ force: true }));
   ui.btnStageLog.addEventListener("click", () => setStageLogOpen(ui.stageLogPanel.hidden));
   ui.btnCloseStageLog.addEventListener("click", () => setStageLogOpen(false));
   ui.btnOverlayLog.addEventListener("click", () => setStageLogOpen(true));
@@ -2077,7 +2459,7 @@ function bindUiEvents() {
   }
 
   ui.gameVideo.muted = true;
-  ui.gameVideo.addEventListener("click", requestGamePointerLock);
+  ui.gameVideo.addEventListener("click", () => requestGamePointerLock({ auto: true }));
   ui.gameVideo.addEventListener("playing", () => {
     const rt = runtime;
     if (!rt || rt.closed) return;
@@ -2088,6 +2470,7 @@ function bindUiEvents() {
     logLine(
       `游戏画面已开始播放（${ui.gameVideo.videoWidth || "?"}×${ui.gameVideo.videoHeight || "?"}，readyState=${ui.gameVideo.readyState}）`,
     );
+    maybeSendInterceptApp(rt);
     if (!rt.playingStatsLogged) {
       rt.playingStatsLogged = true;
       const timer = setTimeout(() => {
@@ -2194,7 +2577,7 @@ function bindUiEvents() {
   document.addEventListener("keydown", onKeyDown, true);
   document.addEventListener("keyup", onKeyUp, true);
   document.addEventListener("pointerlockchange", onPointerLockChange);
-  document.addEventListener("pointerlockerror", () => logLine("浏览器拒绝了鼠标锁定请求"));
+  document.addEventListener("pointerlockerror", onPointerLockError);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && runtime) releaseAllInputs(runtime);
   });

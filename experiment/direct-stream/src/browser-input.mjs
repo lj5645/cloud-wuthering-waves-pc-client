@@ -395,9 +395,34 @@ export function createMouseState(gameWidth = 1920, gameHeight = 1080) {
   };
 }
 
+// The <video> uses object-fit: contain, so the visible frame is letterboxed
+// inside the element box. Derive the actual rendered video content rectangle
+// (centered, matching CSS object-position: 50% 50%) for accurate mouse mapping.
+export function computeVideoContentRect(input = {}) {
+  const rectLeft = Number(input.rectLeft) || 0;
+  const rectTop = Number(input.rectTop) || 0;
+  const rectWidth = Math.max(0, Number(input.rectWidth) || 0);
+  const rectHeight = Math.max(0, Number(input.rectHeight) || 0);
+  const videoWidth = Number(input.videoWidth) || 0;
+  const videoHeight = Number(input.videoHeight) || 0;
+  if (!(rectWidth > 0 && rectHeight > 0) || !(videoWidth > 0 && videoHeight > 0)) {
+    return { left: rectLeft, top: rectTop, width: rectWidth, height: rectHeight };
+  }
+  const scale = Math.min(rectWidth / videoWidth, rectHeight / videoHeight);
+  const width = videoWidth * scale;
+  const height = videoHeight * scale;
+  return {
+    left: rectLeft + (rectWidth - width) / 2,
+    top: rectTop + (rectHeight - height) / 2,
+    width,
+    height,
+  };
+}
+
 // Pure mouse tracker for the video stage. When not pointer-locked the cursor
-// follows the mouse position inside the displayed rect; when locked, relative
-// movementX/Y moves the virtual cursor (official pointer-lock branch).
+// follows the mouse position inside the rendered video content rect; when
+// locked, relative movementX/Y moves the virtual cursor from its last
+// unlocked/click position (official pointer-lock branch).
 export function updateMouseState(state, input = {}) {
   const gameWidth = Math.max(1, Number(input.gameWidth ?? state?.gameWidth ?? 1920));
   const gameHeight = Math.max(1, Number(input.gameHeight ?? state?.gameHeight ?? 1080));

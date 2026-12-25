@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import {
   appendCandidatesToFirstMediaBrowser,
   buildBusinessDataConfirmCmdBytes,
+  buildChannelTypeCmdBytes,
+  buildInterceptAppCmdBytes,
+  buildLocalImCmdBytes,
   buildPackedDataCmdBytes,
   buildSdpInfoBrowser,
   decodeSimpleCmdBytes,
@@ -11,6 +14,7 @@ import {
   encodeSimpleCmdBytes,
   interpretServerCommand,
   mungeOfferForBrowser,
+  parseCursorIcon,
   prepareOfferSdps,
   rewriteAnswerCandidatesBrowser,
   stripH265FromOffer,
@@ -92,6 +96,40 @@ test("buildBusinessDataConfirmCmdBytes encodes BusinessDataConfirm", () => {
   assert.equal(decoded.cmd, "BusinessDataConfirm");
   assert.equal(decoded.arg, "req-9");
   assert.equal(decoded.data.length, 0);
+});
+
+test("official handshake helper commands match the web SDK wire shape", () => {
+  const localIm = decodeSimpleCmdBytes(buildLocalImCmdBytes());
+  assert.equal(localIm.cmd, "LocalIm");
+  assert.equal(localIm.arg, "1");
+  assert.equal(localIm.data.length, 0);
+
+  const channelType = decodeSimpleCmdBytes(buildChannelTypeCmdBytes());
+  assert.equal(channelType.cmd, "ChannelType");
+  assert.equal(channelType.arg, "主通道");
+  assert.equal(utf8Decode(channelType.data), "501500001");
+  assert.equal(channelType.arg1, "0");
+  assert.equal(channelType.arg2, "23");
+  assert.equal(buildChannelTypeCmdBytes().length, 42);
+  assert.deepEqual(Array.from(buildChannelTypeCmdBytes()), [
+    10, 11, 67, 104, 97, 110, 110, 101, 108, 84, 121, 112, 101,
+    18, 9, 228, 184, 187, 233, 128, 154, 233, 129, 147,
+    26, 9, 53, 48, 49, 53, 48, 48, 48, 48, 49,
+    34, 1, 48,
+    42, 2, 50, 51,
+  ]);
+  const first = buildChannelTypeCmdBytes();
+  first[0] = 0;
+  assert.equal(buildChannelTypeCmdBytes()[0], 10);
+
+  const intercept = decodeSimpleCmdBytes(buildInterceptAppCmdBytes());
+  assert.equal(intercept.cmd, "intercept_app");
+  assert.deepEqual(JSON.parse(intercept.arg), {
+    transFile: true,
+    transJson: true,
+    transTxt: false,
+  });
+  assert.equal(intercept.data.length, 0);
 });
 
 test("mungeOfferForBrowser adds opus stereo and full FEC/extmap/rrtr/FEC-FR when supported", () => {
@@ -316,6 +354,69 @@ test("buildSdpInfoBrowser mirrors the web SDK handshake fields", () => {
 
 test("interpretServerCommand decodes control messages", () => {
   assert.deepEqual(interpretServerCommand({ cmd: "protoVersion" }), { action: "packedData" });
+  assert.deepEqual(interpretServerCommand({ cmd: "OnCursorData", arg: "show", arg1: "AAECAw==" }), {
+    action: "cursor",
+    status: "show",
+    icon: "data:image/x-icon;base64,AAECAw==",
+    xHotspot: 0,
+    yHotspot: 0,
+  });
+  assert.deepEqual(
+    interpretServerCommand({
+      cmd: "OnCursorData",
+      arg: "show",
+      arg1: '{"data":"AAECAw==","xHotspot":5,"yHotspot":-7}',
+    }),
+    {
+      action: "cursor",
+      status: "show",
+      icon: "data:image/x-icon;base64,AAECAw==",
+      xHotspot: 5,
+      yHotspot: -7,
+    },
+  );
+  assert.deepEqual(interpretServerCommand({ cmd: "OnCursorData", arg: "hide", arg1: "AAEC" }), {
+    action: "cursor",
+    status: "hide",
+    icon: "",
+    xHotspot: 0,
+    yHotspot: 0,
+  });
+  assert.deepEqual(interpretServerCommand({ cmd: "OnCursorData", arg: "other" }), {
+    action: "cursor",
+    status: "",
+    icon: "",
+    xHotspot: 0,
+    yHotspot: 0,
+  });
+  assert.deepEqual(interpretServerCommand({ cmd: "OnCursorPos", arg: "10,20" }), {
+    action: "ignore",
+  });
+  assert.deepEqual(interpretServerCommand({ cmd: "NoInputNotify", arg: "120", arg1: "300" }), {
+    action: "no_input_notify",
+    noInputTime: "120",
+    noInputTotal: "300",
+  });
+  assert.deepEqual(interpretServerCommand({ cmd: "NoInputNotify", arg: "a b", arg1: "" }), {
+    action: "no_input_notify",
+    noInputTime: "",
+    noInputTotal: "",
+  });
+  for (const cmd of [
+    "OnAuthResult",
+    "ginput_level",
+    "PipeState",
+    "BitrateChange",
+    "swap_gs_info",
+    "ServerMessage",
+  ]) {
+    assert.deepEqual(interpretServerCommand({ cmd, arg: "ok-1" }), {
+      action: "server_note",
+      cmd,
+      detail: "ok-1",
+    });
+    assert.equal(interpretServerCommand({ cmd, arg: "has space" }).detail, "");
+  }
   assert.deepEqual(interpretServerCommand({ cmd: "来自游戏的数据", arg: "d1" }), {
     action: "confirm",
     arg: "d1",
@@ -393,6 +494,45 @@ test("interpretServerCommand parses restart and exit variants", () => {
   const simpleExit = interpretServerCommand({ cmd: "GameExit", arg: "9" });
   assert.equal(simpleExit.code, 9);
   assert.equal(simpleExit.message, "9");
+});
+
+test("parseCursorIcon accepts raw or JSON-wrapped base64 icons safely", () => {
+  assert.deepEqual(parseCursorIcon(""), { icon: "", xHotspot: 0, yHotspot: 0 });
+  assert.deepEqual(parseCursorIcon(null), { icon: "", xHotspot: 0, yHotspot: 0 });
+  assert.deepEqual(parseCursorIcon("AAEC"), {
+    icon: "data:image/x-icon;base64,AAEC",
+    xHotspot: 0,
+    yHotspot: 0,
+  });
+  assert.deepEqual(parseCursorIcon("AAEC Aw=="), {
+    icon: "data:image/x-icon;base64,AAECAw==",
+    xHotspot: 0,
+    yHotspot: 0,
+  });
+  assert.deepEqual(parseCursorIcon('{"data":"AAECAw==","xHotspot":5,"yHotspot":-7}'), {
+    icon: "data:image/x-icon;base64,AAECAw==",
+    xHotspot: 5,
+    yHotspot: -7,
+  });
+  assert.deepEqual(parseCursorIcon('{"data":"AAECAw==","xHotspot":250,"yHotspot":-201}'), {
+    icon: "data:image/x-icon;base64,AAECAw==",
+    xHotspot: 0,
+    yHotspot: 0,
+  });
+  assert.deepEqual(parseCursorIcon('{"data":"AAECAw==","xHotspot":"abc","yHotspot":null}'), {
+    icon: "data:image/x-icon;base64,AAECAw==",
+    xHotspot: 0,
+    yHotspot: 0,
+  });
+  for (const bad of [
+    "{bad json",
+    '{"data":123}',
+    '{"data":"AA!"}',
+    "data:image/png;base64,AAAA",
+    "A".repeat(262145),
+  ]) {
+    assert.deepEqual(parseCursorIcon(bad), { icon: "", xHotspot: 0, yHotspot: 0 }, bad.slice(0, 24));
+  }
 });
 
 test("utf8 helpers round-trip", () => {

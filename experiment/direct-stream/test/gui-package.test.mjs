@@ -176,3 +176,44 @@ test("renderer uses browser WebRTC/signaling modules without Node globals", () =
   assert.ok(!/\bprocess\./.test(renderer));
   assert.ok(!/from\s+["']node:/.test(renderer));
 });
+
+test("renderer follows the official LocalIm/ChannelType handshake and sends input without requiring pointer lock", () => {
+  const renderer = read("gui/renderer.mjs");
+  const html = read("gui/index.html");
+  const proto = read("src/browser-protocol.mjs");
+  const input = read("src/browser-input.mjs");
+  assert.match(renderer, /buildLocalImCmdBytes/);
+  assert.match(renderer, /buildChannelTypeCmdBytes/);
+  assert.match(renderer, /buildInterceptAppCmdBytes/);
+  assert.match(renderer, /buildLocalImCmdBytes\(\)[\s\S]*buildChannelTypeCmdBytes\(\)[\s\S]*buildPackedDataCmdBytes\(/);
+  assert.match(renderer, /function maybeSendInterceptApp/);
+  assert.match(renderer, /function handleCursorCommand/);
+  assert.match(renderer, /function applyGameCursorStyle/);
+  assert.match(renderer, /function canSendGameInput/);
+  assert.match(renderer, /function updateMouseFromEvent/);
+  assert.match(renderer, /computeVideoContentRect/);
+  assert.match(renderer, /requestGamePointerLock\(\{\s*force:\s*true\s*\}\)/);
+  assert.match(renderer, /case "no_input_notify"/);
+  assert.match(renderer, /case "cursor"/);
+  assert.match(renderer, /case "server_note"/);
+  assert.match(renderer, /已开始向云端发送键鼠输入（CtrlMsg）/);
+  assert.match(renderer, /键鼠输入已发送（最近 5 秒）/);
+  assert.match(renderer, /pointerLock|cursorStatus/);
+  assert.match(proto, /export function parseCursorIcon/);
+  assert.match(proto, /export function buildLocalImCmdBytes/);
+  assert.match(proto, /export function buildChannelTypeCmdBytes/);
+  assert.match(proto, /export function buildInterceptAppCmdBytes/);
+  assert.match(input, /export function computeVideoContentRect/);
+  assert.match(html, /id="gameVideo"/);
+  // Input handlers must be gated on playing/DataChannel/log drawer, not on
+  // document.pointerLockElement being present.
+  const inputSection = renderer.slice(
+    renderer.indexOf("function onKeyDown(event)"),
+    renderer.indexOf("function onPointerLockChange()"),
+  );
+  assert.ok(inputSection.length > 1000);
+  assert.ok(!/pointerLockElement\s*!==\s*ui\.gameVideo\)\s*return/.test(inputSection));
+  assert.match(inputSection, /canSendGameInput\(rt\)/);
+  assert.match(inputSection, /sendInputEntries\(/);
+  assert.match(inputSection, /requestGamePointerLock\(\{\s*auto:\s*true\s*\}\)/);
+});

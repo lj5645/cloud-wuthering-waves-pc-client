@@ -138,6 +138,35 @@ export function buildBusinessDataConfirmCmdBytes(arg) {
   return encodeSimpleCmdBytes({ cmd: "BusinessDataConfirm", arg: String(arg ?? "") });
 }
 
+// Official P(): SimpleCmd { cmd: "LocalIm", arg: "1" }, sent on the local
+// DataChannel at the start of the protoVersion handler.
+export function buildLocalImCmdBytes() {
+  return encodeSimpleCmdBytes({ cmd: "LocalIm", arg: "1" });
+}
+
+// Official B()/R1(): fixed ChannelType bytes registering the local DataChannel
+// as the main channel (cmd "ChannelType", arg "主通道", data "501500001",
+// arg1 "0", arg2 "23"). The literal bytes are kept to guarantee wire parity.
+const CHANNEL_TYPE_BYTES = Uint8Array.from([
+  10, 11, 67, 104, 97, 110, 110, 101, 108, 84, 121, 112, 101,
+  18, 9, 228, 184, 187, 233, 128, 154, 233, 129, 147,
+  26, 9, 53, 48, 49, 53, 48, 48, 48, 48, 49,
+  34, 1, 48,
+  42, 2, 50, 51,
+]);
+
+export function buildChannelTypeCmdBytes() {
+  return CHANNEL_TYPE_BYTES.slice();
+}
+
+// Official R4()/w(): first-frame notification to the cloud.
+export function buildInterceptAppCmdBytes() {
+  return encodeSimpleCmdBytes({
+    cmd: "intercept_app",
+    arg: '{"transFile":true,"transJson":true,"transTxt":false}',
+  });
+}
+
 // ---------------------------------------------------------------------------
 // SDP helpers copied from the official web bundle (y(), D(), BH())
 // ---------------------------------------------------------------------------
@@ -380,6 +409,44 @@ export function buildSdpInfoBrowser(sdkData, options = {}) {
   };
 }
 
+function safeShortCode(value) {
+  const s = String(value ?? "").trim();
+  return /^[0-9A-Za-z_.:+-]{1,40}$/.test(s) ? s : "";
+}
+
+// Official OnCursorData puts status ("show"/"hide") in arg and the cursor
+// source in arg1 (either JSON {data,xHotspot,yHotspot} or raw base64).
+export function parseCursorIcon(raw) {
+  const empty = { icon: "", xHotspot: 0, yHotspot: 0 };
+  const text = String(raw ?? "").trim();
+  if (!text) return empty;
+  let data = "";
+  let xHotspot = 0;
+  let yHotspot = 0;
+  if (text.includes("xHotspot") || text.includes("yHotspot") || text.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed.data !== "string") return empty;
+      data = parsed.data;
+      xHotspot = Number(parsed.xHotspot);
+      yHotspot = Number(parsed.yHotspot);
+      if (!Number.isFinite(xHotspot) || Math.abs(xHotspot) > 200) xHotspot = 0;
+      if (!Number.isFinite(yHotspot) || Math.abs(yHotspot) > 200) yHotspot = 0;
+    } catch {
+      return empty;
+    }
+  } else {
+    data = text;
+  }
+  data = data.replace(/\s+/g, "");
+  if (!data || data.length > 262144 || !/^[A-Za-z0-9+/]+=*$/.test(data)) return empty;
+  return {
+    icon: `data:image/x-icon;base64,${data}`,
+    xHotspot: Math.trunc(xHotspot),
+    yHotspot: Math.trunc(yHotspot),
+  };
+}
+
 export function interpretServerCommand(msg) {
   const m = msg || {};
   const cmd = typeof m.cmd === "string" ? m.cmd : "";
@@ -388,6 +455,33 @@ export function interpretServerCommand(msg) {
   switch (cmd) {
     case "protoVersion":
       return { action: "packedData" };
+    case "OnCursorData": {
+      const status = arg === "show" || arg === "hide" ? arg : "";
+      const parsed =
+        status === "show" ? parseCursorIcon(arg1) : { icon: "", xHotspot: 0, yHotspot: 0 };
+      return {
+        action: "cursor",
+        status,
+        icon: parsed.icon,
+        xHotspot: parsed.xHotspot,
+        yHotspot: parsed.yHotspot,
+      };
+    }
+    case "OnCursorPos":
+      return { action: "ignore" };
+    case "NoInputNotify":
+      return {
+        action: "no_input_notify",
+        noInputTime: safeShortCode(arg),
+        noInputTotal: safeShortCode(arg1),
+      };
+    case "OnAuthResult":
+    case "ginput_level":
+    case "PipeState":
+    case "BitrateChange":
+    case "swap_gs_info":
+    case "ServerMessage":
+      return { action: "server_note", cmd, detail: safeShortCode(arg) };
     case "来自游戏的数据":
     case "BusinessData":
       return { action: "confirm", arg };
