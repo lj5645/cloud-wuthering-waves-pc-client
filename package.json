@@ -1,7 +1,7 @@
 {
   "name": "cloud-wuwa-desktop",
   "productName": "CloudWuwaDesktop",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Unofficial cross-platform desktop shell for the official Cloud Wuthering Waves web page",
   "author": "lj5645",
   "license": "UNLICENSED",

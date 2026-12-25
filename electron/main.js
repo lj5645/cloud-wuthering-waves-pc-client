@@ -248,7 +248,7 @@ function buildWindowMenu(win) {
   return Menu.buildFromTemplate([
     { label: '分辨率', submenu },
     {
-      label: '刷新页面',
+      label: '刷新',
       click: () => {
         if (!win.isDestroyed()) win.webContents.reload();
       },
@@ -536,7 +536,7 @@ function startSmoke() {
       gamepadApi = false;
     }
     const resolutionIndex = menu.items.findIndex((item) => item.label === '分辨率');
-    const refreshIndex = menu.items.findIndex((item) => item.label === '刷新页面');
+    const refreshIndex = menu.items.findIndex((item) => item.label === '刷新');
     const resolutionMenu = resolutionIndex >= 0 ? menu.items[resolutionIndex] : null;
     const refreshItem = refreshIndex >= 0 ? menu.items[refreshIndex] : null;
     const submenuItems = resolutionMenu && resolutionMenu.submenu ? resolutionMenu.submenu.items : [];
