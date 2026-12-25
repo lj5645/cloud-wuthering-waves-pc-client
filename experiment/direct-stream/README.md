@@ -172,7 +172,7 @@ node cli.mjs cancel
 
 ## 测试与 CI
 
-- 离线单元测试：`npm test`（`node --test test/`），覆盖常量/协议编解码、H5 登录与脱敏、
+- 离线单元测试：`npm test`（`node --test`，Node 自动发现 `test/*.test.mjs`），覆盖常量/协议编解码、H5 登录与脱敏、
   云 API 客户端、测速、Welink 信令状态机（假 WS/PC/DC）、answer SDP 改写、播放参数、
   UDP 转发、真实 werift 构造 offer、CLI 参数解析等，**不访问任何线上接口**。
 - CI：`.github/workflows/direct-stream.yml`（`workflow_dispatch` 或推送到

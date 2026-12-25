@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node cli.mjs",
-    "test": "node --test test/"
+    "test": "node --test"
   },
   "dependencies": {
     "werift": "0.29.4"
