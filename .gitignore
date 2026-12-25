@@ -1,0 +1,15 @@
+# build output
+bin/
+obj/
+out/
+dist/
+*.zip
+MD5SUMS.txt
+
+# local / user files
+*.user
+*.suo
+.vs/
+
+# scratch
+smoke_result.txt
