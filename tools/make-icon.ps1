@@ -1,7 +1,8 @@
-# Generates src\CloudWuwaDesktop\Assets\app.ico (multi-size 32bpp DIB icon).
-# Run with Windows PowerShell 5.1+ on Windows.
+# Generates build\icon.ico (multi-size 32bpp DIB icon) and build\icon.png (512x512).
+# Run with Windows PowerShell 5.1+ on Windows. Electron-builder consumes these
+# via package.json "build.win.icon" / "build.linux.icon".
 param(
-    [string]$OutFile = (Join-Path (Split-Path -Parent $PSScriptRoot) "src\CloudWuwaDesktop\Assets\app.ico")
+    [string]$OutDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "build")
 )
 
 Add-Type -AssemblyName System.Drawing
@@ -127,10 +128,10 @@ foreach ($s in $sizes) {
     $images.Add(@($s, $dib))
 }
 
-$dir = Split-Path -Parent $OutFile
-if (-not (Test-Path $dir)) {
-    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+if (-not (Test-Path $OutDir)) {
+    New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 }
+$OutFile = Join-Path $OutDir "icon.ico"
 
 $fs = [System.IO.File]::Create($OutFile)
 $bw = New-Object System.IO.BinaryWriter($fs)
@@ -162,4 +163,10 @@ $bw.Flush()
 $bw.Dispose()
 $fs.Dispose()
 
+$pngBmp = New-IconBitmap 512
+$pngFile = Join-Path $OutDir "icon.png"
+$pngBmp.Save($pngFile, [System.Drawing.Imaging.ImageFormat]::Png)
+$pngBmp.Dispose()
+
 Write-Host ("Icon written: {0} ({1} bytes)" -f $OutFile, (Get-Item $OutFile).Length)
+Write-Host ("PNG written: {0} ({1} bytes)" -f $pngFile, (Get-Item $pngFile).Length)

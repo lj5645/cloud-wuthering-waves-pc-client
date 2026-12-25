@@ -1,0 +1,53 @@
+{
+  "name": "cloud-wuwa-desktop",
+  "productName": "CloudWuwaDesktop",
+  "version": "0.2.0",
+  "description": "Unofficial cross-platform desktop shell for the official Cloud Wuthering Waves web page",
+  "author": "lj5645",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --smoke-test smoke_result.txt",
+    "dist:win": "electron-builder --win zip --x64 --publish never",
+    "dist:linux": "electron-builder --linux AppImage tar.gz --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.lj5645.cloud-wuwa-desktop",
+    "productName": "CloudWuwaDesktop",
+    "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
+    "asar": true,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "build/icon.ico",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "zip"
+      ],
+      "icon": "build/icon.ico",
+      "executableName": "CloudWuwaDesktop"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ],
+      "icon": "build/icon.png",
+      "category": "Game",
+      "executableName": "CloudWuwaDesktop",
+      "synopsis": "Cloud Wuthering Waves desktop shell"
+    }
+  }
+}

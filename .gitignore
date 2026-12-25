@@ -1,9 +1,10 @@
-# build output
-bin/
-obj/
-out/
+# dependencies / build output
+node_modules/
 dist/
+release-files/
 *.zip
+*.AppImage
+*.tar.gz
 MD5SUMS.txt
 
 # local / user files
@@ -13,3 +14,4 @@ MD5SUMS.txt
 
 # scratch
 smoke_result.txt
+smoke_result.*.txt
