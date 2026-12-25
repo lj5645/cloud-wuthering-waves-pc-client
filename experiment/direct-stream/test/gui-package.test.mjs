@@ -236,6 +236,7 @@ test("host game login bridge is gated by main, persistent, and never logs creden
 
 test("renderer implements official host login replies, game app-data and first-frame settings", () => {
   const renderer = read("gui/renderer.mjs");
+  const proto = read("src/browser-protocol.mjs");
   assert.match(renderer, /buildDataToGameWithKeyCmdBytes/);
   assert.match(renderer, /function sendAppDataWithKey/);
   assert.match(renderer, /function handleServerData/);
@@ -256,8 +257,8 @@ test("renderer implements official host login replies, game app-data and first-f
   assert.match(renderer, /case "RequestLogin"/);
   assert.match(renderer, /case "RequestLoginPreLaunch"/);
   assert.match(renderer, /case "RequestGamePadDevice"/);
-  assert.match(renderer, /case "来自游戏的数据"/);
-  assert.match(renderer, /case "BusinessData"/);
+  assert.match(proto, /case "来自游戏的数据"/);
+  assert.match(proto, /case "BusinessData"/);
   assert.match(renderer, /case "confirm"/);
   assert.match(renderer, /case "confirm_ack"/);
   assert.match(renderer, /handleRawGameDataBytes\(rt, bytes\)/);
