@@ -42,6 +42,9 @@ const RESOLUTIONS = [
   { key: '2160p', label: '4K', width: 3840, height: 2160 },
 ];
 const DEFAULT_RESOLUTION_KEY = '1080p';
+// Explicit max content size (the 4K tier) lifts Chromium's default screen-sized
+// window limit, so higher tiers can exceed a smaller display.
+const MAX_PRESET = RESOLUTIONS[RESOLUTIONS.length - 1];
 
 // Keep user data in a stable directory independent of productName casing.
 app.setPath('userData', path.join(app.getPath('appData'), 'CloudWuwaDesktop'));
@@ -122,14 +125,19 @@ function centerWindowOnDisplay(win, display) {
   win.setPosition(x, y);
 }
 
+function resizeToPreset(win, preset) {
+  // Programmatic size change; the window remains non-user-resizable afterward.
+  // Toggling resizable restores the 4K max-size constraints saved at creation.
+  win.setResizable(true);
+  win.setContentSize(preset.width, preset.height);
+  win.setResizable(false);
+}
+
 function applyResolution(win, key, persist) {
   if (!win || win.isDestroyed()) return;
   const preset = getPreset(key);
   const display = screen.getDisplayMatching(win.getBounds());
-  // Programmatic size change; the window remains non-user-resizable afterward.
-  win.setResizable(true);
-  win.setContentSize(preset.width, preset.height);
-  win.setResizable(false);
+  resizeToPreset(win, preset);
   currentResolutionKey = preset.key;
   centerWindowOnDisplay(win, display);
   if (persist) saveSettings({ resolution: preset.key });
@@ -236,6 +244,8 @@ function createMainWindow() {
     width: preset.width,
     height: preset.height,
     useContentSize: true,
+    maxWidth: MAX_PRESET.width,
+    maxHeight: MAX_PRESET.height,
     show: false,
     resizable: false,
     maximizable: false,
@@ -247,6 +257,7 @@ function createMainWindow() {
   });
 
   win.setMenu(buildResolutionMenu(win));
+  resizeToPreset(win, preset);
   centerWindowOnDisplay(win, screen.getPrimaryDisplay());
 
   // Keep the fixed preset size: undo any maximize/fullscreen attempt (HTML5 included).
@@ -311,6 +322,8 @@ function startSmoke() {
     width: preset.width,
     height: preset.height,
     useContentSize: true,
+    maxWidth: MAX_PRESET.width,
+    maxHeight: MAX_PRESET.height,
     resizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -318,6 +331,7 @@ function startSmoke() {
     title: APP_TITLE,
     webPreferences: { ...COMMON_WEB_PREFERENCES },
   });
+  resizeToPreset(win, preset);
 
   let done = false;
   let navPending = true;
@@ -363,6 +377,17 @@ function startSmoke() {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     if (done) return;
+    // Verify every fixed tier produces the exact requested content size on this platform.
+    const tierParts = [];
+    let tiersOk = true;
+    for (const tier of RESOLUTIONS) {
+      resizeToPreset(win, tier);
+      const size = win.getContentSize();
+      const got = size[0] + 'x' + size[1];
+      tierParts.push(tier.key + ':' + got);
+      if (size[0] !== tier.width || size[1] !== tier.height) tiersOk = false;
+    }
+    resizeToPreset(win, preset);
     let contentSize = '';
     try { contentSize = win.getContentSize().join('x'); } catch { /* ignore */ }
     finish(
@@ -373,6 +398,8 @@ function startSmoke() {
       'title=' + oneLine(wc.getTitle()) + '\n' +
       'resolution=' + currentResolutionKey + '\n' +
       'content_size=' + contentSize + '\n' +
+      'resolution_tiers=' + tierParts.join(',') + '\n' +
+      'resolution_tiers_ok=' + (tiersOk ? 'true' : 'false') + '\n' +
       envLines() +
       'exit_code=0\n',
       0

@@ -51,6 +51,8 @@ jobs:
           if ($text -notmatch 'init_ok=1') { throw "smoke result missing init_ok=1" }
           if ($text -notmatch 'navigation_ok=1') { throw "site navigation failed in CI smoke" }
           if ($text -notmatch 'app_mounted=true') { throw "SPA mount check failed (#app has no rendered content)" }
+          if ($text -notmatch 'content_size=1920x1080') { throw "fixed content size check failed" }
+          if ($text -notmatch 'resolution_tiers_ok=true') { throw "fixed resolution tier check failed" }
 
       - name: Package (electron-builder, Windows x64 zip)
         run: npm run dist:win
@@ -121,6 +123,14 @@ jobs:
           fi
           if ! grep -q 'app_mounted=true' "$out"; then
             echo "SPA mount check failed (#app has no rendered content)"
+            exit 1
+          fi
+          if ! grep -q 'content_size=1920x1080' "$out"; then
+            echo "fixed content size check failed"
+            exit 1
+          fi
+          if ! grep -q 'resolution_tiers_ok=true' "$out"; then
+            echo "fixed resolution tier check failed"
             exit 1
           fi
 

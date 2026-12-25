@@ -47,7 +47,8 @@
 
   最小 720P、最大 4K；**不允许自定义分辨率**：窗口不可拖动缩放，
   最大化、全屏（含网页 HTML5 全屏请求）都会被阻止并恢复为当前档位尺寸。
-  窗口在该档位下居中于当前显示器；若档位大于显示器工作区，则贴齐工作区左上角。
+  窗口在该档位下居中于当前显示器；若档位大于显示器，窗口仍按档位实际尺寸创建
+  （超出部分在屏幕外），并贴齐当前显示器工作区左上角。
 - **不响应网页/浏览器快捷键**：主进程不再拦截任何按键（无 F11/F5/Alt+←/F12/
   Ctrl+Shift+I），所有键盘输入原样交给网页（游戏）处理，像原生客户端一样。
 - 单实例：重复启动会唤回已有窗口。
@@ -92,6 +93,8 @@ url=...
 title=...
 resolution=1080p
 content_size=1920x1080
+resolution_tiers=720p:1280x720,1080p:1920x1080,1440p:2560x1440,2160p:3840x2160
+resolution_tiers_ok=true
 electron=...
 chrome=...
 platform=win32|linux
@@ -99,9 +102,10 @@ arch=x64
 exit_code=0
 ```
 
-CI 要求 `init_ok=1`、`navigation_ok=1`、`app_mounted=true`，出现 `init_ok=0` 或
-`timeout=1` 即失败。冒烟只验证内核初始化、站点加载和 SPA 挂载；
-分辨率切换菜单、登录弹窗、云游戏串流、手柄、单实例等交互仍需实机验证。
+CI 要求 `init_ok=1`、`navigation_ok=1`、`app_mounted=true`、`content_size=1920x1080`、
+`resolution_tiers_ok=true`（冒烟会依次切到 720P/1080P/2K/4K 并核对窗口内容区实际像素尺寸），
+出现 `init_ok=0` 或 `timeout=1` 即失败。冒烟不点击菜单，菜单交互、登录弹窗、
+云游戏串流、手柄、单实例等仍需实机验证。
 
 本地开发（非 CI 构建）参考：`npm ci`、`npm start`、`npm run smoke`、
 `npm run dist:win`、`npm run dist:linux`。
