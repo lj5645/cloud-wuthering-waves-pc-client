@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node cli.mjs",
-    "test": "node --test"
+    "test": "node --test --test-timeout=30000"
   },
   "dependencies": {
     "werift": "0.29.4"

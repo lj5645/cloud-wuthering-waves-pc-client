@@ -103,7 +103,7 @@ test("checkQueueType validates wallet state and converts free to pay", () => {
     (err) => err instanceof CloudSelectionError && /没有可用的免费\/付费时长/.test(err.message),
   );
   assert.throws(
-    () => checkQueueType({ payTimeInfo: { leftSeconds: -1 } }, PAY_TYPE.Pay),
+    () => checkQueueType({ freeTimeInfo: { leftSeconds: 10 }, payTimeInfo: { leftSeconds: -1 } }, PAY_TYPE.Pay),
     (err) => err instanceof CloudSelectionError && /payTimeInfo\.leftSeconds < 0/.test(err.message),
   );
   assert.equal(checkQueueType({ freeTimeInfo: { leftSeconds: 10 } }, PAY_TYPE.Free), PAY_TYPE.Free);
@@ -246,6 +246,9 @@ test("CloudClient.setRegionSelectModel, getRegionToScore and cancelQueue", async
   const client = new CloudClient({
     fetchImpl: async (url, init) => {
       calls.push({ url, init });
+      if (url.endsWith(CLOUD.endpoints.regionToScore) && init.body === "[]") {
+        return jsonResponse({ code: 0, data: [] });
+      }
       return jsonResponse({ code: 0, data: [{ regionName: "R" }] });
     },
   });

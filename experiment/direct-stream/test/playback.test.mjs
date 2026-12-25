@@ -207,6 +207,7 @@ test("spawnMediaProcess resolves exit info and logs ENOENT errors", async () => 
   assert.equal(spawnArgs.command, "ffplay");
   assert.deepEqual(spawnArgs.args, ["a", "b"]);
   assert.deepEqual(spawnArgs.options, { stdio: ["ignore", "inherit", "inherit"] });
+  child.emit("exit", 0, null);
   assert.deepEqual(await proc.exit, { code: 0, signal: null });
 
   const missing = new FakeChild();
