@@ -75,8 +75,13 @@ FFmpeg。默认 `ffplay` / `ffmpeg` 会优先使用包内 `ffmpeg/bin` 下的可
 `--player` / `--ffmpeg` 仍按传入命令处理。打包只额外依赖 Windows 自带的 .NET Framework
 4.x（用于编译出的 `CloudWuwaDirect.exe` 启动器）。
 
+**双击打开**：这是命令行原型、不是桌面窗口程序；直接双击 `CloudWuwaDirect.exe` 会打开
+控制台并进入交互模式，显示帮助和 `CloudWuwaDirect>` 提示符，可直接输入 `conf`、`wallet`、
+`login import --json login.json`、`start --dry-run` 等命令（`exit` 或 `quit` 关闭窗口）。
+命令行的单次用法：
+
 ```powershell
-cd cloud-wuwa-direct-0.2.0-win-x64
+cd cloud-wuwa-direct-0.2.1-win-x64
 .\CloudWuwaDirect.exe help
 .\CloudWuwaDirect.exe conf --json
 .\CloudWuwaDirect.exe login import --json login.json
@@ -209,6 +214,6 @@ node cli.mjs cancel
   运行同一套离线测试，下载并校验 Gyan.dev 的 FFmpeg release essentials（GPL v3，复制
   `ffmpeg.exe` / `ffplay.exe` 与许可证到 `ffmpeg/bin`），再用系统自带 `csc.exe` 编译
   `CloudWuwaDirect.exe`、复制 `node.exe` 与依赖打成 zip；随后对包内 ffmpeg/ffplay 执行
-  `-version` 冒烟，并对 `CloudWuwaDirect.exe` 做 `help` / `conf --json` 冒烟，断言
-  `media.player` / `media.recorder` 指向包内路径。
+  `-version` 冒烟，并对 `CloudWuwaDirect.exe` 做 `help` / `conf --json` / 无参数交互模式
+  （喂入 `exit`）冒烟，断言 `media.player` / `media.recorder` 指向包内路径。
 - 按项目约定，所有编译/测试只在 GitHub Actions 上运行，本机只做 `node --check` 静态检查。

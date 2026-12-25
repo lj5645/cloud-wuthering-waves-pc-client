@@ -103,7 +103,7 @@ jobs:
 
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc" }
-          & $csc /nologo /optimize+ /target:exe "/out:$stage\CloudWuwaDirect.exe" (Join-Path $root 'launcher/CloudWuwaDirect.cs')
+          & $csc /nologo /optimize+ /codepage:65001 /target:exe "/out:$stage\CloudWuwaDirect.exe" (Join-Path $root 'launcher/CloudWuwaDirect.cs')
           if ($LASTEXITCODE -ne 0) { throw "csc failed: exit=$LASTEXITCODE" }
 
           $nodeExe = (Get-Command node).Source
@@ -112,6 +112,9 @@ jobs:
           # Smoke-check the built launcher with the packaged node.exe and modules.
           & (Join-Path $stage 'CloudWuwaDirect.exe') help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "packaged CloudWuwaDirect.exe help failed: exit=$LASTEXITCODE" }
+          $interactiveOut = "exit" | & (Join-Path $stage 'CloudWuwaDirect.exe')
+          if ($LASTEXITCODE -ne 0) { throw "packaged CloudWuwaDirect.exe no-arg interactive failed: exit=$LASTEXITCODE" }
+          if ((($interactiveOut | Out-String)) -notmatch 'CloudWuwaDirect>') { throw "packaged CloudWuwaDirect.exe no-arg interactive prompt missing" }
           $savedPath = $env:PATH
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           try {
