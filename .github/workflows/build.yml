@@ -38,8 +38,9 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP "smoke_result.txt"
           if (Test-Path $out) { Remove-Item $out -Force }
           $electron = Join-Path (Get-Location) "node_modules\electron\dist\electron.exe"
-          & $electron . --smoke-test "$out"
-          $code = $LASTEXITCODE
+          # electron.exe is a GUI-subsystem app: `&` does not wait for it in PowerShell
+          $proc = Start-Process -FilePath $electron -ArgumentList @(".", "--smoke-test", "`"$out`"") -PassThru -Wait
+          $code = $proc.ExitCode
           Write-Host "Smoke process exit code: $code"
           if (-not (Test-Path $out)) { throw "smoke result file was not written: $out" }
           $text = Get-Content $out -Raw -Encoding UTF8

@@ -12,7 +12,7 @@
 | 平台 | 产物 | 要求 |
 | --- | --- | --- |
 | Windows x64 | `cloud-wuwa-desktop-<ver>-win-x64.zip` | Windows 10/11 x64 |
-| Linux x64 | `cloud-wuwa-desktop-<ver>-linux-x64.AppImage`、`...-linux-x64.tar.gz` | 带图形桌面的 x64 Linux（X11 或 XWayland） |
+| Linux x64 | `cloud-wuwa-desktop-<ver>-linux-x86_64.AppImage`、`cloud-wuwa-desktop-<ver>-linux-x64.tar.gz` | 带图形桌面的 x64 Linux（X11 或 XWayland） |
 
 从 [Releases](../../releases) 的滚动预发布 `ci-latest` 下载（由 GitHub Actions 自动构建），
 同页 `MD5SUMS.txt` 列出各附件的 MD5/SHA256。
@@ -23,12 +23,12 @@
 - **Linux（AppImage）**：
 
   ```bash
-  chmod +x cloud-wuwa-desktop-*-linux-x64.AppImage
-  ./cloud-wuwa-desktop-*-linux-x64.AppImage
+  chmod +x cloud-wuwa-desktop-*-linux-x86_64.AppImage
+  ./cloud-wuwa-desktop-*-linux-x86_64.AppImage
   ```
 
   如果系统没装 FUSE2（如部分 Ubuntu 24.04），可用
-  `./cloud-wuwa-desktop-*-linux-x64.AppImage --appimage-extract-and-run`。
+  `./cloud-wuwa-desktop-*-linux-x86_64.AppImage --appimage-extract-and-run`。
   如果在 Ubuntu 24.04 上因 AppArmor 限制非特权用户命名空间导致启动报 sandbox 错误，
   可用 `./cloud-wuwa-desktop-*.AppImage --no-sandbox` 启动。
 - **Linux（tar.gz）**：解压后运行目录里的 `CloudWuwaDesktop`，参数同上。
