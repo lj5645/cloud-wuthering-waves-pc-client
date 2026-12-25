@@ -48,6 +48,7 @@ experiment/direct-stream/
     relay.mjs             本地 UDP RTP 转发（多目标、统计）
     util.mjs              uuidV7、脱敏、sleep/abort 等
   test/                    node:test 离线单元测试（不访问网络）
+  launcher/CloudWuwaDirect.cs  Windows 免安装包的 exe 启动器源码（转调同目录 node.exe cli.mjs）
 ```
 
 ## 环境要求
@@ -60,6 +61,28 @@ experiment/direct-stream/
 cd experiment/direct-stream
 npm install
 ```
+
+## Windows 免安装包
+
+CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试并打包，
+产物为 `cloud-wuwa-direct-<version>-win-x64.zip`（Actions artifact `direct-stream-windows`
+以及滚动预发布 `direct-stream-latest` 的附件，附 `MD5SUMS.txt`）。解压后目录里自带
+`CloudWuwaDirect.exe`（启动器）、`node.exe`、`cli.mjs`、`src/`、`node_modules/`（含 werift），
+不需要另装 Node.js；播放/录制仍需本机 PATH 中有 `ffplay` / `ffmpeg`（或用 `--player` /
+`--ffmpeg` 指定路径 / `--no-player`）。
+
+```powershell
+cd cloud-wuwa-direct-0.1.0-win-x64
+.\CloudWuwaDirect.exe help
+.\CloudWuwaDirect.exe conf --json
+.\CloudWuwaDirect.exe login import --json login.json
+.\CloudWuwaDirect.exe wallet
+.\CloudWuwaDirect.exe start --dry-run
+.\CloudWuwaDirect.exe start
+```
+
+下面的 `node cli.mjs ...` 用法在免安装包里把 `node cli.mjs` 换成
+`CloudWuwaDirect.exe` 即可（参数完全相同）。
 
 ## 使用步骤
 
@@ -178,4 +201,7 @@ node cli.mjs cancel
 - CI：`.github/workflows/direct-stream.yml`（`workflow_dispatch` 或推送到
   `experiment/direct-stream` 且改动 `experiment/direct-stream/**` 时触发），在
   `ubuntu-latest` + Node 24 上执行 `npm install --ignore-scripts`、`node --check` 和 `npm test`。
+- Windows 构建：`.github/workflows/direct-stream-build.yml` 在 `windows-latest` + Node 24 上
+  运行同一套离线测试，再用系统自带 `csc.exe` 编译 `CloudWuwaDirect.exe`、复制 `node.exe`
+  与依赖打成 zip，并对包内 exe 做 `help` / `conf --json` 冒烟。
 - 按项目约定，所有编译/测试只在 GitHub Actions 上运行，本机只做 `node --check` 静态检查。

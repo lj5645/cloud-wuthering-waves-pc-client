@@ -1,0 +1,142 @@
+name: direct-stream-build-windows
+
+# 实验分支 experiment/direct-stream 的 Windows 免安装构建：
+# 自带 node.exe / werift 依赖和 CloudWuwaDirect.exe 入口，播放仍需本机 ffplay/ffmpeg。
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - experiment/direct-stream
+    paths:
+      - 'experiment/direct-stream/**'
+      - '.github/workflows/direct-stream-build.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: direct-stream-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: experiment/direct-stream
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --ignore-scripts --no-package-lock
+
+      - name: Unit tests (offline, Windows)
+        run: npm test
+
+      - name: Build portable Windows x64 zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path (Get-Location) 'experiment/direct-stream'
+          $ver = (Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version
+          $folderName = "cloud-wuwa-direct-$ver-win-x64"
+          $stageRoot = Join-Path $env:RUNNER_TEMP 'direct-stream-stage'
+          $stage = Join-Path $stageRoot $folderName
+          if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          Copy-Item (Join-Path $root 'cli.mjs') $stage
+          Copy-Item (Join-Path $root 'package.json') $stage
+          Copy-Item (Join-Path $root 'README.md') $stage
+          Copy-Item (Join-Path $root 'src') (Join-Path $stage 'src') -Recurse
+          Copy-Item (Join-Path $root 'node_modules') (Join-Path $stage 'node_modules') -Recurse
+
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc" }
+          & $csc /nologo /optimize+ /target:exe "/out:$stage\CloudWuwaDirect.exe" (Join-Path $root 'launcher/CloudWuwaDirect.cs')
+          if ($LASTEXITCODE -ne 0) { throw "csc failed: exit=$LASTEXITCODE" }
+
+          $nodeExe = (Get-Command node).Source
+          Copy-Item $nodeExe (Join-Path $stage 'node.exe')
+
+          # Smoke-check the built launcher with the packaged node.exe and modules.
+          & (Join-Path $stage 'CloudWuwaDirect.exe') help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "packaged CloudWuwaDirect.exe help failed: exit=$LASTEXITCODE" }
+          $meta = & (Join-Path $stage 'CloudWuwaDirect.exe') conf --json
+          if ($LASTEXITCODE -ne 0) { throw "packaged CloudWuwaDirect.exe conf --json failed: exit=$LASTEXITCODE" }
+          $meta | ConvertFrom-Json | Out-Null
+
+          $dist = Join-Path (Get-Location) 'dist'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $zipName = "$folderName.zip"
+          $zip = Join-Path $dist $zipName
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+
+          $zipItem = Get-Item $zip
+          $md5 = (Get-FileHash $zip -Algorithm MD5).Hash.ToLower()
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $sumLine = "$zipName  size=$($zipItem.Length)  md5=$md5  sha256=$sha"
+          $sumLine | Set-Content (Join-Path $dist 'MD5SUMS.txt') -Encoding ascii
+          Write-Host $sumLine
+          "STREAM_VER=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "STREAM_ZIP=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: direct-stream-windows
+          path: |
+            dist/*.zip
+            dist/MD5SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish rolling prerelease (direct-stream-latest)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "direct-stream-latest"
+          $title = "Direct stream experiment Windows build #${{ github.run_number }} (v$env:STREAM_VER)"
+          $notes = @(
+            "Automatic Windows x64 build of the browserless direct-stream experiment (branch experiment/direct-stream).",
+            "",
+            "This is an experimental prototype, not the Electron desktop app and not an official Kuro Games product.",
+            "Offline unit tests pass; real-account live login and playback are NOT verified.",
+            "",
+            "- commit: ${{ github.sha }}",
+            "- workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+            "- version: v$env:STREAM_VER",
+            "",
+            "Assets:",
+            "- $env:STREAM_ZIP (portable folder with CloudWuwaDirect.exe, bundled node.exe, werift dependencies)",
+            "- MD5SUMS.txt",
+            "",
+            "Usage: extract the zip and run CloudWuwaDirect.exe from cmd/PowerShell, e.g.",
+            "  CloudWuwaDirect.exe help",
+            "  CloudWuwaDirect.exe login import --json login.json",
+            "  CloudWuwaDirect.exe wallet",
+            "  CloudWuwaDirect.exe start --dry-run",
+            "  CloudWuwaDirect.exe start",
+            "Playback/recording still requires ffplay/ffmpeg in PATH (or pass --no-player / --record).",
+            "",
+            "Requires GeeTest v4 solved manually on the official page when the H5 login API asks for it.",
+            "Account/ToS risk is yours; see README.md in the zip."
+          ) -join "`n"
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release delete $tag --yes --cleanup-tag 2>$null
+          $ErrorActionPreference = $prevEap
+          $zipPath = Join-Path (Join-Path (Get-Location) 'dist') $env:STREAM_ZIP
+          $sumPath = Join-Path (Join-Path (Get-Location) 'dist') 'MD5SUMS.txt'
+          & gh release create $tag $zipPath $sumPath --prerelease --latest=false --target "${{ github.sha }}" --title $title --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed: exit=$LASTEXITCODE" }
+          "## Windows 构建完成 v$env:STREAM_VER`n- Artifact: $env:STREAM_ZIP`n- Release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$tag" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
