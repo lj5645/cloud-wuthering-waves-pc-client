@@ -40,11 +40,32 @@ import {
   summarizeWallet,
 } from "../src/game-flow.mjs";
 import { isAbortError, uuidV7 } from "../src/util.mjs";
+import { resolveElectronDataDir, setDataDir } from "../src/storage.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, "..");
 const APP_TITLE = "云·鸣潮直连（实验）";
 const APP_ID = "com.lj5645.cloud-wuwa-direct";
+
+// Keep session, localStorage/settings and Chromium profile data in <app>/data
+// beside CloudWuwaDirect.exe instead of %USERPROFILE% / %APPDATA%.
+const DATA_DIR = resolveElectronDataDir({
+  isPackaged: app.isPackaged,
+  executableDir: path.dirname(app.getPath("exe")),
+  appPath: app.getAppPath(),
+});
+setDataDir(DATA_DIR);
+fs.mkdirSync(DATA_DIR, { recursive: true });
+app.setPath("userData", DATA_DIR);
+app.setPath("sessionData", DATA_DIR);
+for (const [name, subdir] of [
+  ["crashDumps", "crash-dumps"],
+  ["logs", "logs"],
+]) {
+  const dir = path.join(DATA_DIR, subdir);
+  fs.mkdirSync(dir, { recursive: true });
+  app.setPath(name, dir);
+}
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -79,7 +100,7 @@ for (let i = 0; i < process.argv.length; i++) {
     smokeFile =
       next && !next.startsWith("--")
         ? path.resolve(next)
-        : path.join(app.getPath("temp"), "cloud-wuwa-direct-smoke.txt");
+        : path.join(DATA_DIR, "smoke_result.txt");
     break;
   }
 }
@@ -600,6 +621,8 @@ async function runSmokeTest(win, file) {
     const forbiddenSummaryKeys = info.state?.summaryKeys?.filter((key) =>
       ["token", "sdkLogin", "phone"].includes(key),
     ) || [];
+    const actualUserData = app.getPath("userData");
+    const actualSessionData = app.getPath("sessionData");
     const checks = {
       protocol: info.protocol === "wuwa:",
       ready: info.ready === true,
@@ -611,6 +634,10 @@ async function runSmokeTest(win, file) {
       appVersion: info.state?.appVersion === EXPERIMENT_VERSION,
       sessionShape: Boolean(info.state && typeof info.state.found === "boolean" && !info.stateError),
       noSecretInSummary: forbiddenSummaryKeys.length === 0,
+      dataDirOk:
+        path.resolve(actualUserData) === path.resolve(DATA_DIR) &&
+        path.resolve(actualSessionData) === path.resolve(DATA_DIR) &&
+        fs.existsSync(DATA_DIR),
     };
     const ok = Object.values(checks).every(Boolean);
     result = {
@@ -623,6 +650,9 @@ async function runSmokeTest(win, file) {
       title: info.title,
       sessionFound: info.state?.found ?? null,
       stateError: info.stateError || null,
+      dataDir: actualUserData,
+      sessionData: actualSessionData,
+      expectedDataDir: DATA_DIR,
     };
   } catch (err) {
     result = {

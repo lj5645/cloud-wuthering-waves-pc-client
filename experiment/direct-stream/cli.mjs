@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -61,6 +60,7 @@ import {
 import { RtpRelay } from "./src/relay.mjs";
 import { WelinkClient, parseDispatchMsg } from "./src/welink-client.mjs";
 import { isAbortError, maskSecret, uuidV7 } from "./src/util.mjs";
+import { getDataDir } from "./src/storage.mjs";
 
 const HELP_TEXT = `cloud-wuwa-direct ${EXPERIMENT_VERSION} — 无浏览器直连云·鸣潮游戏流实验原型
 
@@ -99,7 +99,7 @@ start 选项:
   --queue-poll MS                            排队轮询间隔（默认 10000）
   --handshake-timeout MS --connect-timeout MS
   --json                                     结果以 JSON 输出
-  --session FILE                             会话文件（默认 ~/.cloud-wuwa-direct/session.json）
+  --session FILE                             会话文件（默认 <主程序目录>/data/session.json）
   --verbose                                  详细日志
 `;
 
@@ -1029,7 +1029,9 @@ async function handleStart(args, options) {
         fs.mkdirSync(sdpDirOption, { recursive: true });
         sdpDir = sdpDirOption;
       } else {
-        sdpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cloud-wuwa-direct-sdp-"));
+        const tmpRoot = path.join(getDataDir(), "tmp");
+        fs.mkdirSync(tmpRoot, { recursive: true });
+        sdpDir = fs.mkdtempSync(path.join(tmpRoot, "sdp-"));
       }
       if (playerEnabled) {
         const playerSdpPath = path.join(sdpDir, "player.sdp");

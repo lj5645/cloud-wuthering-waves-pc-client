@@ -1,6 +1,6 @@
 {
   "name": "cloud-wuwa-direct-experiment",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "云·鸣潮直连实验桌面端：H5 手机号登录、云游戏启动，以及浏览器原生 WebRTC 直连游戏流（键鼠输入）",
   "type": "module",
@@ -11,7 +11,7 @@
   "scripts": {
     "start": "electron .",
     "cli": "node cli.mjs",
-    "smoke": "electron . --smoke-test smoke_result.txt",
+    "smoke": "electron . --smoke-test",
     "test": "node --test --test-timeout=30000",
     "dist:win": "electron-builder --win zip --x64 --publish never"
   },

@@ -47,6 +47,7 @@ test("GUI files, icons and imports are present", () => {
     "src/browser-protocol.mjs",
     "src/browser-input.mjs",
     "src/game-flow.mjs",
+    "src/storage.mjs",
   ]) {
     assert.ok(exists(file), `missing ${file}`);
   }
@@ -58,6 +59,27 @@ test("GUI files, icons and imports are present", () => {
   assert.match(main, /setPermissionRequestHandler/);
   assert.match(main, /setPermissionCheckHandler/);
   assert.match(main, /wuwa:\/\/app\/gui\/index\.html/);
+});
+
+test("data directory is stored beside the main program, not under the user profile", () => {
+  const main = read("gui/main.mjs");
+  const h5login = read("src/h5login.mjs");
+  const cli = read("cli.mjs");
+  assert.match(main, /from "\.\.\/src\/storage\.mjs"/);
+  assert.match(main, /resolveElectronDataDir\(/);
+  assert.match(main, /setDataDir\(DATA_DIR\)/);
+  assert.match(main, /fs\.mkdirSync\(DATA_DIR,\s*\{\s*recursive:\s*true\s*\}\)/);
+  assert.match(main, /app\.setPath\("userData",\s*DATA_DIR\)/);
+  assert.match(main, /app\.setPath\("sessionData",\s*DATA_DIR\)/);
+  assert.match(main, /app\.setPath\(name,\s*dir\)/);
+  assert.match(main, /path\.join\(DATA_DIR,\s*"smoke_result\.txt"\)/);
+  assert.match(main, /dataDirOk/);
+  assert.doesNotMatch(main, /getPath\("appData"\)|getPath\("temp"\)|\bhomedir\b/);
+  assert.doesNotMatch(h5login, /node:os|homedir|\.cloud-wuwa-direct/);
+  assert.match(h5login, /getDataDir\(\),\s*"session\.json"/);
+  assert.doesNotMatch(cli, /node:os|homedir|os\.tmpdir/);
+  assert.match(cli, /getDataDir\(\)/);
+  assert.match(cli, /默认 <主程序目录>\/data\/session\.json/);
 });
 
 test("renderer DOM ids all exist in index.html", () => {

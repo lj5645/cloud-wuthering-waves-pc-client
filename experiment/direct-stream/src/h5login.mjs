@@ -1,7 +1,7 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { H5 } from "./constants.mjs";
+import { getDataDir } from "./storage.mjs";
 import {
   deviceNumFromDeviceId,
   maskPhone,
@@ -276,7 +276,7 @@ export async function fullPhoneLogin({ phone, code, geetest, deviceModel, os: cl
 
 export function defaultSessionPath() {
   if (process.env.CLOUD_WUWA_DIRECT_SESSION) return process.env.CLOUD_WUWA_DIRECT_SESSION;
-  return path.join(os.homedir(), ".cloud-wuwa-direct", "session.json");
+  return path.join(getDataDir(), "session.json");
 }
 
 export function normalizeSdkLogin(input) {

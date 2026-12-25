@@ -65,9 +65,11 @@ jobs:
           $res = $raw | ConvertFrom-Json
           if ($code -ne 0) { throw "Electron smoke exit code $code" }
           if (-not $res.ok) { throw "Electron smoke result ok=false" }
-          foreach ($name in @('protocol','ready','uiReady','title','preloadApi','noNodeGlobals','state','appVersion','sessionShape','noSecretInSummary')) {
+          foreach ($name in @('protocol','ready','uiReady','title','preloadApi','noNodeGlobals','state','appVersion','sessionShape','noSecretInSummary','dataDirOk')) {
             if (-not $res.checks.$name) { throw "Electron smoke check failed: $name" }
           }
+          $expectedData = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path 'data'))
+          if ([IO.Path]::GetFullPath($res.dataDir) -ne $expectedData) { throw "Electron smoke dataDir mismatch: $($res.dataDir) != $expectedData" }
           $dist = Join-Path (Get-Location) 'dist'
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Copy-Item $out (Join-Path $dist 'smoke_result.json')
@@ -124,6 +126,11 @@ jobs:
           $res = $raw | ConvertFrom-Json
           if ($code -ne 0) { throw "Packaged GUI smoke exit code $code" }
           if (-not $res.ok) { throw "Packaged GUI smoke result ok=false" }
+          foreach ($name in @('protocol','ready','uiReady','title','preloadApi','noNodeGlobals','state','appVersion','sessionShape','noSecretInSummary','dataDirOk')) {
+            if (-not $res.checks.$name) { throw "Packaged GUI smoke check failed: $name" }
+          }
+          $expectedData = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path 'dist\win-unpacked\data'))
+          if ([IO.Path]::GetFullPath($res.dataDir) -ne $expectedData) { throw "Packaged GUI smoke dataDir mismatch: $($res.dataDir) != $expectedData" }
           Copy-Item $out (Join-Path (Get-Location) 'dist\packaged_smoke_result.json')
 
       - name: Build CLI portable Windows x64 zip
@@ -299,7 +306,8 @@ jobs:
             "- $cliZip — legacy command-line diagnostics zip (CloudWuwaDirect.exe launcher + bundled node.exe + werift + ffmpeg/ffplay).",
             "- MD5SUMS.txt",
             "",
-            "GUI usage: log in with phone + SMS code (solve GeeTest v4 manually on the official page if asked) or import an existing session JSON; choose resolution/FPS; click 开始游戏; click the game video to lock mouse and keyboard (Esc releases, F11 toggles fullscreen). Keyboard and mouse only; no gamepad.",
+            "GUI usage: extract to a writable folder and double-click CloudWuwaDirect.exe; log in with phone + SMS code (solve GeeTest v4 manually on the official page if asked) or import an existing session JSON; choose resolution/FPS; click 开始游戏; click the game video to lock mouse and keyboard (Esc releases, F11 toggles fullscreen). Keyboard and mouse only; no gamepad.",
+            "All local data (session.json, settings/localStorage, cache, logs) is stored in the data folder beside the main exe, not under %USERPROFILE% / %APPDATA%. An old session in %USERPROFILE%\\.cloud-wuwa-direct\\session.json is no longer auto-read; import it once via the GUI if needed.",
             "",
             "CommonStartGame bizData is sent as a JSON string since 0.2.2; if HTTP 400 persists, share the sanitized response snippet shown in the GUI error banner/log.",
             "See README.md in the zip for details and the list of unverified items."

@@ -1,10 +1,11 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
-实验分支 `experiment/direct-stream` 下的原型。**0.3.0 起是一个可直接双击运行的 Electron
+实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
 桌面窗口程序**：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、查看时长、选分辨率与
 帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel 直连云·鸣潮云端，
 用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）仍保留用于排查问题，
-但不再是主要使用方式。
+但不再是主要使用方式。所有本机会话、设置与缓存都保存在主程序目录下的 `data` 文件夹内，不使用
+`%USERPROFILE%` / `%APPDATA%` 下的默认路径。
 
 > **重要说明**
 > - 这是个人学习/实验性质的原型，与库洛游戏（Kuro Games）无关，也未经官方授权。
@@ -13,7 +14,7 @@
 > - 本原型不包含验证码绕过、外挂、注入或任何绕过风控的逻辑；需要 GeeTest v4 验证码时，
 >   必须由你在官方页面正常完成后把结果参数填入界面或命令行。
 > - 整套“真实账号 + 真机直播 + 键鼠输入”的链路**尚未实测验证**（见文末“未验证项”），
->   0.3.0 只保证了离线单元测试和 Electron 界面冒烟；请以实验心态使用。
+>   0.3.1 只保证了离线单元测试和 Electron 界面冒烟；请以实验心态使用。
 
 ## 它做什么
 
@@ -39,7 +40,7 @@
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.0，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.1，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/IPC/菜单/自定义协议/冒烟
@@ -56,6 +57,7 @@ experiment/direct-stream/
     game-flow.mjs         主进程用的启动流程（登录云、选服、启动、排队、解析 GS）
     cloud.mjs             云游戏 API 客户端、时长/卡片选择、区服整理
     h5login.mjs           H5 登录接口、GeeTest 参数、会话文件读写
+    storage.mjs           主程序目录下 data 文件夹的路径解析（CLI 与 GUI 共用）
     protocol.mjs          Node 侧 SimpleCmd protobuf、PackedData、SDP 改写
     speed.mjs             Welink 测速配置 + WebSocket ping 节点测速
     welink-client.mjs     Node/werift 版 Welink 客户端（CLI 与旧链路使用）
@@ -70,13 +72,15 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.0-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.1-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
 - 包内自带 Electron 运行时，不需要安装 Node.js、FFmpeg 或任何依赖。
+- 程序会把全部本机数据写到 `CloudWuwaDirect.exe` 所在目录的 `data` 文件夹（首次运行会自动
+  创建），因此请把压缩包解压到有写入权限的目录；不要放在只读的 `Program Files` 下。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.0-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.1-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -86,13 +90,18 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
    - 若提示 `code=41000` / 需要 GeeTest v4：展开「验证码参数（GeeTest v4）」，在官方云·鸣潮页面
      完成验证后把 `lot_number`、`captcha_output`、`pass_token`、`gen_time` 填入，再重试。
    - 也可以导入已有登录信息：粘贴本机 CLI 的 `session.json` 或包含 `token`/`cuid`/`sdk_openid`
-     等字段的 JSON，或点「从文件导入...」。本机已保存的会话（默认
-     `%USERPROFILE%\.cloud-wuwa-direct\session.json`，与 CLI 共用）会被自动识别，无需重复导入。
+     等字段的 JSON，或点「从文件导入...」。本机已保存的会话位于主程序目录的
+     `data\session.json`，下次打开会被自动识别，无需重复导入。CLI 若与 GUI 使用同一程序目录
+     （或同一 `CLOUD_WUWA_DIRECT_DATA_DIR`）会共用这份会话；独立解包的 CLI zip 有自己的
+     `data\session.json`，请用「从文件导入...」选择该文件。
+     旧版保存在 `%USERPROFILE%\.cloud-wuwa-direct\session.json` 的文件不再自动读取；如需沿用，
+     请在界面里用「从文件导入...」导入一次。
 2. **启动器**：登录成功后显示可用游戏时长（免费/付费/卡片/自动扣费方式，点「刷新」更新；
    「退出登录」会删除本机会话文件）。
 3. **启动设置**：分辨率（720P–4K）、帧率（30/60）、码率档位（1/2）、扣费方式（自动/免费/付费/
    畅玩卡/体验卡）、区服选择策略（0/1/2）、是否启动时同步区服策略。设置保存在本机
-   `localStorage`，只含画面/玩法选项，不含账号信息。
+   `localStorage`（实际存放在主程序目录 `data` 文件夹的 Chromium 配置里），只含画面/玩法选项，
+   不含账号信息。
 4. 点 **「开始游戏」**：界面依次执行 云登录 → 查时长 → 设置区服策略 → 测速 → 获取区服 →
    `CommonStartGame` →（如需）排队 → 解析 GS 地址 → 浏览器原生 WebRTC 直连。过程中显示进度，
    启动/排队阶段可点「取消启动」或「取消连接」。
@@ -126,7 +135,7 @@ cd experiment/direct-stream
 npm install
 npm start          # 启动 Electron GUI
 npm test           # 离线单元测试（不访问网络）
-npm run smoke      # Electron 离线界面冒烟（写 smoke_result.txt）
+npm run smoke      # Electron 离线界面冒烟（写 data/smoke_result.txt）
 npm run dist:win   # electron-builder 打 Windows x64 zip 到 dist/
 ```
 
@@ -148,8 +157,10 @@ npm run cli -- cancel
 
 CLI 的 `wallet`、`nodes`、`start --dry-run` 只做接口/参数检查；`start` 使用 Node `werift` +
 本地 `ffplay`/`ffmpeg` 播放，且没有键鼠输入，仅适合定位登录、下发、信令、流媒体问题。CLI 的
-`login` 保存的会话与 GUI 共用。Windows CLI 免安装包（`cloud-wuwa-direct-cli-<version>-win-x64.zip`）
-自带 `node.exe`、`werift` 依赖和 `ffmpeg/ffplay`，仍是旧的命令窗交互模式。
+默认会话文件是它所在程序目录下的 `data\session.json`（与同一目录的 GUI 共用）；独立解包的 CLI
+zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`。Windows CLI 免安装包
+（`cloud-wuwa-direct-cli-<version>-win-x64.zip`）自带 `node.exe`、`werift` 依赖和
+`ffmpeg/ffplay`，仍是旧的命令窗交互模式。
 
 ### CLI start 选项（摘要）
 
@@ -163,8 +174,12 @@ CLI 的 `wallet`、`nodes`、`start --dry-run` 只做接口/参数检查；`star
 
 ## 会话与隐私
 
-- 桌面端中，登录 token、`cuid`、手机号只存在于 Electron **主进程**和本机会话文件（默认
-  `%USERPROFILE%\.cloud-wuwa-direct\session.json`，目录 0700、文件 0600），渲染进程拿不到完整会话。
+- 桌面端中，登录 token、`cuid`、手机号只存在于 Electron **主进程**和本机会话文件
+  （`<主程序目录>\data\session.json`，目录 0700、文件 0600），渲染进程拿不到完整会话。
+- 本机持久化数据全部集中在主程序目录的 `data` 文件夹：`session.json`（登录会话）、
+  Chromium/Electron 的 `userData` 与 `sessionData`（localStorage 设置、缓存）、`logs`、
+  `crash-dumps`。程序不再默认读写 `%USERPROFILE%\.cloud-wuwa-direct` 或 `%APPDATA%`；
+  也支持用环境变量 `CLOUD_WUWA_DIRECT_DATA_DIR` 手动指定 `data` 之外的位置。
 - 渲染进程启用了 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、CSP
   （仅 `wuwa://app` 自身脚本/样式/媒体），只通过 `preload.cjs` 的 `window.wuwaDirect` 调用
   主进程接口；`window.open` 被拒绝，导航限制在 `wuwa://app/`。
@@ -175,6 +190,11 @@ CLI 的 `wallet`、`nodes`、`start --dry-run` 只做接口/参数检查；`star
 
 ## 修复与版本记录
 
+- **0.3.1**：所有本机数据改存到主程序目录下的 `data` 文件夹：`data\session.json` 保存登录会话，
+  Electron 的 `userData`/`sessionData`（localStorage 设置与缓存）、`logs`、`crash-dumps`
+  也重定向到 `data` 下；CLI 的默认会话和临时 SDP 同样放在主程序 `data` 下，不再默认使用
+  `%USERPROFILE%\.cloud-wuwa-direct`、`%APPDATA%` 或系统临时目录。Electron 离线冒烟新增
+  `dataDirOk` 检查（开发目录与打包后的 win-unpacked 都验证数据目录位于主程序旁）。
 - **0.3.0**：从命令行原型升级为 Electron 桌面 GUI（登录/导入、时长卡片、启动设置、
   原生 WebRTC 视频/音频播放、键鼠输入、全屏/指针锁定、日志/错误横幅）；拆分浏览器安全协议/输入
   模块 `browser-protocol.mjs`、`browser-input.mjs` 与主进程流程 `game-flow.mjs`；新增 Electron
@@ -194,7 +214,7 @@ CLI 的 `wallet`、`nodes`、`start --dry-run` 只做接口/参数检查；`star
    `login send-code` / `login verify` / `wallet` / `nodes` 有成功输出，但真实启动尚未成功。
 2. **真实下发 / HTTP 400**：`CommonStartGame` 的 `wlResourceData` / `bizData` / `cmdLine` 等字段
    按官方 web 端静态还原。0.2.2 已把 `bizData` 修正为 JSON 字符串，但真实账号重测是否因此通过
-   **未验证**；若 0.3.0 仍报 HTTP 400，请把界面/日志中脱敏后的响应体片段发给开发者继续定位。
+   **未验证**；若 0.3.1 仍报 HTTP 400，请把界面/日志中脱敏后的响应体片段发给开发者继续定位。
    `providerType` 只支持 Welink (1)，霍山/腾讯通道未实现。
 3. **浏览器 WebRTC 兼容性**：渲染进程使用 Chromium 原生 `RTCPeerConnection`（H264 + Opus，
    发送 SDP 在 `codecType=18` 时移除 H265 描述，并尝试添加 FEC/extmap/FEC-FR）。官方网页使用
@@ -223,7 +243,8 @@ CLI 的 `wallet`、`nodes`、`start --dry-run` 只做接口/参数检查；`star
   语法检查、`npm test`。
 - `.github/workflows/direct-stream-build.yml`：`windows-latest` + Node 24，安装依赖并运行离线测试；
   运行 Electron 离线冒烟（`electron . --smoke-test <file>`，检查 `wuwa://app` 协议、预加载 API、
-  无 Node 全局变量、会话摘要不含 token/手机号等）；用 `electron-builder` 打 Windows x64 zip
+  无 Node 全局变量、会话摘要不含 token/手机号、`userData`/`sessionData` 位于主程序 `data`
+  文件夹等）；用 `electron-builder` 打 Windows x64 zip
   `cloud-wuwa-direct-<version>-win-x64.zip`；另外保留下载/校验 FFmpeg、编译
   `CloudWuwaDirect.exe` 启动器的 CLI 便携包 `cloud-wuwa-direct-cli-<version>-win-x64.zip`；
   两个 zip 与 `MD5SUMS.txt` 一起发布到滚动预发布 `direct-stream-latest`。
