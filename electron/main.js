@@ -33,6 +33,16 @@ const COMMON_WEB_PREFERENCES = {
   backgroundThrottling: false,
 };
 
+// Fixed resolution tiers only (720P minimum, 4K maximum). No custom sizes:
+// the window is not user-resizable and maximize/fullscreen are blocked.
+const RESOLUTIONS = [
+  { key: '720p', label: '720P', width: 1280, height: 720 },
+  { key: '1080p', label: '1080P', width: 1920, height: 1080 },
+  { key: '1440p', label: '2K', width: 2560, height: 1440 },
+  { key: '2160p', label: '4K', width: 3840, height: 2160 },
+];
+const DEFAULT_RESOLUTION_KEY = '1080p';
+
 // Keep user data in a stable directory independent of productName casing.
 app.setPath('userData', path.join(app.getPath('appData'), 'CloudWuwaDesktop'));
 
@@ -51,7 +61,7 @@ for (let i = 0; i < process.argv.length; i++) {
 let mainWindow = null;
 let powerBlockerId = null;
 let loadedOnce = false;
-let savedMaximized = false;
+let currentResolutionKey = DEFAULT_RESOLUTION_KEY;
 
 function oneLine(value) {
   return String(value == null ? '' : value).replace(/[\r\n]+/g, ' ').trim();
@@ -94,17 +104,53 @@ function saveSettings(settings) {
   }
 }
 
-function isUsableBounds(bounds) {
-  if (!bounds) return false;
-  const { x, y, width, height } = bounds;
-  if (![x, y, width, height].every((n) => typeof n === 'number' && Number.isFinite(n))) return false;
-  if (width < 960 || height < 600) return false;
-  return screen.getAllDisplays().some((display) => {
-    const area = display.workArea;
-    const ix = Math.min(area.x + area.width, x + width) - Math.max(area.x, x);
-    const iy = Math.min(area.y + area.height, y + height) - Math.max(area.y, y);
-    return ix >= 120 && iy >= 120;
+function getPreset(key) {
+  const found = RESOLUTIONS.find((p) => p.key === key);
+  return found || RESOLUTIONS.find((p) => p.key === DEFAULT_RESOLUTION_KEY);
+}
+
+function loadSavedResolutionKey() {
+  const saved = loadSettings();
+  return RESOLUTIONS.some((p) => p.key === saved.resolution) ? saved.resolution : DEFAULT_RESOLUTION_KEY;
+}
+
+function centerWindowOnDisplay(win, display) {
+  const area = display.workArea;
+  const bounds = win.getBounds();
+  const x = bounds.width >= area.width ? area.x : Math.round(area.x + (area.width - bounds.width) / 2);
+  const y = bounds.height >= area.height ? area.y : Math.round(area.y + (area.height - bounds.height) / 2);
+  win.setPosition(x, y);
+}
+
+function applyResolution(win, key, persist) {
+  if (!win || win.isDestroyed()) return;
+  const preset = getPreset(key);
+  const display = screen.getDisplayMatching(win.getBounds());
+  // Programmatic size change; the window remains non-user-resizable afterward.
+  win.setResizable(true);
+  win.setContentSize(preset.width, preset.height);
+  win.setResizable(false);
+  currentResolutionKey = preset.key;
+  centerWindowOnDisplay(win, display);
+  if (persist) saveSettings({ resolution: preset.key });
+  // Rebuild after the menu click handler returns so the checked item stays in sync.
+  setImmediate(() => {
+    if (!win.isDestroyed()) win.setMenu(buildResolutionMenu(win));
   });
+}
+
+function buildResolutionMenu(win) {
+  return Menu.buildFromTemplate([
+    {
+      label: '分辨率',
+      submenu: RESOLUTIONS.map((p) => ({
+        label: p.label + ' (' + p.width + '×' + p.height + ')',
+        type: 'radio',
+        checked: p.key === currentResolutionKey,
+        click: () => applyResolution(win, p.key, true),
+      })),
+    },
+  ]);
 }
 
 function windowIcon() {
@@ -136,7 +182,6 @@ function handleWindowOpen(details) {
       action: 'allow',
       overrideBrowserWindowOptions: {
         backgroundColor: '#080a0e',
-        autoHideMenuBar: true,
         icon: windowIcon(),
         webPreferences: { ...COMMON_WEB_PREFERENCES },
       },
@@ -155,7 +200,6 @@ function handleWindowOpen(details) {
   return {
     action: 'allow',
     overrideBrowserWindowOptions: {
-      autoHideMenuBar: true,
       backgroundColor: '#080a0e',
       icon: windowIcon(),
       webPreferences: { ...COMMON_WEB_PREFERENCES },
@@ -183,99 +227,33 @@ function wireContents(contents) {
       openExternal(url);
     }
   });
-
-  contents.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown') return;
-    const win = BrowserWindow.fromWebContents(contents);
-    if (!win) return; // DevTools webContents
-    const ctrl = !!input.control;
-    const alt = !!input.alt;
-    const shift = !!input.shift;
-    const meta = !!input.meta;
-
-    if (input.key === 'F11' && !ctrl && !alt && !shift && !meta) {
-      event.preventDefault();
-      win.setFullScreen(!win.isFullScreen());
-      return;
-    }
-    if (input.key === 'F5' && !ctrl && !alt && !shift && !meta) {
-      event.preventDefault();
-      contents.reload();
-      return;
-    }
-    if (input.key === 'ArrowLeft' && alt && !ctrl && !shift && !meta) {
-      event.preventDefault();
-      if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
-      return;
-    }
-    if (input.key === 'F12' || (ctrl && shift && (input.key === 'I' || input.key === 'i'))) {
-      event.preventDefault();
-      try { contents.toggleDevTools(); } catch { /* ignore */ }
-    }
-  });
-
-  contents.on('context-menu', (event, params) => {
-    const win = BrowserWindow.fromWebContents(contents);
-    if (!win) return;
-    const flags = params.editFlags || {};
-    const template = [];
-    if (params.isEditable) {
-      template.push({ label: '撤销', role: 'undo', enabled: !!flags.canUndo });
-      template.push({ type: 'separator' });
-      template.push({ label: '剪切', role: 'cut', enabled: !!flags.canCut });
-      template.push({ label: '复制', role: 'copy', enabled: !!flags.canCopy });
-      template.push({ label: '粘贴', role: 'paste', enabled: !!flags.canPaste });
-      template.push({ label: '全选', role: 'selectAll', enabled: !!flags.canSelectAll });
-    } else if (params.selectionText && params.selectionText.length > 0) {
-      template.push({ label: '复制', role: 'copy', enabled: !!flags.canCopy });
-    }
-    if (template.length > 0) {
-      Menu.buildFromTemplate(template).popup({ window: win });
-    }
-  });
 }
 
 function createMainWindow() {
-  const saved = loadSettings();
-  const options = {
-    width: 1280,
-    height: 800,
-    minWidth: 960,
-    minHeight: 600,
+  currentResolutionKey = loadSavedResolutionKey();
+  const preset = getPreset(currentResolutionKey);
+  const win = new BrowserWindow({
+    width: preset.width,
+    height: preset.height,
+    useContentSize: true,
+    show: false,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
     backgroundColor: '#080a0e',
     title: APP_TITLE,
-    autoHideMenuBar: true,
     icon: windowIcon(),
     webPreferences: { ...COMMON_WEB_PREFERENCES },
-  };
-  if (isUsableBounds(saved.bounds)) {
-    options.x = saved.bounds.x;
-    options.y = saved.bounds.y;
-    options.width = saved.bounds.width;
-    options.height = saved.bounds.height;
-  }
-
-  const win = new BrowserWindow(options);
-  win.setMenuBarVisibility(false);
-
-  savedMaximized = !!saved.maximized;
-  if (isUsableBounds(saved.bounds) && savedMaximized) win.maximize();
-
-  win.on('maximize', () => { if (!win.isFullScreen()) savedMaximized = true; });
-  win.on('unmaximize', () => { if (!win.isFullScreen()) savedMaximized = false; });
-  win.on('close', () => {
-    if (win.isFullScreen()) return;
-    savedMaximized = win.isMaximized();
-    try {
-      const b = win.getNormalBounds();
-      saveSettings({
-        bounds: { x: b.x, y: b.y, width: b.width, height: b.height },
-        maximized: savedMaximized,
-      });
-    } catch {
-      // ignore
-    }
   });
+
+  win.setMenu(buildResolutionMenu(win));
+  centerWindowOnDisplay(win, screen.getPrimaryDisplay());
+
+  // Keep the fixed preset size: undo any maximize/fullscreen attempt (HTML5 included).
+  win.on('maximize', () => { if (!win.isDestroyed()) win.unmaximize(); });
+  win.on('enter-full-screen', () => { if (!win.isDestroyed()) win.setFullScreen(false); });
+  win.on('enter-html-full-screen', () => { if (!win.isDestroyed()) win.setFullScreen(false); });
+
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
     // Closing the main window exits the app, including any login/top-up popups.
@@ -290,6 +268,7 @@ function createMainWindow() {
 function startNormal() {
   const win = createMainWindow();
   mainWindow = win;
+  win.show();
 
   try {
     powerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
@@ -326,15 +305,19 @@ function startNormal() {
 }
 
 function startSmoke() {
+  currentResolutionKey = DEFAULT_RESOLUTION_KEY;
+  const preset = getPreset(currentResolutionKey);
   const win = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    width: preset.width,
+    height: preset.height,
+    useContentSize: true,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
     backgroundColor: '#080a0e',
     title: APP_TITLE,
-    autoHideMenuBar: true,
     webPreferences: { ...COMMON_WEB_PREFERENCES },
   });
-  win.setMenuBarVisibility(false);
 
   let done = false;
   let navPending = true;
@@ -380,12 +363,16 @@ function startSmoke() {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     if (done) return;
+    let contentSize = '';
+    try { contentSize = win.getContentSize().join('x'); } catch { /* ignore */ }
     finish(
       'init_ok=1\n' +
       'navigation_ok=1\n' +
       'app_mounted=' + (mounted ? 'true' : 'false') + '\n' +
       'url=' + oneLine(wc.getURL()) + '\n' +
       'title=' + oneLine(wc.getTitle()) + '\n' +
+      'resolution=' + currentResolutionKey + '\n' +
+      'content_size=' + contentSize + '\n' +
       envLines() +
       'exit_code=0\n',
       0

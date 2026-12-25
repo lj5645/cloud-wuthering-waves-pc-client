@@ -35,28 +35,36 @@
 
 ## 功能
 
+- **固定分辨率档位**：窗口内容区只能是以下四档之一（默认 1080P），
+  通过窗口顶部的「分辨率」菜单切换，选择结果保存到 `settings.json`：
+
+  | 档位 | 内容区分辨率 |
+  | --- | --- |
+  | 720P | 1280×720 |
+  | 1080P | 1920×1080 |
+  | 2K | 2560×1440 |
+  | 4K | 3840×2160 |
+
+  最小 720P、最大 4K；**不允许自定义分辨率**：窗口不可拖动缩放，
+  最大化、全屏（含网页 HTML5 全屏请求）都会被阻止并恢复为当前档位尺寸。
+  窗口在该档位下居中于当前显示器；若档位大于显示器工作区，则贴齐工作区左上角。
+- **不响应网页/浏览器快捷键**：主进程不再拦截任何按键（无 F11/F5/Alt+←/F12/
+  Ctrl+Shift+I），所有键盘输入原样交给网页（游戏）处理，像原生客户端一样。
 - 单实例：重复启动会唤回已有窗口。
 - 登录、充值等 `window.open` 弹窗在应用内新窗口中打开，共享登录态；
   外部站点（apps.apple.com、itunes.apple.com、download.kurogames.com、备案站、
   kurogames.com / www.kurogames.com、kurogame.jobs.feishu.cn）交给系统默认浏览器。
-- 热键（主进程 `before-input-event` 处理）：
-  - `F11` 切换全屏
-  - `F5` 刷新
-  - `Alt+←` 后退
-  - `F12` / `Ctrl+Shift+I` 开发者工具
-- 网页 HTML5 全屏（游戏画面全屏）由 Electron 原生支持。
 - 运行时阻止显示器休眠（`powerSaveBlocker`），关闭应用后恢复。
-- 记忆窗口位置/大小/最大化，保存在用户数据目录的 `settings.json`。
 - 自动播放策略放宽（`autoplay-policy=no-user-gesture-required`）。
 - UA 伪装为纯 Chrome（不暴露 Electron 标识）。
-- 文本框/选中文本有基础右键菜单（撤销/剪切/复制/粘贴/全选）。
 
 ## 用户数据目录
 
 - Windows：`%APPDATA%\CloudWuwaDesktop`（设置 `settings.json` 与 Chromium 缓存/登录态）
 - Linux：`~/.config/CloudWuwaDesktop`
 
-删除该目录即可重置窗口设置和登录态。
+`settings.json` 目前只保存所选分辨率档位（如 `{"resolution": "1080p"}`）。
+删除该目录即可重置分辨率设置和登录态。
 
 ## 构建与冒烟测试
 
@@ -82,6 +90,8 @@ navigation_ok=1
 app_mounted=true
 url=...
 title=...
+resolution=1080p
+content_size=1920x1080
 electron=...
 chrome=...
 platform=win32|linux
@@ -91,7 +101,7 @@ exit_code=0
 
 CI 要求 `init_ok=1`、`navigation_ok=1`、`app_mounted=true`，出现 `init_ok=0` 或
 `timeout=1` 即失败。冒烟只验证内核初始化、站点加载和 SPA 挂载；
-登录弹窗、云游戏串流、全屏、手柄、单实例等交互仍需实机验证。
+分辨率切换菜单、登录弹窗、云游戏串流、手柄、单实例等交互仍需实机验证。
 
 本地开发（非 CI 构建）参考：`npm ci`、`npm start`、`npm run smoke`、
 `npm run dist:win`、`npm run dist:linux`。
