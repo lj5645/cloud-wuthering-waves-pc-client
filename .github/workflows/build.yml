@@ -32,7 +32,7 @@ jobs:
       - name: Download Electron binary
         run: node node_modules/electron/install.js
 
-      - name: Smoke test (Electron init + site load)
+      - name: Smoke test (init + site + menu + gamepad + resolution tiers)
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP "smoke_result.txt"
@@ -47,12 +47,17 @@ jobs:
           Write-Host "----- smoke result -----"
           Write-Host $text
           Write-Host "------------------------"
+          if ($code -ne 0) { throw "Electron smoke exited with code $code" }
           if ($text -match 'init_ok=0' -or $text -match 'timeout=1') { throw "Electron smoke test failed (init or timeout)" }
           if ($text -notmatch 'init_ok=1') { throw "smoke result missing init_ok=1" }
           if ($text -notmatch 'navigation_ok=1') { throw "site navigation failed in CI smoke" }
           if ($text -notmatch 'app_mounted=true') { throw "SPA mount check failed (#app has no rendered content)" }
+          if ($text -notmatch 'gamepad_api=true') { throw "Gamepad API check failed" }
+          if ($text -notmatch 'menu_ok=true') { throw "window menu check failed" }
           if ($text -notmatch 'content_size=1920x1080') { throw "fixed content size check failed" }
           if ($text -notmatch 'resolution_tiers_ok=true') { throw "fixed resolution tier check failed" }
+          $expectedTiers = 'resolution_tiers=720p:1280x720,900p:1600x900,1080p:1920x1080,1200p:1920x1200,2160x1440:2160x1440,1440p:2560x1440,3440x1440:3440x1440,2160p:3840x2160'
+          if (-not $text.Contains($expectedTiers)) { throw "resolution tier list mismatch; expected $expectedTiers" }
 
       - name: Package (electron-builder, Windows x64 zip)
         run: npm run dist:win
@@ -91,7 +96,7 @@ jobs:
             sudo apt-get install -y -qq xvfb
           fi
 
-      - name: Smoke test (Electron init + site load)
+      - name: Smoke test (init + site + menu + gamepad + resolution tiers)
         shell: bash
         run: |
           out="$RUNNER_TEMP/smoke_result.txt"
@@ -109,6 +114,10 @@ jobs:
           cat "$out"
           echo
           echo "------------------------"
+          if [ "$code" -ne 0 ]; then
+            echo "Electron smoke exited with code $code"
+            exit 1
+          fi
           if grep -qE 'init_ok=0|timeout=1' "$out"; then
             echo "Electron smoke test failed (init or timeout)"
             exit 1
@@ -125,12 +134,25 @@ jobs:
             echo "SPA mount check failed (#app has no rendered content)"
             exit 1
           fi
+          if ! grep -q 'gamepad_api=true' "$out"; then
+            echo "Gamepad API check failed"
+            exit 1
+          fi
+          if ! grep -q 'menu_ok=true' "$out"; then
+            echo "window menu check failed"
+            exit 1
+          fi
           if ! grep -q 'content_size=1920x1080' "$out"; then
             echo "fixed content size check failed"
             exit 1
           fi
           if ! grep -q 'resolution_tiers_ok=true' "$out"; then
             echo "fixed resolution tier check failed"
+            exit 1
+          fi
+          expected_tiers='resolution_tiers=720p:1280x720,900p:1600x900,1080p:1920x1080,1200p:1920x1200,2160x1440:2160x1440,1440p:2560x1440,3440x1440:3440x1440,2160p:3840x2160'
+          if ! grep -qF "$expected_tiers" "$out"; then
+            echo "resolution tier list mismatch"
             exit 1
           fi
 

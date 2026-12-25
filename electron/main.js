@@ -37,14 +37,19 @@ const COMMON_WEB_PREFERENCES = {
 // the window is not user-resizable and maximize/fullscreen are blocked.
 const RESOLUTIONS = [
   { key: '720p', label: '720P', width: 1280, height: 720 },
+  { key: '900p', label: '900P', width: 1600, height: 900 },
   { key: '1080p', label: '1080P', width: 1920, height: 1080 },
+  { key: '1200p', label: '1200P', width: 1920, height: 1200 },
+  { key: '2160x1440', label: '2K 3:2', width: 2160, height: 1440 },
   { key: '1440p', label: '2K', width: 2560, height: 1440 },
+  { key: '3440x1440', label: '2K 带鱼屏', width: 3440, height: 1440 },
   { key: '2160p', label: '4K', width: 3840, height: 2160 },
 ];
 const DEFAULT_RESOLUTION_KEY = '1080p';
-// Explicit max content size (the 4K tier) lifts Chromium's default screen-sized
-// window limit, so higher tiers can exceed a smaller display.
-const MAX_PRESET = RESOLUTIONS[RESOLUTIONS.length - 1];
+// Explicit max content size (covering the 4K tier) lifts Chromium's default
+// screen-sized window limit, so higher tiers can exceed a smaller display.
+const MAX_WIDTH = Math.max(...RESOLUTIONS.map((p) => p.width));
+const MAX_HEIGHT = Math.max(...RESOLUTIONS.map((p) => p.height));
 
 // Keep user data in a stable directory independent of productName casing.
 app.setPath('userData', path.join(app.getPath('appData'), 'CloudWuwaDesktop'));
@@ -133,6 +138,15 @@ function resizeToPreset(win, preset) {
   win.setResizable(false);
 }
 
+function leaveFullScreen(win) {
+  if (!win || win.isDestroyed() || !win.isFullScreen()) return;
+  // fullscreenable:false makes setFullScreen(false) a no-op; allow leaving
+  // fullscreen temporarily so OS/WM-forced fullscreen cannot stick.
+  win.setFullScreenable(true);
+  win.setFullScreen(false);
+  win.setFullScreenable(false);
+}
+
 function applyResolution(win, key, persist) {
   if (!win || win.isDestroyed()) return;
   const preset = getPreset(key);
@@ -143,11 +157,11 @@ function applyResolution(win, key, persist) {
   if (persist) saveSettings({ resolution: preset.key });
   // Rebuild after the menu click handler returns so the checked item stays in sync.
   setImmediate(() => {
-    if (!win.isDestroyed()) win.setMenu(buildResolutionMenu(win));
+    if (!win.isDestroyed()) win.setMenu(buildWindowMenu(win));
   });
 }
 
-function buildResolutionMenu(win) {
+function buildWindowMenu(win) {
   return Menu.buildFromTemplate([
     {
       label: '分辨率',
@@ -158,12 +172,35 @@ function buildResolutionMenu(win) {
         click: () => applyResolution(win, p.key, true),
       })),
     },
+    {
+      label: '刷新页面',
+      click: () => {
+        if (!win.isDestroyed()) win.webContents.reload();
+      },
+    },
   ]);
 }
 
 function windowIcon() {
   const iconPath = path.join(__dirname, '..', 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
   return fs.existsSync(iconPath) ? iconPath : undefined;
+}
+
+function baseWindowOptions(preset) {
+  return {
+    width: preset.width,
+    height: preset.height,
+    useContentSize: true,
+    maxWidth: MAX_WIDTH,
+    maxHeight: MAX_HEIGHT,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    backgroundColor: '#080a0e',
+    title: APP_TITLE,
+    icon: windowIcon(),
+    webPreferences: { ...COMMON_WEB_PREFERENCES },
+  };
 }
 
 function openExternal(url) {
@@ -218,6 +255,12 @@ function handleWindowOpen(details) {
 function wireContents(contents) {
   contents.setWindowOpenHandler(handleWindowOpen);
 
+  // The official page registers a beforeunload guard while a cloud game is
+  // running. Allow reload/close to proceed instead of silently cancelling it.
+  contents.on('will-prevent-unload', (event) => {
+    event.preventDefault();
+  });
+
   contents.on('will-navigate', (event, url) => {
     let parsed;
     try {
@@ -241,29 +284,33 @@ function createMainWindow() {
   currentResolutionKey = loadSavedResolutionKey();
   const preset = getPreset(currentResolutionKey);
   const win = new BrowserWindow({
-    width: preset.width,
-    height: preset.height,
-    useContentSize: true,
-    maxWidth: MAX_PRESET.width,
-    maxHeight: MAX_PRESET.height,
+    ...baseWindowOptions(preset),
     show: false,
-    resizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    backgroundColor: '#080a0e',
-    title: APP_TITLE,
-    icon: windowIcon(),
-    webPreferences: { ...COMMON_WEB_PREFERENCES },
   });
 
-  win.setMenu(buildResolutionMenu(win));
+  win.setMenu(buildWindowMenu(win));
   resizeToPreset(win, preset);
   centerWindowOnDisplay(win, screen.getPrimaryDisplay());
 
   // Keep the fixed preset size: undo any maximize/fullscreen attempt (HTML5 included).
   win.on('maximize', () => { if (!win.isDestroyed()) win.unmaximize(); });
-  win.on('enter-full-screen', () => { if (!win.isDestroyed()) win.setFullScreen(false); });
-  win.on('enter-html-full-screen', () => { if (!win.isDestroyed()) win.setFullScreen(false); });
+  win.on('enter-full-screen', () => leaveFullScreen(win));
+  win.on('enter-html-full-screen', () => {
+    leaveFullScreen(win);
+    // The fixed window never enters native fullscreen for an HTML5 request, so
+    // explicitly leave the page's HTML fullscreen state to keep the fixed layout.
+    if (win.isDestroyed()) return;
+    const wc = win.webContents;
+    if (wc.isDestroyed()) return;
+    const exitHtmlFullscreen = () => {
+      if (win.isDestroyed() || wc.isDestroyed()) return;
+      wc.executeJavaScript(
+        '(() => { if (document.fullscreenElement && typeof document.exitFullscreen === "function") { return document.exitFullscreen().catch(() => {}); } })()'
+      ).catch(() => {});
+    };
+    setImmediate(exitHtmlFullscreen);
+    setTimeout(exitHtmlFullscreen, 250);
+  });
 
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
@@ -319,19 +366,14 @@ function startSmoke() {
   currentResolutionKey = DEFAULT_RESOLUTION_KEY;
   const preset = getPreset(currentResolutionKey);
   const win = new BrowserWindow({
-    width: preset.width,
-    height: preset.height,
-    useContentSize: true,
-    maxWidth: MAX_PRESET.width,
-    maxHeight: MAX_PRESET.height,
-    resizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    backgroundColor: '#080a0e',
-    title: APP_TITLE,
-    webPreferences: { ...COMMON_WEB_PREFERENCES },
+    ...baseWindowOptions(preset),
+    show: false,
   });
+  const menu = buildWindowMenu(win);
+  win.setMenu(menu);
   resizeToPreset(win, preset);
+  centerWindowOnDisplay(win, screen.getPrimaryDisplay());
+  win.show();
 
   let done = false;
   let navPending = true;
@@ -377,6 +419,34 @@ function startSmoke() {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     if (done) return;
+    let gamepadApi = false;
+    try {
+      gamepadApi = await wc.executeJavaScript(
+        "(() => { if (typeof navigator.getGamepads !== 'function') return false; const pads = navigator.getGamepads(); return !!pads && typeof pads.length === 'number'; })()",
+        true
+      );
+    } catch {
+      gamepadApi = false;
+    }
+    const resolutionIndex = menu.items.findIndex((item) => item.label === '分辨率');
+    const refreshIndex = menu.items.findIndex((item) => item.label === '刷新页面');
+    const resolutionMenu = resolutionIndex >= 0 ? menu.items[resolutionIndex] : null;
+    const refreshItem = refreshIndex >= 0 ? menu.items[refreshIndex] : null;
+    const radioItems = resolutionMenu && resolutionMenu.submenu ? resolutionMenu.submenu.items : [];
+    const expectedLabels = RESOLUTIONS.map((p) => p.label + ' (' + p.width + '×' + p.height + ')');
+    const checkedPreset = getPreset(currentResolutionKey);
+    const checkedLabel = checkedPreset.label + ' (' + checkedPreset.width + '×' + checkedPreset.height + ')';
+    const menuOk = menu.items.length === 2 &&
+      !!resolutionMenu &&
+      !!resolutionMenu.submenu &&
+      radioItems.length === RESOLUTIONS.length &&
+      radioItems.every((item, i) => item.type === 'radio' && item.label === expectedLabels[i]) &&
+      radioItems.filter((item) => item.checked).length === 1 &&
+      radioItems.some((item) => item.checked && item.label === checkedLabel) &&
+      refreshIndex === resolutionIndex + 1 &&
+      !!refreshItem &&
+      refreshItem.type === 'normal' &&
+      !refreshItem.submenu;
     // Verify every fixed tier produces the exact requested content size on this platform.
     const tierParts = [];
     let tiersOk = true;
@@ -394,6 +464,8 @@ function startSmoke() {
       'init_ok=1\n' +
       'navigation_ok=1\n' +
       'app_mounted=' + (mounted ? 'true' : 'false') + '\n' +
+      'gamepad_api=' + (gamepadApi ? 'true' : 'false') + '\n' +
+      'menu_ok=' + (menuOk ? 'true' : 'false') + '\n' +
       'url=' + oneLine(wc.getURL()) + '\n' +
       'title=' + oneLine(wc.getTitle()) + '\n' +
       'resolution=' + currentResolutionKey + '\n' +

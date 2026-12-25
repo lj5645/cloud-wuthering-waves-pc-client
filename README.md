@@ -35,20 +35,30 @@
 
 ## 功能
 
-- **固定分辨率档位**：窗口内容区只能是以下四档之一（默认 1080P），
+- **固定分辨率档位**：窗口内容区只能是以下 8 档之一（默认 1080P），
   通过窗口顶部的「分辨率」菜单切换，选择结果保存到 `settings.json`：
 
   | 档位 | 内容区分辨率 |
   | --- | --- |
   | 720P | 1280×720 |
+  | 900P | 1600×900 |
   | 1080P | 1920×1080 |
+  | 1200P | 1920×1200 |
+  | 2K 3:2 | 2160×1440 |
   | 2K | 2560×1440 |
+  | 2K 带鱼屏 | 3440×1440 |
   | 4K | 3840×2160 |
 
   最小 720P、最大 4K；**不允许自定义分辨率**：窗口不可拖动缩放，
-  最大化、全屏（含网页 HTML5 全屏请求）都会被阻止并恢复为当前档位尺寸。
+  最大化、全屏都会被阻止并恢复为当前档位尺寸；网页发起的 HTML5 全屏请求
+  也会被立即退出，保持固定内容区大小。
   窗口在该档位下居中于当前显示器；若档位大于显示器，窗口仍按档位实际尺寸创建
-  （超出部分在屏幕外），并贴齐当前显示器工作区左上角。
+  （超出部分在屏幕外），超出的轴贴齐当前显示器工作区左上角（未超出的轴居中）。
+  档位尺寸指窗口**内容区**的逻辑像素（DIP，系统缩放 125%/150% 时对应物理像素按比例放大），
+  标题栏和菜单栏在内容区之外。
+- **刷新页面**：窗口顶部菜单栏在「分辨率」旁边有「刷新页面」按钮，
+  点击后重新加载当前页面（`webContents.reload()`）。官方网页在云游戏运行时会用
+  `beforeunload` 阻止离开，外壳会放行该拦截，保证刷新和关闭窗口不会被静默取消。
 - **不响应网页/浏览器快捷键**：主进程不再拦截任何按键（无 F11/F5/Alt+←/F12/
   Ctrl+Shift+I），所有键盘输入原样交给网页（游戏）处理，像原生客户端一样。
 - 单实例：重复启动会唤回已有窗口。
@@ -58,6 +68,31 @@
 - 运行时阻止显示器休眠（`powerSaveBlocker`），关闭应用后恢复。
 - 自动播放策略放宽（`autoplay-policy=no-user-gesture-required`）。
 - UA 伪装为纯 Chrome（不暴露 Electron 标识）。
+
+### 外设与手柄
+
+- 官方网页通过浏览器标准 **Gamepad API**（`navigator.getGamepads()`）识别手柄，
+  并把 Xbox / PlayStation 手柄类型通过 `OnGamePadDeviceChange` 告知腾讯云游戏 SDK
+  （SDK 初始化参数 `needGamepad: true`）。外壳直接暴露 Chromium 自带的 Gamepad API，
+  不拦截任何键盘、鼠标或手柄输入；`backgroundThrottling: false` 让窗口后台/遮挡时
+  定时器与轮询不被节流。
+- **Windows**：Xbox 手柄走 Windows.Gaming.Input / XInput；DualShock 4、DualSense
+  等 HID 手柄走 RawInput。Chromium 会在 `gamepad.id` 中带上
+  `Vendor: xxxx Product: xxxx`，官方网页据此识别 PlayStation（vendor `054c`）。
+- **Linux**：Chromium 通过 udev 枚举 `/dev/input/event*`、`/dev/input/js*`、
+  `/dev/hidraw*`。需要系统有 `libudev`（Debian/Ubuntu 包名为 `libudev1`，
+  Fedora 为 `systemd-libs`，Arch 由 `systemd` 提供），且当前用户
+  对这些设备节点有读权限（桌面登录会话通常由 udev / systemd-logind 自动授予）。
+  若手柄无法识别，可检查设备权限，或把用户加入 `input` 组 / 安装常见手柄 udev 规则
+  （如 `game-devices-udev` 或 Steam 的 udev 规则）。AppImage 本身不改变系统输入权限。
+- **Windows 映射工具注意**：若用 Steam Input、DS4Windows 等把手柄模拟成 Xbox 手柄，
+  Chromium 暴露的 `gamepad.id` 会变成 Xbox/虚拟设备（vendor 不再是 `054c`），
+  官方网页会按 Xbox 手柄上报；想按 PlayStation 类型识别，请关闭映射、让手柄以原生设备接入。
+- 使用提示：手柄连接后需要**按一下任意按键或推动摇杆**，Chromium 才会向网页暴露手柄
+  （Gamepad API 的用户手势要求）；并且窗口需要保持焦点，Chromium 不会在窗口失焦时
+  向网页投递手柄输入。官方网页每秒轮询一次手柄类型，按下后会自动切换到手柄模式。
+- 自动化冒烟只检查 `navigator.getGamepads` 在 Electron 中可用（`gamepad_api=true`），
+  CI 环境没有实体手柄，真实手柄按键、震动/力反馈、各型号兼容性仍需实机验证。
 
 ## 用户数据目录
 
@@ -83,17 +118,19 @@
 3. **publish**：收集两端产物 + `MD5SUMS.txt`，更新滚动预发布 `ci-latest`。
 
 冒烟测试 `--smoke-test <文件>` 会让应用正常启动、加载
-<https://mc.kurogames.com/cloud/>，轮询 `#app` 挂载子节点，最多 60 秒，写出：
+<https://mc.kurogames.com/cloud/>，轮询 `#app` 挂载子节点（最多 15 秒，整体超时 60 秒），写出：
 
 ```text
 init_ok=1
 navigation_ok=1
 app_mounted=true
+gamepad_api=true
+menu_ok=true
 url=...
 title=...
 resolution=1080p
 content_size=1920x1080
-resolution_tiers=720p:1280x720,1080p:1920x1080,1440p:2560x1440,2160p:3840x2160
+resolution_tiers=720p:1280x720,900p:1600x900,1080p:1920x1080,1200p:1920x1200,2160x1440:2160x1440,1440p:2560x1440,3440x1440:3440x1440,2160p:3840x2160
 resolution_tiers_ok=true
 electron=...
 chrome=...
@@ -102,10 +139,14 @@ arch=x64
 exit_code=0
 ```
 
-CI 要求 `init_ok=1`、`navigation_ok=1`、`app_mounted=true`、`content_size=1920x1080`、
-`resolution_tiers_ok=true`（冒烟会依次切到 720P/1080P/2K/4K 并核对窗口内容区实际像素尺寸），
-出现 `init_ok=0` 或 `timeout=1` 即失败。冒烟不点击菜单，菜单交互、登录弹窗、
-云游戏串流、手柄、单实例等仍需实机验证。
+CI 要求进程退出码为 0，且 `init_ok=1`、`navigation_ok=1`、`app_mounted=true`、
+`gamepad_api=true`、`menu_ok=true`、`content_size=1920x1080`、
+`resolution_tiers_ok=true`，并核对 `resolution_tiers` 与全部 8 档字面值一致
+（冒烟会先给窗口挂上菜单栏，再依次切到全部 8 档并核对内容区实际尺寸（DIP），
+同时检查「分辨率」菜单为 8 个单选项、当前 1080P 选中，且「刷新页面」紧邻其后），
+出现 `init_ok=0`、`timeout=1` 或非零退出码即失败。
+冒烟不点击菜单，菜单点击交互、刷新按钮实际重载、登录弹窗、云游戏串流、
+实体手柄、单实例等仍需实机验证。
 
 本地开发（非 CI 构建）参考：`npm ci`、`npm start`、`npm run smoke`、
 `npm run dist:win`、`npm run dist:linux`。
