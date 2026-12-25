@@ -1,0 +1,414 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  INPUT_DEVICE,
+  INPUT_OP,
+  INPUT_STATE,
+  MOUSE_BUTTON_ACTIONS,
+  clampMovementDelta,
+  clampNumber,
+  createMouseState,
+  encodeCoordinatePos,
+  encodeCtrlMsg,
+  encodeInputOPData,
+  encodeOneInputOpData,
+  keepAliveEntry,
+  keyboardEntry,
+  mouseButtonAction,
+  mouseButtonEntry,
+  mouseMoveEntry,
+  mouseWheelEntry,
+  normalizeModifierKeyCode,
+  normalizeWheelDelta,
+  normalizeWheelValue,
+  resolveKeyCode,
+  updateMouseState,
+  xinputEntry,
+} from "../src/browser-input.mjs";
+import { decodeSimpleCmdBytes } from "../src/browser-protocol.mjs";
+
+function readVarint(bytes, start) {
+  let value = 0n;
+  let shift = 0n;
+  let pos = start;
+  for (;;) {
+    if (pos >= bytes.length) throw new Error("truncated varint");
+    const byte = bytes[pos++];
+    value |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) break;
+    shift += 7n;
+  }
+  return { value, next: pos, length: pos - start };
+}
+
+function parseFields(bytes) {
+  const out = [];
+  let pos = 0;
+  while (pos < bytes.length) {
+    const tag = readVarint(bytes, pos);
+    pos = tag.next;
+    const field = Number(tag.value >> 3n);
+    const wire = Number(tag.value & 7n);
+    if (wire === 0) {
+      const v = readVarint(bytes, pos);
+      out.push({
+        field,
+        wire,
+        raw: v.value,
+        value: Number(BigInt.asIntN(32, v.value)),
+        length: v.length,
+      });
+      pos = v.next;
+    } else if (wire === 2) {
+      const len = readVarint(bytes, pos);
+      pos = len.next;
+      const end = pos + Number(len.value);
+      if (end > bytes.length) throw new Error("truncated bytes field");
+      out.push({ field, wire, data: bytes.subarray(pos, end) });
+      pos = end;
+    } else {
+      throw new Error(`unexpected wire type ${wire}`);
+    }
+  }
+  return out;
+}
+
+function fieldValues(fields) {
+  return Object.fromEntries(fields.map((f) => [f.field, f.value]));
+}
+
+test("encodeCoordinatePos encodes x/y including negative int32", () => {
+  const fields = parseFields(encodeCoordinatePos({ x: -2, y: 300 }));
+  assert.deepEqual(
+    fields.map((f) => [f.field, f.value, f.length]),
+    [
+      [1, -2, 10],
+      [2, 300, 2],
+    ],
+  );
+  assert.equal(parseFields(encodeCoordinatePos()).length, 0);
+});
+
+test("encodeOneInputOpData emits ascending fields and two's-complement negative values", () => {
+  const bytes = encodeOneInputOpData({
+    action: 0,
+    state: 2,
+    value: -1,
+    cursorPos: { x: -2, y: 3 },
+    mousePos: { x: 4, y: -5 },
+    device: 2,
+    index: 0,
+  });
+  const fields = parseFields(bytes);
+  assert.deepEqual(
+    fields.map((f) => f.field),
+    [1, 2, 3, 4, 5, 6, 7],
+  );
+  assert.deepEqual(
+    fields.map((f) => f.value),
+    [0, 2, -1, undefined, undefined, 2, 0],
+  );
+  assert.equal(fields[2].length, 10);
+  assert.deepEqual(
+    parseFields(fields[3].data).map((f) => [f.field, f.value]),
+    [
+      [1, -2],
+      [2, 3],
+    ],
+  );
+  assert.deepEqual(
+    parseFields(fields[4].data).map((f) => [f.field, f.value]),
+    [
+      [1, 4],
+      [2, -5],
+    ],
+  );
+});
+
+test("encodeOneInputOpData omits undefined fields and keeps explicit zeros", () => {
+  assert.deepEqual(
+    parseFields(encodeOneInputOpData({ action: 87, state: 2, device: 1 })).map((f) => f.field),
+    [1, 2, 6],
+  );
+  const kb = keyboardEntry(87, INPUT_STATE.DOWN);
+  assert.deepEqual(
+    parseFields(encodeOneInputOpData(kb)).map((f) => [f.field, f.value]),
+    [
+      [1, 87],
+      [2, 2],
+      [6, 1],
+      [7, 0],
+    ],
+  );
+});
+
+test("entry builders mirror the legacy input structures", () => {
+  assert.deepEqual(keyboardEntry("65", "3"), { device: 1, index: 0, action: 65, state: 3 });
+
+  const move = mouseMoveEntry({ cursorX: 10, cursorY: 20, mouseX: -30, mouseY: 40 });
+  assert.deepEqual(move, {
+    cursorPos: { x: 10, y: 20 },
+    mousePos: { x: -30, y: 40 },
+    device: 2,
+    index: 0,
+    action: 516,
+    state: 1,
+  });
+  assert.deepEqual(
+    Object.fromEntries(parseFields(encodeOneInputOpData(move)).map((f) => [f.field, f.value])),
+    { 1: 516, 2: 1, 6: 2, 7: 0 },
+  );
+
+  assert.deepEqual(MOUSE_BUTTON_ACTIONS, { 0: 512, 1: 513, 2: 514, 3: 518, 4: 519 });
+  for (const [button, action] of Object.entries(MOUSE_BUTTON_ACTIONS)) {
+    assert.equal(mouseButtonAction(button), action);
+    const entry = mouseButtonEntry({
+      cursorX: 1,
+      cursorY: 2,
+      mouseX: 3,
+      mouseY: 4,
+      button: Number(button),
+      state: INPUT_STATE.DOWN,
+    });
+    assert.equal(entry.action, action);
+    assert.equal(entry.state, 2);
+    assert.equal(entry.device, INPUT_DEVICE.MOUSE);
+  }
+  assert.equal(mouseButtonAction(9), null);
+  assert.throws(
+    () => mouseButtonEntry({ cursorX: 0, cursorY: 0, mouseX: 0, mouseY: 0, button: 9, state: 2 }),
+    /unsupported mouse button/,
+  );
+
+  const wheel = mouseWheelEntry({ cursorX: 5, cursorY: 6, mouseX: 7, mouseY: 8, value: -120.9 });
+  assert.deepEqual(wheel, {
+    cursorPos: { x: 5, y: 6 },
+    mousePos: { x: 7, y: 8 },
+    device: 2,
+    index: 0,
+    action: INPUT_OP.MOUSE_WHEEL,
+    state: INPUT_STATE.DEFAULT,
+    value: -120,
+  });
+  const wheelFields = parseFields(encodeOneInputOpData(wheel));
+  assert.equal(wheelFields.find((f) => f.field === 3).value, -120);
+
+  const keepAlive = keepAliveEntry();
+  assert.deepEqual(keepAlive, {
+    cursorPos: { x: 1, y: 1 },
+    device: 999,
+    index: 0,
+    action: 0,
+    value: 1,
+  });
+  const keepFields = parseFields(encodeOneInputOpData(keepAlive));
+  assert.deepEqual(keepFields.map((f) => f.field), [1, 3, 4, 6, 7]);
+  assert.equal(fieldValues(keepFields)[6], 999);
+
+  const xinput = xinputEntry({ index: 1, action: INPUT_OP.XINPUT_BUTTON_A, value: -255 });
+  assert.deepEqual(xinput, { device: 3, index: 1, action: 1031, value: -255 });
+  const xFields = fieldValues(parseFields(encodeOneInputOpData(xinput)));
+  assert.equal(xFields[1], 1031);
+  assert.equal(xFields[3], -255);
+  assert.equal(xFields[6], 3);
+  assert.equal(xFields[7], 1);
+});
+
+test("encodeInputOPData repeats nested field 1 for each entry", () => {
+  const entries = [keyboardEntry(87, 2), keyboardEntry(87, 3)];
+  const data = encodeInputOPData(entries);
+  assert.deepEqual(Array.from(data), Array.from(encodeInputOPData(entries)));
+  const outer = parseFields(data);
+  assert.equal(outer.length, 2);
+  assert.ok(outer.every((f) => f.field === 1 && f.wire === 2));
+  assert.deepEqual(Array.from(outer[0].data), Array.from(encodeOneInputOpData(entries[0])));
+  assert.deepEqual(Array.from(outer[1].data), Array.from(encodeOneInputOpData(entries[1])));
+  const single = parseFields(encodeInputOPData(entries[0]));
+  assert.equal(single.length, 1);
+  assert.deepEqual(Array.from(single[0].data), Array.from(encodeOneInputOpData(entries[0])));
+});
+
+test("encodeCtrlMsg wraps InputOPData in a CtrlMsg SimpleCmd", () => {
+  const entries = [
+    keyboardEntry(160, INPUT_STATE.DOWN),
+    mouseMoveEntry({ cursorX: 960, cursorY: 540, mouseX: 5, mouseY: -5 }),
+  ];
+  const decoded = decodeSimpleCmdBytes(encodeCtrlMsg(entries));
+  assert.equal(decoded.cmd, "CtrlMsg");
+  assert.equal(decoded.arg, "");
+  assert.deepEqual(Array.from(decoded.data), Array.from(encodeInputOPData(entries)));
+  const nested = parseFields(decoded.data);
+  assert.equal(nested.length, 2);
+  assert.deepEqual(
+    parseFields(nested[0].data).map((f) => [f.field, f.value]),
+    [
+      [1, 160],
+      [2, 2],
+      [6, 1],
+      [7, 0],
+    ],
+  );
+});
+
+test("resolveKeyCode prefers keyCode and falls back to event.code", () => {
+  assert.equal(resolveKeyCode({ keyCode: 87, code: "KeyA" }), 87);
+  assert.equal(resolveKeyCode({ keyCode: 0, code: "KeyW" }), 87);
+  assert.equal(resolveKeyCode({ code: "KeyA" }), 65);
+  assert.equal(resolveKeyCode({ keyCode: 0, code: "Unknown", newKeyCode: 65 }), 65);
+  assert.equal(resolveKeyCode({ keyCode: 0, code: "Unknown" }), 0);
+  assert.equal(resolveKeyCode(null), 0);
+});
+
+test("normalizeModifierKeyCode splits left/right modifiers", () => {
+  assert.equal(normalizeModifierKeyCode(17, "ControlLeft"), 162);
+  assert.equal(normalizeModifierKeyCode(17, "ControlRight"), 163);
+  assert.equal(normalizeModifierKeyCode(17, "Other"), 17);
+  assert.equal(normalizeModifierKeyCode(16, "ShiftLeft"), 160);
+  assert.equal(normalizeModifierKeyCode(16, "ShiftRight"), 161);
+  assert.equal(normalizeModifierKeyCode(16, "Other"), 16);
+  assert.equal(normalizeModifierKeyCode(18, "AltLeft"), 164);
+  assert.equal(normalizeModifierKeyCode(18, "AltRight"), 165);
+  assert.equal(normalizeModifierKeyCode(18, "Other"), 18);
+  assert.equal(normalizeModifierKeyCode(87, "KeyW"), 87);
+  assert.equal(normalizeModifierKeyCode(0, "KeyW"), 0);
+});
+
+test("normalizeWheelValue collapses every gesture to +/-120", () => {
+  assert.equal(normalizeWheelValue({ wheelDelta: 120 }), 120);
+  assert.equal(normalizeWheelValue({ wheelDelta: -360 }), -120);
+  assert.equal(normalizeWheelValue({ detail: 3 }), -120);
+  assert.equal(normalizeWheelValue({ detail: -3 }), 120);
+  assert.equal(normalizeWheelValue({ deltaY: -100 }), 120);
+  assert.equal(normalizeWheelValue({ deltaY: 50 }), -120);
+  assert.equal(normalizeWheelValue({ deltaY: 0, wheelDelta: 0, detail: 0 }), 0);
+  assert.equal(normalizeWheelValue(null), 0);
+  assert.equal(normalizeWheelDelta, normalizeWheelValue);
+});
+
+test("clamp helpers bound movement and cursor values", () => {
+  assert.deepEqual(clampMovementDelta(500, -500), { dx: 127, dy: -127 });
+  assert.deepEqual(clampMovementDelta(-0.9, 0.9), { dx: -0.9, dy: 0.9 });
+  assert.equal(clampNumber(200, 0, 127), 127);
+  assert.equal(clampNumber(-5, 0, 127), 0);
+  assert.equal(clampNumber("abc", 10, 20), 10);
+});
+
+test("createMouseState starts centered with a zero delta", () => {
+  assert.deepEqual(createMouseState(), {
+    gameWidth: 1920,
+    gameHeight: 1080,
+    mouseX: 0,
+    mouseY: 0,
+    cursorX: 960,
+    cursorY: 540,
+  });
+  assert.deepEqual(createMouseState(1280, 720), {
+    gameWidth: 1280,
+    gameHeight: 720,
+    mouseX: 0,
+    mouseY: 0,
+    cursorX: 640,
+    cursorY: 360,
+  });
+});
+
+test("updateMouseState follows the pointer in non-locked mode", () => {
+  const initial = createMouseState(1000, 500);
+  let state = updateMouseState(initial, {
+    gameWidth: 1000,
+    gameHeight: 500,
+    pointerLocked: false,
+    rectWidth: 800,
+    rectHeight: 450,
+    rectLeft: 100,
+    rectTop: 50,
+    clientX: 500,
+    clientY: 275,
+    movementX: 40,
+    movementY: -30,
+  });
+  assert.equal(state.cursorX, 500);
+  assert.equal(state.cursorY, 250);
+  // Non-locked movement still accumulates the raw mouse delta.
+  assert.equal(state.mouseX, 40);
+  assert.equal(state.mouseY, -30);
+  assert.equal(state.dx, 40);
+  assert.equal(state.dy, -30);
+
+  state = updateMouseState(state, {
+    gameWidth: 1000,
+    gameHeight: 500,
+    pointerLocked: false,
+    rectWidth: 800,
+    rectHeight: 450,
+    rectLeft: 100,
+    rectTop: 50,
+    clientX: 3000,
+    clientY: -200,
+  });
+  assert.equal(state.cursorX, 999);
+  assert.equal(state.cursorY, 0);
+});
+
+test("updateMouseState integrates relative movement while pointer-locked", () => {
+  const initial = createMouseState(1000, 500);
+  let state = updateMouseState(initial, {
+    gameWidth: 1000,
+    gameHeight: 500,
+    pointerLocked: true,
+    rectWidth: 1000,
+    rectHeight: 500,
+    movementX: 10,
+    movementY: -5,
+  });
+  assert.equal(state.cursorX, 510);
+  assert.equal(state.cursorY, 245);
+  assert.equal(state.mouseX, 10);
+  assert.equal(state.mouseY, -5);
+
+  // Deltas clamp to +/-127, then scale by game/rect size (500 -> 2x).
+  state = updateMouseState(state, {
+    gameWidth: 1000,
+    gameHeight: 500,
+    pointerLocked: true,
+    rectWidth: 500,
+    rectHeight: 250,
+    movementX: 200,
+    movementY: -300,
+  });
+  assert.equal(state.dx, 127);
+  assert.equal(state.dy, -127);
+  assert.equal(state.cursorX, 764);
+  assert.equal(state.cursorY, 0);
+  assert.equal(state.mouseX, 137);
+  assert.equal(state.mouseY, -132);
+
+  // Tiny rect scaling must still clamp the cursor to [0, gameSize-1].
+  state = updateMouseState(state, {
+    gameWidth: 1000,
+    gameHeight: 500,
+    pointerLocked: true,
+    rectWidth: 1,
+    rectHeight: 1,
+    movementX: 127,
+    movementY: 127,
+  });
+  assert.equal(state.cursorX, 999);
+  assert.equal(state.cursorY, 499);
+  assert.equal(state.mouseX, 264);
+  assert.equal(state.mouseY, -5);
+});
+
+test("updateMouseState falls back to state dimensions when input omits them", () => {
+  const initial = createMouseState(640, 360);
+  const state = updateMouseState(initial, {
+    pointerLocked: true,
+    movementX: 5,
+    movementY: 5,
+  });
+  assert.equal(state.gameWidth, 640);
+  assert.equal(state.gameHeight, 360);
+  assert.equal(state.cursorX, 325);
+  assert.equal(state.cursorY, 185);
+});

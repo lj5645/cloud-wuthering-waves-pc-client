@@ -1,0 +1,107 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { EXPERIMENT_VERSION } from "../src/constants.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+const exists = (rel) => fs.existsSync(path.join(ROOT, rel));
+
+function matchAll(text, pattern, group = 1) {
+  return Array.from(text.matchAll(pattern), (match) => match[group]);
+}
+
+test("package.json version and electron-builder settings match the GUI app", () => {
+  const pkg = JSON.parse(read("package.json"));
+  assert.equal(pkg.version, EXPERIMENT_VERSION);
+  assert.equal(pkg.main, "gui/main.mjs");
+  assert.equal(pkg.type, "module");
+  assert.match(pkg.scripts.start, /electron \./);
+  assert.match(pkg.scripts.smoke, /electron \. --smoke-test/);
+  assert.match(pkg.scripts["dist:win"], /electron-builder/);
+  assert.match(pkg.scripts["dist:win"], /--win zip/);
+  assert.equal(pkg.devDependencies.electron, "45.8.2");
+  assert.equal(pkg.devDependencies["electron-builder"], "26.18.0");
+  assert.equal(pkg.build.appId, "com.lj5645.cloud-wuwa-direct");
+  assert.equal(pkg.build.productName, "CloudWuwaDirect");
+  assert.equal(pkg.build.win.executableName, "CloudWuwaDirect");
+  assert.equal(pkg.build.win.icon, "build/icon.ico");
+  assert.equal(pkg.build.artifactName, "cloud-wuwa-direct-${version}-win-${arch}.${ext}");
+  assert.equal(pkg.build.win.target[0].target, "zip");
+  assert.ok(pkg.build.files.includes("gui/**/*"));
+  assert.ok(pkg.build.files.includes("src/**/*"));
+});
+
+test("GUI files, icons and imports are present", () => {
+  for (const file of [
+    "gui/main.mjs",
+    "gui/preload.cjs",
+    "gui/renderer.mjs",
+    "gui/index.html",
+    "gui/style.css",
+    "build/icon.ico",
+    "build/icon.png",
+    "src/browser-protocol.mjs",
+    "src/browser-input.mjs",
+    "src/game-flow.mjs",
+  ]) {
+    assert.ok(exists(file), `missing ${file}`);
+  }
+  const main = read("gui/main.mjs");
+  assert.match(main, /preload:\s*path\.join\(__dirname,\s*"preload\.cjs"\)/);
+  assert.match(main, /contextIsolation:\s*true/);
+  assert.match(main, /nodeIntegration:\s*false/);
+  assert.match(main, /sandbox:\s*true/);
+  assert.match(main, /setPermissionRequestHandler/);
+  assert.match(main, /setPermissionCheckHandler/);
+  assert.match(main, /wuwa:\/\/app\/gui\/index\.html/);
+});
+
+test("renderer DOM ids all exist in index.html", () => {
+  const html = read("gui/index.html");
+  const renderer = read("gui/renderer.mjs");
+  const htmlIds = new Set(matchAll(html, /\bid="([^"]+)"/g));
+  const queriedIds = matchAll(renderer, /\$\("([^"]+)"\)/g);
+  assert.ok(queriedIds.length > 30);
+  const missing = queriedIds.filter((id) => !htmlIds.has(id));
+  assert.deepEqual(missing, []);
+  assert.match(html, /<script type="module" src="renderer\.mjs"><\/script>/);
+  assert.match(html, /href="style\.css"/);
+  assert.match(html, /Content-Security-Policy/);
+  assert.doesNotMatch(html, /unsafe-eval/);
+});
+
+test("preload invoke/event channels are handled by the main process", () => {
+  const preload = read("gui/preload.cjs");
+  const main = read("gui/main.mjs");
+  const invoked = matchAll(preload, /invoke\("([^"]+)"/g);
+  const listened = matchAll(preload, /ipcRenderer\.on\("([^"]+)"/g);
+  const handled = new Set(matchAll(main, /ipcMain\.handle\("([^"]+)"/g));
+  const sent = new Set(matchAll(main, /sendEvent\("([^"]+)"/g));
+  assert.ok(invoked.length >= 10);
+  assert.deepEqual(invoked.filter((channel) => !handled.has(channel)), []);
+  assert.ok(listened.includes("game:event"));
+  assert.ok(listened.includes("window:event"));
+  assert.deepEqual(listened.filter((channel) => !sent.has(channel)), []);
+});
+
+test("renderer uses browser WebRTC/signaling modules without Node globals", () => {
+  const renderer = read("gui/renderer.mjs");
+  assert.match(renderer, /new RTCPeerConnection\(\)/);
+  assert.match(renderer, /createDataChannel\("welink"\)/);
+  assert.match(renderer, /addTransceiver\("video",\s*\{\s*direction:\s*"sendrecv"\s*\}\)/);
+  assert.match(renderer, /addTransceiver\("audio",\s*\{\s*direction:\s*"sendrecv"\s*\}\)/);
+  assert.match(renderer, /new WebSocket\(WELINK\.signalDomain \+ WELINK\.signalingPath\)/);
+  assert.match(renderer, /gsUrl:\s*`ws:\/\/\$\{target\.ip\}:\$\{target\.port\}`/);
+  assert.match(renderer, /connected to gs/);
+  assert.match(renderer, /dc\.send\("READY"\)/);
+  assert.match(renderer, /HEARTBEAT_BYTES/);
+  assert.match(renderer, /EXIT_BYTES/);
+  assert.match(renderer, /requestPointerLock/);
+  assert.ok(!/\brequire\(/.test(renderer));
+  assert.ok(!/\bprocess\./.test(renderer));
+  assert.ok(!/from\s+["']node:/.test(renderer));
+});

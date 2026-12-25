@@ -1,0 +1,686 @@
+// Electron main process for the CloudWuwaDirect GUI experiment.
+// Account tokens stay in this process; the renderer only receives the
+// dispatch sdkData needed to run the browser WebRTC handshake itself.
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  dialog,
+  ipcMain,
+  powerSaveBlocker,
+  protocol,
+} from "electron";
+import { EXPERIMENT_VERSION, H5 } from "../src/constants.mjs";
+import { CloudApiError, CloudSelectionError } from "../src/cloud.mjs";
+import {
+  H5AntiAddictionError,
+  H5ApiError,
+  H5CaptchaRequiredError,
+  H5JdVerifyError,
+  clearSession,
+  defaultSessionPath,
+  fullPhoneLogin,
+  geetestFields,
+  importSessionFile,
+  loadSession,
+  normalizeImportedLogin,
+  saveSession,
+  sendPhoneCode,
+  sessionSummary,
+} from "../src/h5login.mjs";
+import {
+  createCloudClient,
+  prepareGame,
+  publicStartSummary,
+  startAndWait,
+  summarizeWallet,
+} from "../src/game-flow.mjs";
+import { isAbortError, uuidV7 } from "../src/util.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APP_ROOT = path.resolve(__dirname, "..");
+const APP_TITLE = "云·鸣潮直连（实验）";
+const APP_ID = "com.lj5645.cloud-wuwa-direct";
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".svg": "image/svg+xml",
+};
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "wuwa",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
+
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+
+let smokeFile = null;
+for (let i = 0; i < process.argv.length; i++) {
+  if (String(process.argv[i]).toLowerCase() === "--smoke-test") {
+    const next = process.argv[i + 1];
+    smokeFile =
+      next && !next.startsWith("--")
+        ? path.resolve(next)
+        : path.join(app.getPath("temp"), "cloud-wuwa-direct-smoke.txt");
+    break;
+  }
+}
+
+let mainWindow = null;
+let powerBlockerId = null;
+let activeStart = null;
+let quitInProgress = false;
+
+// ---------------------------------------------------------------------------
+// App protocol: wuwa://app/gui/index.html serves files from the app root
+// ---------------------------------------------------------------------------
+
+function registerAppProtocol() {
+  protocol.handle("wuwa", (request) => {
+    try {
+      const url = new URL(request.url);
+      if (url.hostname !== "app") return new Response("Not Found", { status: 404 });
+      let rel = decodeURIComponent(url.pathname || "/");
+      if (rel === "/" || rel === "") rel = "/gui/index.html";
+      const resolved = path.resolve(APP_ROOT, "." + rel);
+      if (resolved !== APP_ROOT && !resolved.startsWith(APP_ROOT + path.sep)) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      const ext = path.extname(resolved).toLowerCase();
+      const contentType = MIME_TYPES[ext];
+      if (!contentType) return new Response("Not Found", { status: 404 });
+      const data = fs.readFileSync(resolved);
+      return new Response(data, {
+        status: 200,
+        headers: {
+          "content-type": contentType,
+          "cache-control": "no-store",
+        },
+      });
+    } catch {
+      return new Response("Not Found", { status: 404 });
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Session helpers
+// ---------------------------------------------------------------------------
+
+function loadSessionInfo() {
+  const file = defaultSessionPath();
+  try {
+    const session = loadSession(file);
+    if (!session) return { found: false, file };
+    const summary = sessionSummary(session, file);
+    return {
+      found: true,
+      file,
+      summary: {
+        updatedAt: summary.updatedAt,
+        username: summary.username,
+        phoneMasked: summary.phone,
+      },
+    };
+  } catch (err) {
+    return { found: false, file, error: err?.message || String(err) };
+  }
+}
+
+function requireSession() {
+  const file = defaultSessionPath();
+  const session = loadSession(file);
+  if (!session) {
+    throw new Error("未找到登录会话，请先用手机号登录或导入已有登录信息");
+  }
+  return session;
+}
+
+function saveLoginSession(sdkLogin) {
+  const file = defaultSessionPath();
+  let existing = null;
+  try {
+    existing = loadSession(file);
+  } catch {
+    existing = null;
+  }
+  saveSession(
+    {
+      deviceId: existing?.deviceId || uuidV7(),
+      sdkLogin,
+    },
+    file,
+  );
+  return loadSessionInfo();
+}
+
+function serializeError(err) {
+  if (!err) return { kind: "error", message: "未知错误" };
+  if (err instanceof H5CaptchaRequiredError) {
+    return {
+      kind: "geetest",
+      code: H5.codes.needGeetest,
+      scene: err.scene,
+      message:
+        "需要 GeeTest v4 验证码（code=41000）。请先在官方页面完成验证码，再展开「验证码参数」填入结果（本工具不自动破解验证码）。",
+    };
+  }
+  if (err instanceof H5AntiAddictionError) {
+    return { kind: "anti_addiction", code: H5.codes.needAntiAddiction, message: err.message };
+  }
+  if (err instanceof H5JdVerifyError) {
+    return { kind: "jd_verify", code: H5.codes.needJdVerify, message: err.message };
+  }
+  if (err instanceof H5ApiError) {
+    return { kind: "h5", code: err.code, message: err.message };
+  }
+  if (err instanceof CloudApiError) {
+    return {
+      kind: "cloud",
+      code: err.code,
+      httpStatus: err.httpStatus ?? null,
+      message: err.message,
+    };
+  }
+  if (err instanceof CloudSelectionError) {
+    return { kind: "wallet", message: err.message };
+  }
+  if (isAbortError(err)) {
+    return { kind: "aborted", message: "已取消" };
+  }
+  return { kind: "error", message: err?.message || String(err) };
+}
+
+function cleanGeetest(input) {
+  if (!input || typeof input !== "object") return undefined;
+  const source = {
+    lot_number: input.lot_number ?? input.lotNumber ?? input.geetestLotNumber,
+    captcha_output: input.captcha_output ?? input.captchaOutput ?? input.geetestCaptchaOutput,
+    pass_token: input.pass_token ?? input.passToken ?? input.geetestPassToken,
+    gen_time: input.gen_time ?? input.genTime ?? input.geetestGenTime,
+  };
+  const values = Object.values(source).map((v) => (v === undefined || v === null ? "" : String(v)));
+  if (values.every((v) => v === "")) return undefined;
+  return geetestFields(source);
+}
+
+// ---------------------------------------------------------------------------
+// Renderer events
+// ---------------------------------------------------------------------------
+
+function sendEvent(channel, payload) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send(channel, payload);
+}
+
+function sendGameEvent(payload) {
+  sendEvent("game:event", payload);
+}
+
+function makeProgressLogger() {
+  const log = (line) => {
+    const text = String(line ?? "").slice(0, 400);
+    sendGameEvent({ type: "log", line: text });
+  };
+  const onProgress = (event) => {
+    sendGameEvent({ type: "progress", ...event });
+  };
+  return { log, onProgress };
+}
+
+// ---------------------------------------------------------------------------
+// IPC handlers
+// ---------------------------------------------------------------------------
+
+function registerIpc() {
+  ipcMain.handle("app:get-state", () => ({
+    ok: true,
+    appVersion: EXPERIMENT_VERSION,
+    platform: process.platform,
+    fullscreen: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()),
+    session: loadSessionInfo(),
+  }));
+
+  ipcMain.handle("session:logout", () => {
+    try {
+      clearSession(defaultSessionPath());
+      return { ok: true, session: loadSessionInfo() };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
+  ipcMain.handle("session:import-json", (_, payload) => {
+    try {
+      const text = String(payload?.text ?? "").trim();
+      if (!text) throw new Error("请粘贴登录信息 JSON");
+      if (text.length > 2 * 1024 * 1024) throw new Error("登录信息 JSON 太大");
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch (err) {
+        throw new Error(`JSON 解析失败: ${err.message}`);
+      }
+      const imported = normalizeImportedLogin(parsed);
+      saveLoginSession(imported.sdkLogin);
+      return { ok: true, session: loadSessionInfo() };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
+  ipcMain.handle("session:import-file", async () => {
+    try {
+      if (!mainWindow) throw new Error("窗口不可用");
+      const picked = await dialog.showOpenDialog(mainWindow, {
+        title: "选择登录信息 JSON 文件",
+        properties: ["openFile"],
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      if (picked.canceled || !picked.filePaths?.length) return { ok: true, canceled: true };
+      const imported = importSessionFile(picked.filePaths[0]);
+      saveLoginSession(imported.sdkLogin);
+      return { ok: true, session: loadSessionInfo() };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
+  ipcMain.handle("login:send-code", async (_, payload) => {
+    try {
+      const phone = String(payload?.phone ?? "").trim();
+      if (!phone) throw new Error("请输入手机号");
+      const geetest = cleanGeetest(payload?.geetest);
+      await sendPhoneCode(phone, { ...(geetest ? { geetest } : {}) });
+      return { ok: true, message: "短信验证码已发送" };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
+  ipcMain.handle("login:verify", async (_, payload) => {
+    try {
+      const phone = String(payload?.phone ?? "").trim();
+      const code = String(payload?.code ?? "").trim();
+      if (!phone) throw new Error("请输入手机号");
+      if (!code) throw new Error("请输入短信验证码");
+      const geetest = cleanGeetest(payload?.geetest);
+      const login = await fullPhoneLogin({
+        phone,
+        code,
+        ...(geetest ? { geetest } : {}),
+      });
+      const session = saveLoginSession(login.sdkLogin);
+      return { ok: true, session, warnings: login.warnings || [] };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
+  ipcMain.handle("wallet:get", async () => {
+    try {
+      const session = requireSession();
+      const cloud = await createCloudClient(session);
+      const wallet = await cloud.walletInfo();
+      return {
+        ok: true,
+        wallet: summarizeWallet(wallet),
+        session: loadSessionInfo(),
+      };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
+  ipcMain.handle("game:start", async (_, payload) => {
+    if (activeStart) {
+      return { ok: false, error: { kind: "busy", message: "已有启动流程正在进行" } };
+    }
+    const controller = new AbortController();
+    const entry = { controller, startedAt: Date.now() };
+    activeStart = entry;
+    let resolveDone;
+    entry.done = new Promise((resolve) => {
+      resolveDone = resolve;
+    });
+    const { log, onProgress } = makeProgressLogger();
+    try {
+      const session = requireSession();
+      const prepared = await prepareGame({
+        session,
+        options: payload?.options || {},
+        signal: controller.signal,
+        log,
+        onProgress,
+      });
+      const started = await startAndWait({
+        prepared,
+        signal: controller.signal,
+        log,
+        onProgress,
+      });
+      const summary = publicStartSummary(prepared, started);
+      return {
+        ok: true,
+        sdkData: started.sdkData,
+        target: started.gs,
+        ...summary,
+      };
+    } catch (err) {
+      const error = serializeError(err);
+      if (error.kind === "aborted") sendGameEvent({ type: "progress", phase: "cancelled", message: "已取消启动" });
+      return { ok: false, error };
+    } finally {
+      if (activeStart === entry) activeStart = null;
+      resolveDone();
+    }
+  });
+
+  ipcMain.handle("game:cancel-start", () => {
+    if (!activeStart) return { ok: true, aborted: false };
+    activeStart.controller.abort();
+    return { ok: true, aborted: true };
+  });
+
+  ipcMain.handle("window:set-fullscreen", (_, payload) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, fullscreen: false };
+    mainWindow.setFullScreen(Boolean(payload?.flag));
+    return { ok: true, fullscreen: mainWindow.isFullScreen() };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
+
+function registerMenu() {
+  const template = [
+    {
+      label: "编辑",
+      submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "selectAll" },
+      ],
+    },
+    {
+      label: "窗口",
+      submenu: [{ role: "minimize" }, { role: "close" }],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function createWindow() {
+  const iconFile = path.join(APP_ROOT, "build", process.platform === "win32" ? "icon.ico" : "icon.png");
+  const icon = fs.existsSync(iconFile) ? iconFile : undefined;
+  registerMenu();
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 980,
+    minHeight: 660,
+    title: APP_TITLE,
+    backgroundColor: "#0b1018",
+    autoHideMenuBar: true,
+    show: false,
+    icon,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: false,
+      webSecurity: true,
+      autoplayPolicy: "no-user-gesture-required",
+    },
+  });
+
+  if (typeof mainWindow.setMenuBarVisibility === "function") {
+    mainWindow.setMenuBarVisibility(false);
+  }
+
+  // Chromium asks the embedder before granting pointer lock (mouse capture for
+  // the game). Only allow pointer lock/fullscreen for this window's wuwa page.
+  const allowedPermissions = new Set(["pointerLock", "fullscreen"]);
+  const ownContents = mainWindow.webContents;
+  const ses = ownContents.session;
+  ses.setPermissionRequestHandler((webContents, permission, callback) => {
+    callback(webContents === ownContents && allowedPermissions.has(permission));
+  });
+  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    const own = !webContents || webContents === ownContents;
+    const requestingUrl = String(details?.requestingUrl || requestingOrigin || "");
+    const fromApp =
+      !requestingUrl ||
+      requestingUrl === "wuwa://app" ||
+      requestingUrl.startsWith("wuwa://app/");
+    return own && fromApp && allowedPermissions.has(permission);
+  });
+
+  mainWindow.once("ready-to-show", () => {
+    if (!smokeFile && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    if (!String(url).startsWith("wuwa://app/")) event.preventDefault();
+  });
+  mainWindow.on("enter-full-screen", () => sendEvent("window:event", { type: "fullscreen", fullscreen: true }));
+  mainWindow.on("leave-full-screen", () => sendEvent("window:event", { type: "fullscreen", fullscreen: false }));
+  mainWindow.on("closed", () => {
+    if (activeStart) activeStart.controller.abort();
+    if (mainWindow) mainWindow = null;
+  });
+
+  const query = smokeFile ? "?smoke=1" : "";
+  mainWindow.loadURL(`wuwa://app/gui/index.html${query}`);
+  return mainWindow;
+}
+
+// ---------------------------------------------------------------------------
+// Smoke test (offline UI/preload check used by CI)
+// ---------------------------------------------------------------------------
+
+function writeSmokeResult(file, result) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`, "utf8");
+}
+
+function waitForRendererReady(win, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(poll);
+      fn(value);
+    };
+    const timer = setTimeout(
+      () => finish(reject, new Error("smoke timeout waiting for renderer ready")),
+      timeoutMs,
+    );
+    const poll = setInterval(async () => {
+      if (settled || win.isDestroyed()) return;
+      try {
+        const ready = await win.webContents.executeJavaScript(
+          "Boolean(window.__wuwaReady === true && window.__wuwaSmokeState)",
+        );
+        if (ready) finish(resolve, true);
+      } catch {
+        // page may still be loading; keep polling until timeout
+      }
+    }, 200);
+    win.webContents.once("did-fail-load", (_event, code, description, url) => {
+      finish(reject, new Error(`renderer load failed (${code} ${description}) ${url}`));
+    });
+    if (!win.webContents.isLoading()) {
+      win.webContents
+        .executeJavaScript("Boolean(window.__wuwaReady === true && window.__wuwaSmokeState)")
+        .then((ready) => {
+          if (ready) finish(resolve, true);
+        })
+        .catch(() => {});
+    }
+  });
+}
+
+async function runSmokeTest(win, file) {
+  let result;
+  try {
+    await waitForRendererReady(win);
+    const info = await win.webContents.executeJavaScript(`(async () => {
+      const api = window.wuwaDirect;
+      let state = null;
+      let stateError = null;
+      try {
+        state = api && typeof api.getState === "function" ? await api.getState() : null;
+      } catch (err) {
+        stateError = String((err && err.message) || err);
+      }
+      return {
+        ready: window.__wuwaReady === true,
+        smokeState: window.__wuwaSmokeState || null,
+        title: document.title,
+        protocol: location.protocol,
+        hasRequire: typeof window.require,
+        hasProcess: typeof window.process,
+        apiKeys: api ? Object.keys(api) : [],
+        state: state
+          ? {
+              ok: Boolean(state.ok),
+              appVersion: state.appVersion,
+              found: Boolean(state.session && state.session.found),
+              summaryKeys:
+                state.session && state.session.summary ? Object.keys(state.session.summary) : [],
+              fullscreen: Boolean(state.fullscreen),
+            }
+          : null,
+        stateError,
+      };
+    })()`);
+    const requiredApi = [
+      "getState",
+      "loginSendCode",
+      "loginVerify",
+      "importLoginJson",
+      "importLoginFile",
+      "logout",
+      "getWallet",
+      "startGame",
+      "cancelStart",
+      "setFullscreen",
+      "onGameEvent",
+      "onWindowEvent",
+    ];
+    const missingApi = requiredApi.filter((name) => !info.apiKeys.includes(name));
+    const forbiddenSummaryKeys = info.state?.summaryKeys?.filter((key) =>
+      ["token", "sdkLogin", "phone"].includes(key),
+    ) || [];
+    const checks = {
+      protocol: info.protocol === "wuwa:",
+      ready: info.ready === true,
+      uiReady: Boolean(info.smokeState && info.smokeState.uiReady === true),
+      title: String(info.title || "").includes("云·鸣潮"),
+      preloadApi: missingApi.length === 0,
+      noNodeGlobals: info.hasRequire === "undefined" && info.hasProcess === "undefined",
+      state: Boolean(info.state && info.state.ok),
+      appVersion: info.state?.appVersion === EXPERIMENT_VERSION,
+      sessionShape: Boolean(info.state && typeof info.state.found === "boolean" && !info.stateError),
+      noSecretInSummary: forbiddenSummaryKeys.length === 0,
+    };
+    const ok = Object.values(checks).every(Boolean);
+    result = {
+      ok,
+      appVersion: EXPERIMENT_VERSION,
+      checks,
+      missingApi,
+      smokeState: info.smokeState,
+      protocol: info.protocol,
+      title: info.title,
+      sessionFound: info.state?.found ?? null,
+      stateError: info.stateError || null,
+    };
+  } catch (err) {
+    result = {
+      ok: false,
+      appVersion: EXPERIMENT_VERSION,
+      error: err?.message || String(err),
+    };
+  }
+  try {
+    writeSmokeResult(file, result);
+  } catch (writeErr) {
+    console.error("[smoke] failed to write result:", writeErr?.message || writeErr);
+  }
+  app.exit(result.ok ? 0 : 1);
+}
+
+// ---------------------------------------------------------------------------
+// App lifecycle
+// ---------------------------------------------------------------------------
+
+app.setAppUserModelId(APP_ID);
+
+app.whenReady().then(() => {
+  registerAppProtocol();
+  registerIpc();
+  const win = createWindow();
+  if (smokeFile) {
+    runSmokeTest(win, smokeFile);
+  } else {
+    try {
+      powerBlockerId = powerSaveBlocker.start("prevent-display-sleep");
+    } catch {
+      powerBlockerId = null;
+    }
+  }
+});
+
+app.on("before-quit", (event) => {
+  if (quitInProgress) return;
+  if (activeStart) {
+    event.preventDefault();
+    quitInProgress = true;
+    const done = activeStart.done || Promise.resolve();
+    activeStart.controller.abort();
+    Promise.race([done, new Promise((resolve) => setTimeout(resolve, 3000))]).finally(() => {
+      app.quit();
+    });
+  }
+});
+
+app.on("window-all-closed", () => {
+  if (powerBlockerId !== null) {
+    try {
+      powerSaveBlocker.stop(powerBlockerId);
+    } catch {
+      // ignore
+    }
+    powerBlockerId = null;
+  }
+  app.quit();
+});

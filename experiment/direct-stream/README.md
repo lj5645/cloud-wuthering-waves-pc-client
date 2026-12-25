@@ -1,225 +1,229 @@
-# cloud-wuwa-direct（云·鸣潮无浏览器直连游戏流实验原型）
+# cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
-实验分支 `experiment/direct-stream` 下的原型：不套 Electron / 浏览器，用 Node.js 直接走
-云·鸣潮网页版的 H5 手机号登录接口、云游戏调度接口，再通过 Welink 信令 + WebRTC
-（`werift`）直连游戏服务器，拿到解密后的 RTP 后转发给本机 `ffplay` / `ffmpeg`。
+实验分支 `experiment/direct-stream` 下的原型。**0.3.0 起是一个可直接双击运行的 Electron
+桌面窗口程序**：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、查看时长、选分辨率与
+帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel 直连云·鸣潮云端，
+用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）仍保留用于排查问题，
+但不再是主要使用方式。
 
 > **重要说明**
 > - 这是个人学习/实验性质的原型，与库洛游戏（Kuro Games）无关，也未经官方授权。
 > - 可能违反云·鸣潮的用户协议/服务条款，账号风险自负；请只用自己的账号，并确保账号有
 >   合法的免费/付费时长或卡片。
 > - 本原型不包含验证码绕过、外挂、注入或任何绕过风控的逻辑；需要 GeeTest v4 验证码时，
->   必须由你在官方页面正常完成后把结果参数传入。
-> - 整套“真实账号 + 真机直播”的链路**尚未实测验证**（见文末“未验证项”），请以实验心态使用。
+>   必须由你在官方页面正常完成后把结果参数填入界面或命令行。
+> - 整套“真实账号 + 真机直播 + 键鼠输入”的链路**尚未实测验证**（见文末“未验证项”），
+>   0.3.0 只保证了离线单元测试和 Electron 界面冒烟；请以实验心态使用。
 
 ## 它做什么
 
 ```
-H5 手机号登录 API (sdkapi.kurogame.com/sdkcom/v2)
-  └─ sendPhoneCode / phoneCode / getToken  ->  sdkLogin { token, cuid, ... }
-云游戏 API (cloud-game-sh.aki-game.com)
-  └─ Login / WalletInfo / (SetRegionSelectModel) / GetRegionToScore
-     / CommonStartGame / CommonQueueInfo / CancelQueue
-  └─ dispatchResult.dispatchMsg { auth, packedData, verify }  (Welink, providerType=1)
-Welink 直连
-  └─ GetIsp (单线列表时选择线路) -> wss://webrtc-signaling.vlinkcloud.cn/ws-proxy
-  └─ { gsUrl } -> "connected to gs" -> { type: "offer", sdp } -> answer
-  └─ werift RTCPeerConnection (H264 + Opus + DataChannel)
-  └─ DataChannel SimpleCmd: READY / 2s 心跳 / protoVersion -> PackedData / 业务确认
-本地播放/录制
-  └─ 解密后的 RTP 通过 UDP 转发到本地端口
-  └─ 生成 SDP 文件，调用 ffplay（默认）或 ffmpeg 录制
+[Electron 主进程 gui/main.mjs]  ← 账号/会话只在这里
+  ├─ H5 手机号登录 API (sdkapi.kurogame.com/sdkcom/v2)
+  │    sendPhoneCode / phoneCode / getToken -> sdkLogin 保存到本机会话文件
+  ├─ 云游戏 API (cloud-game-sh.aki-game.com)
+  │    Login / WalletInfo / SetRegionSelectModel / GetRegionToScore
+  │    CommonStartGame / CommonQueueInfo / CancelQueue -> { sdkData, gs:{ip,port} }
+  └─ IPC 只把脱敏会话摘要、时长摘要、启动结果 sdkData 发给界面
+
+[Electron 渲染进程 gui/renderer.mjs]  ← 沙箱内，无 Node 权限，CSP 限制
+  ├─ 原生 RTCPeerConnection + DataChannel("welink") + WebSocket 信令
+  │    STUN 以外的纯 host candidate，官方 SDP 改写、gsUrl -> "connected to gs"
+  │    -> offer -> answer(改写候选) -> READY(1s) / 心跳(2s)
+  │    protoVersion -> PackedData(SDPInfo) / 业务数据确认 / 退出处理
+  ├─ <video>/<audio> 原生播放 H264 + Opus（自动播放，静音策略已放宽）
+  └─ 键鼠输入：CtrlMsg SimpleCmd + InputOPData，指针锁定，Esc 释放
 ```
 
 ## 目录
 
 ```
 experiment/direct-stream/
-  cli.mjs                 命令行入口（conf/ping/login/wallet/nodes/start/cancel）
-  package.json            独立依赖：werift@0.29.4，Node >= 22
+  package.json            Electron 桌面版配置（0.3.0，Electron 45.8.2 / electron-builder 26.18.0）
+  cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
+  gui/
+    main.mjs              Electron 主进程：登录/会话/云接口/IPC/菜单/自定义协议/冒烟
+    preload.cjs           contextBridge 暴露最小 API（wuwaDirect）
+    renderer.mjs          界面逻辑 + 浏览器原生 WebRTC/信令/DataChannel/键鼠输入
+    index.html            登录、导入、启动器、游戏舞台页面
+    style.css             深色界面与舞台样式
+  build/
+    icon.ico / icon.png   应用图标（来自主分支官方 logo）
   src/
     constants.mjs         公开的官方前端配置（H5/CLOUD/WELINK 常量、心跳/退出字节）
+    browser-protocol.mjs  浏览器安全的 SimpleCmd/SDP/command 协议工具
+    browser-input.mjs     浏览器安全的键鼠输入编码与鼠标状态跟踪
+    game-flow.mjs         主进程用的启动流程（登录云、选服、启动、排队、解析 GS）
     cloud.mjs             云游戏 API 客户端、时长/卡片选择、区服整理
     h5login.mjs           H5 登录接口、GeeTest 参数、会话文件读写
-    protocol.mjs          SimpleCmd protobuf、PackedData、SDP 改写、服务器命令解释
+    protocol.mjs          Node 侧 SimpleCmd protobuf、PackedData、SDP 改写
     speed.mjs             Welink 测速配置 + WebSocket ping 节点测速
-    welink-client.mjs     Welink 信令 / werift 建连 / DataChannel 命令 / RTP 事件
-    playback.mjs          answer SDP -> 本地 SDP、ffplay/ffmpeg 参数与子进程
-    relay.mjs             本地 UDP RTP 转发（多目标、统计）
+    welink-client.mjs     Node/werift 版 Welink 客户端（CLI 与旧链路使用）
+    playback.mjs / relay.mjs  CLI 的 ffplay/ffmpeg 播放与本地 UDP 转发
     util.mjs              uuidV7、脱敏、sleep/abort 等
-  test/                    node:test 离线单元测试（不访问网络）
-  launcher/CloudWuwaDirect.cs  Windows 免安装包的 exe 启动器源码（转调同目录 node.exe cli.mjs）
+  test/                   node:test 离线单元测试（不访问网络）
+  launcher/CloudWuwaDirect.cs  CLI 免安装包的 exe 启动器源码
 ```
 
-## 环境要求
+## Windows 直接下载即用（推荐）
 
-- Node.js >= 22（CI 使用 Node 24，内置 `fetch` / `WebSocket` / `FormData`）
-- `npm install` 安装 `werift`（纯 JS，无需编译）
-- 播放/录制：Windows 免安装包已自带 `ffplay.exe` / `ffmpeg.exe`；从源码直接运行
-  `node cli.mjs` 时需 PATH 中有 `ffplay` / `ffmpeg`（或用 `--player` / `--ffmpeg` 指定路径）
+CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
+滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
+
+**下载 `cloud-wuwa-direct-0.3.0-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+`CloudWuwaDirect.exe`：
+
+- 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
+- 包内自带 Electron 运行时，不需要安装 Node.js、FFmpeg 或任何依赖。
+- 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.0-win-x64.zip`（自带 node.exe 与
+  ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
+
+### 界面使用步骤
+
+1. **登录**（首次）：窗口打开后显示「登录云·鸣潮账号」。
+   - 输入手机号 → 「发送验证码」→ 填短信验证码 → 「验证并登录」。
+   - 若提示 `code=41000` / 需要 GeeTest v4：展开「验证码参数（GeeTest v4）」，在官方云·鸣潮页面
+     完成验证后把 `lot_number`、`captcha_output`、`pass_token`、`gen_time` 填入，再重试。
+   - 也可以导入已有登录信息：粘贴本机 CLI 的 `session.json` 或包含 `token`/`cuid`/`sdk_openid`
+     等字段的 JSON，或点「从文件导入...」。本机已保存的会话（默认
+     `%USERPROFILE%\.cloud-wuwa-direct\session.json`，与 CLI 共用）会被自动识别，无需重复导入。
+2. **启动器**：登录成功后显示可用游戏时长（免费/付费/卡片/自动扣费方式，点「刷新」更新；
+   「退出登录」会删除本机会话文件）。
+3. **启动设置**：分辨率（720P–4K）、帧率（30/60）、码率档位（1/2）、扣费方式（自动/免费/付费/
+   畅玩卡/体验卡）、区服选择策略（0/1/2）、是否启动时同步区服策略。设置保存在本机
+   `localStorage`，只含画面/玩法选项，不含账号信息。
+4. 点 **「开始游戏」**：界面依次执行 云登录 → 查时长 → 设置区服策略 → 测速 → 获取区服 →
+   `CommonStartGame` →（如需）排队 → 解析 GS 地址 → 浏览器原生 WebRTC 直连。过程中显示进度，
+   启动/排队阶段可点「取消启动」或「取消连接」。
+5. **进入游戏舞台**：收到视频轨后自动播放画面和声音。
+   - **点击画面**：锁定鼠标和键盘（Pointer Lock）。
+   - **Esc**：释放鼠标（同时自动松开所有已按下的键/按钮）。
+   - **F11**：切换全屏（窗口顶部和舞台工具栏也有全屏按钮）。
+   - 舞台底部工具栏：「停止游戏」、指针锁定提示、全屏、当前连接状态。
+   - 画面播放后，舞台覆盖层自动隐藏；若云端返回进度、退出、重启等命令，会显示在日志和状态里。
+6. **出错时**：红色横幅显示错误信息（云接口 HTTP 状态与脱敏后的响应体片段、信令/ICE/数据通道
+   错误等），底部「运行日志」保留流程日志（不打印 token、cuid、手机号原文）。
+
+### 键鼠输入
+
+- 键盘：按 `event.code` 区分按键，`keyCode` 经官方规则把左右 Ctrl/Shift/Alt 规范成
+  162/163、160/161、164/165；重复按键忽略；发 `keydown`/`keyup` 对应的 DOWN/UP。
+- 鼠标：左/中/右/后退/前进对应 action 512/513/514/518/519；指针锁定时按
+  `movementX/movementY` 累积虚拟光标并缩放至游戏分辨率，经 `requestAnimationFrame` 合并发送
+  MOUSE_MOV(516)；滚轮统一为 ±120（MOUSE_WHEEL 515）。
+- 失焦、切到后台、退出指针锁定、停止游戏时自动补发 UP。
+- **不包含手柄支持**（Gamepad API 尚未接入）、触摸或移动端输入。所有输入协议为官方 H5 SDK
+  静态还原，游戏是否接受**未实测**。
+
+## 从源码运行 / 开发
+
+环境：Node.js >= 22（CI 使用 Node 24）；`npm install` 会安装运行依赖 `werift` 以及开发依赖
+`electron@45.8.2`、`electron-builder@26.18.0`。
 
 ```bash
 cd experiment/direct-stream
 npm install
+npm start          # 启动 Electron GUI
+npm test           # 离线单元测试（不访问网络）
+npm run smoke      # Electron 离线界面冒烟（写 smoke_result.txt）
+npm run dist:win   # electron-builder 打 Windows x64 zip 到 dist/
 ```
 
-## Windows 免安装包
+> 按项目约定，所有安装、编译、测试、桌面冒烟和打包都在 GitHub Actions 上执行；本机只做
+> `node --check` 静态语法检查。
 
-CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试并打包，
-产物为 `cloud-wuwa-direct-<version>-win-x64.zip`（Actions artifact `direct-stream-windows`
-以及滚动预发布 `direct-stream-latest` 的附件，附 `MD5SUMS.txt`）。解压后目录里自带
-`CloudWuwaDirect.exe`（启动器）、`node.exe`、`cli.mjs`、`src/`、`node_modules/`（含 werift）
-和 `ffmpeg/`（`bin/ffmpeg.exe`、`bin/ffplay.exe` 及许可证），不需要另装 Node.js 或
-FFmpeg。默认 `ffplay` / `ffmpeg` 会优先使用包内 `ffmpeg/bin` 下的可执行文件（`conf`
-输出的 `media` 字段可确认实际路径），不依赖系统 PATH；`--no-player` 或自定义
-`--player` / `--ffmpeg` 仍按传入命令处理。打包只额外依赖 Windows 自带的 .NET Framework
-4.x（用于编译出的 `CloudWuwaDirect.exe` 启动器）。
-
-**双击打开**：这是命令行原型、不是桌面窗口程序；直接双击 `CloudWuwaDirect.exe` 会打开
-控制台并进入交互模式，显示帮助和 `CloudWuwaDirect>` 提示符，可直接输入 `conf`、`wallet`、
-`login import --json login.json`、`start --dry-run` 等命令（`exit` 或 `quit` 关闭窗口）。
-命令行的单次用法：
-
-```powershell
-cd cloud-wuwa-direct-0.2.2-win-x64
-.\CloudWuwaDirect.exe help
-.\CloudWuwaDirect.exe conf --json
-.\CloudWuwaDirect.exe login import --json login.json
-.\CloudWuwaDirect.exe wallet
-.\CloudWuwaDirect.exe start --dry-run
-.\CloudWuwaDirect.exe start
-```
-
-下面的 `node cli.mjs ...` 用法在免安装包里把 `node cli.mjs` 换成
-`CloudWuwaDirect.exe` 即可（参数完全相同）。
-
-## 使用步骤
+## 命令行（保留用于诊断）
 
 ```bash
-# 1. 查看公开配置（不联网）
-node cli.mjs conf
-node cli.mjs conf --json
-
-# 2. 手机号登录：发送验证码
-node cli.mjs login send-code 13800138000
-#    若提示需要 GeeTest v4（code=41000），先在官方 H5 页面/抓包拿到验证码结果，再传：
-#    --lot-number <lot_number> --captcha-output <captcha_output> \
-#    --pass-token <pass_token> --gen-time <gen_time>
-#    或 --geetest-json <包含 lot_number/captcha_output/pass_token/gen_time 的 JSON 文件>
-node cli.mjs login send-code 13800138000 --geetest-json geetest.json
-
-# 3. 校验短信验证码换取 token 并保存会话（默认 ~/.cloud-wuwa-direct/session.json，权限 0600）
-node cli.mjs login verify 13800138000 123456 [--geetest-json geetest.json]
-
-#    也可以导入已有登录信息（支持 token/access_token/accessToken、cuid/userId、sdkLogin 等嵌套）
-node cli.mjs login import --json login.json
-node cli.mjs login import --token <t> --id <openid> --cuid <cuid> [--username U] [--phone P]
-
-node cli.mjs login show          # 脱敏显示当前会话
-node cli.mjs login logout        # 删除会话文件
-
-# 4. 查询时长与节点
-node cli.mjs wallet
-node cli.mjs ping
-node cli.mjs nodes               # 测速 + GetRegionToScore
-node cli.mjs nodes --ping-results ping.json
-
-# 5. 先 dry-run 看将要提交的参数
-node cli.mjs start --dry-run --width 1920 --height 1080 --fps 60 --bitrate-gear 2
-
-# 6. 真正开始：登录云端 -> 选服 -> 下发 -> WebRTC 直连 -> ffplay
-node cli.mjs start --duration 60
-node cli.mjs start --record out.mkv --no-player   # 只录制（ffmpeg -c copy）
-node cli.mjs start --player "C:\ffmpeg\bin\ffplay.exe"
-
-# 7. 排队中可取消（start 排队时也可按 Ctrl+C，会自动调用 CancelQueue）
-node cli.mjs cancel
+npm run cli -- conf --json
+npm run cli -- login send-code 13800138000 [--geetest-json geetest.json]
+npm run cli -- login verify 13800138000 123456
+npm run cli -- wallet
+npm run cli -- nodes
+npm run cli -- start --dry-run --width 1920 --height 1080 --fps 60 --bitrate-gear 2
+npm run cli -- start --duration 60
+npm run cli -- cancel
 ```
 
-通用选项：`--json`（结构化输出）、`--session <file>`（会话文件，或环境变量
-`CLOUD_WUWA_DIRECT_SESSION`）、`--verbose`（详细日志，含握手/信令/心跳详情）。
+CLI 的 `wallet`、`nodes`、`start --dry-run` 只做接口/参数检查；`start` 使用 Node `werift` +
+本地 `ffplay`/`ffmpeg` 播放，且没有键鼠输入，仅适合定位登录、下发、信令、流媒体问题。CLI 的
+`login` 保存的会话与 GUI 共用。Windows CLI 免安装包（`cloud-wuwa-direct-cli-<version>-win-x64.zip`）
+自带 `node.exe`、`werift` 依赖和 `ffmpeg/ffplay`，仍是旧的命令窗交互模式。
 
-### start 选项
+### CLI start 选项（摘要）
 
-| 选项 | 默认 | 说明 |
-| --- | --- | --- |
-| `--width` `--height` | 1920 1080 | 画面分辨率（160..7680 / 120..4320） |
-| `--fps` `--dpi` | 60 / 96 | 帧率与 DPI |
-| `--bitrate-gear 1\|2` | 2 | 码率档位（1=10000，2=8000） |
-| `--bitrate N` | 档位上限 | 覆盖具体码率 |
-| `--codec 18` | 18 | 仅支持 H264 (18) |
-| `--pay-type` | auto | auto/free/pay/card/experience |
-| `--region-model 0\|1\|2` | 1 | 区域选择模型（1=低延迟） |
-| `--no-set-region-model` | — | 不调用 SetRegionSelectModel |
-| `--ping-results FILE` | — | 用已有测速结果，跳过在线测速 |
-| `--dry-run` | — | 只打印提交参数，不开始 |
-| `--duration SEC` | — | 连接后运行指定秒数自动结束 |
-| `--no-player` / `--player CMD` | ffplay | 不启动/自定义播放器 |
-| `--record FILE` `--ffmpeg CMD` | — / ffmpeg | ffmpeg 录制到文件 |
-| `--port-video` `--port-audio` | 5004 / 5006 | 播放器本地 RTP 端口 |
-| `--record-port-video` `--record-port-audio` | 5014 / 5016 | 录制器本地 RTP 端口 |
-| `--sdp-dir DIR` `--keep-sdp` | 临时目录 | 自定义/保留生成的 SDP |
-| `--queue-poll MS` | 10000 | 排队轮询间隔 |
-| `--handshake-timeout MS` `--connect-timeout MS` | 30000 / 45000 | 信令握手 / 整体连接超时 |
-
-### 退出码
-
-| 退出码 | 含义 |
-| --- | --- |
-| 0 | 正常结束（`--duration` 到时、播放器/录制器退出、服务器 `GameExit` 等） |
-| 1 | 参数/接口/连接错误（含 `connect_timeout`、`ice_failed`） |
-| 2 | 命令行参数错误、未知命令、需要 GeeTest 验证码 |
-| 130 / 143 | 被 SIGINT / SIGTERM 中断（排队中会先取消排队） |
+`--width` `--height`（默认 1920×1080）、`--fps`（60）、`--dpi`（96）、
+`--bitrate-gear 1|2`（2）、`--bitrate`、`--codec 18`（仅 H264）、`--pay-type`
+（auto/free/pay/card/experience）、`--region-model 0|1|2`（1）、`--no-set-region-model`、
+`--ping-results FILE`、`--dry-run`、`--duration SEC`、`--no-player`、`--player CMD`、
+`--record FILE`、`--ffmpeg CMD`、`--port-video` `--port-audio`、`--sdp-dir DIR`、
+`--queue-poll MS`（10000）、`--handshake-timeout MS`（30000）、`--connect-timeout MS`（45000）、
+`--json`、`--session FILE`、`--verbose`。
 
 ## 会话与隐私
 
-- 会话只保存在本机会话文件（默认 `~/.cloud-wuwa-direct/session.json`，目录 0700、文件 0600），
-  内容包括 `deviceId` 与 `sdkLogin`（token/cuid/openid/username/phone）。
-- 日志与 `login show` 对手机号、token、clientSecret 做了脱敏；`--json` 输出不包含明文凭据。
-- 本项目源码不包含任何账号、token 或短信验证码；不要把自己的会话文件分享给他人。
+- 桌面端中，登录 token、`cuid`、手机号只存在于 Electron **主进程**和本机会话文件（默认
+  `%USERPROFILE%\.cloud-wuwa-direct\session.json`，目录 0700、文件 0600），渲染进程拿不到完整会话。
+- 渲染进程启用了 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、CSP
+  （仅 `wuwa://app` 自身脚本/样式/媒体），只通过 `preload.cjs` 的 `window.wuwaDirect` 调用
+  主进程接口；`window.open` 被拒绝，导航限制在 `wuwa://app/`。
+- 启动成功后主进程会把云端下发的启动数据 `sdkData`（WebRTC 建连所需，含 `packedData` 等）交给
+  渲染进程做原生 WebRTC 握手；这属于本次启动的短期会话数据，不会写入 localStorage。
+- 界面会话摘要只含 `updatedAt`、脱敏用户名、脱敏手机号；日志不打印 token、`cuid`、明文手机号。
+- 登录信息与会话只保存在本机，不会上传到任何其它地方；请不要把自己的会话文件分享给他人。
 
-## 修复记录
+## 修复与版本记录
 
-- 0.2.2：`wlResourceData.bizData` 改为与官方 `WLCG.getBizData()` 一样输出 JSON **字符串**
+- **0.3.0**：从命令行原型升级为 Electron 桌面 GUI（登录/导入、时长卡片、启动设置、
+  原生 WebRTC 视频/音频播放、键鼠输入、全屏/指针锁定、日志/错误横幅）；拆分浏览器安全协议/输入
+  模块 `browser-protocol.mjs`、`browser-input.mjs` 与主进程流程 `game-flow.mjs`；新增 Electron
+  冒烟测试、Electron-builder Windows zip 构建与离线单测。CLI 保留。
+- **0.2.2**：`wlResourceData.bizData` 改为与官方 `WLCG.getBizData()` 一样输出 JSON **字符串**
   （之前误传对象，可能导致 `CommonStartGame` 返回 HTTP 400）；云接口出错时错误信息附带
   HTTP 状态与脱敏后的响应体片段，方便诊断 400 原因。
 
 ## 未验证项与已知限制
 
-以下内容仅基于官方前端代码的静态分析 + 离线单元测试（假 WebSocket/RTCPeerConnection/子进程），
-**没有用真实账号在真机上跑通过**：
+以下内容只基于官方前端代码的静态分析 + 离线单元测试（假 WebSocket/RTCPeerConnection/子进程）
++ Electron 界面离线冒烟，**没有用真实账号在真机上完整跑通过**：
 
 1. **真实登录**：`cloud-game-sh.aki-game.com` 的 `Login` 是否接受仅凭 `sdkLogin`
-   （无浏览器 cookie / 风控头）未验证；`send-code` 很可能直接返回 `code=41000` 要求
-   GeeTest v4，本原型不内置验证码求解。
-2. **真实下发**：`CommonStartGame` 的 `wlResourceData` / `bizData` / `cmdLine` 等字段按
-   官方 web 端静态还原，真实服务端是否校验其它字段或版本头（`x-token`、appVersion 等）
-   未验证；`providerType` 只支持 Welink (1)，霍山/腾讯通道未实现。
-3. **WebRTC 兼容性**：`werift` 生成的 offer 只含 H264 (102) + Opus (111，附加 `;stereo=1`)
-   与 DataChannel，**不含** flexfec/extmap/FEC-FR/RTX 等扩展；GS 端是否接受该 SDP 未验证。
-4. **网络连通**：只用 host candidate（无 STUN/TURN）；answer 中的候选 IP/端口会按官方
-   `BH()` 逻辑改写为解析出的 GS 地址，能否直连取决于本机到 GS 的 UDP 可达性。
-5. **流媒体链路**：DataChannel 的 `READY`、2 秒心跳、`protoVersion -> PackedData`、
-   业务数据确认、退出命令字节来自官方前端常量；GS 是否回发视频/音频 RTP、ffplay/ffmpeg
-   能否正确解码生成的 SDP 均**未实测**。
-6. **功能范围**：只做“接收 + 转发 + 播放/录制”。没有键鼠/手柄输入注入、没有断线重连/
-   `GameRestart` 自动处理、没有 Fe 统计上报、没有 `OpenAudio/CloseAudio` 等完整 SDK 行为；
-   收到 `restart` 只记录日志并继续等待，由用户重新运行。
-7. **协议细节**：SimpleCmd、PackedData 的编码按官方 `jspb` 用法还原（field 3 为
-   `encodeURI(packedData)` 的 UTF-8 字节），真实 GS 行为未验证。
+   （无浏览器 cookie / 风控头）未验证；`send-code` 很可能返回 `code=41000` 要求 GeeTest v4。
+   本工具不包含验证码求解；GUI/CLI 只支持手动填入官方页面验证结果。真实账号此前在 CLI 中
+   `login send-code` / `login verify` / `wallet` / `nodes` 有成功输出，但真实启动尚未成功。
+2. **真实下发 / HTTP 400**：`CommonStartGame` 的 `wlResourceData` / `bizData` / `cmdLine` 等字段
+   按官方 web 端静态还原。0.2.2 已把 `bizData` 修正为 JSON 字符串，但真实账号重测是否因此通过
+   **未验证**；若 0.3.0 仍报 HTTP 400，请把界面/日志中脱敏后的响应体片段发给开发者继续定位。
+   `providerType` 只支持 Welink (1)，霍山/腾讯通道未实现。
+3. **浏览器 WebRTC 兼容性**：渲染进程使用 Chromium 原生 `RTCPeerConnection`（H264 + Opus，
+   发送 SDP 在 `codecType=18` 时移除 H265 描述，并尝试添加 FEC/extmap/FEC-FR）。官方网页使用
+   同一内核思路，但实际 offer/answer、候选改写、GS 侧是否接受 Electron 的 SDP **未实测**；
+   ARM 判断、无 FEC 降级路径仅由离线单测覆盖。
+4. **网络连通**：只使用 host candidate（无 STUN/TURN）；answer 中的候选 IP/端口按官方 `BH()`
+   逻辑改写为解析出的 GS 地址，能否直连取决于本机到 GS 的 UDP 可达性。
+5. **流媒体链路**：DataChannel 的 `READY`（1 秒）、心跳（2 秒）、`protoVersion -> PackedData`
+   （`encodeURI(packedData)` 字节 + SDPInfo）、业务数据确认、退出命令字节来自官方前端常量；
+   Chromium 能否正确接收/解码云端 H264 视频与 Opus 音频、`<video>` 自动播放策略在 Windows
+   上的实际表现**未实测**。
+6. **输入协议**：键盘/鼠标 `CtrlMsg` 的 protobuf 编码、action 编号、指针锁定坐标换算按官方 H5
+   SDK 静态还原；游戏客户端是否响应这些输入**未实测**，**没有手柄/Gamepad 支持**。
+7. **功能范围**：没有断线重连、没有 `GameRestart` 自动处理（只记录日志）、没有 `keepLive` 回复、
+   没有 Fe 统计上报、没有移动端/触摸；收到 `restart` / `exit` 后按版本记录并回到启动器或停止。
+8. **GeeTest/风控**：不自动破解验证码；登录/发码被风控拒绝时只能按官方流程人工处理。
 
 ## 测试与 CI
 
-- 离线单元测试：`npm test`（`node --test`，Node 自动发现 `test/*.test.mjs`），覆盖常量/协议编解码、H5 登录与脱敏、
-  云 API 客户端、测速、Welink 信令状态机（假 WS/PC/DC）、answer SDP 改写、播放参数、
-  UDP 转发、真实 werift 构造 offer、CLI 参数解析等，**不访问任何线上接口**。
-- CI：`.github/workflows/direct-stream.yml`（`workflow_dispatch` 或推送到
-  `experiment/direct-stream` 且改动 `experiment/direct-stream/**` 时触发），在
-  `ubuntu-latest` + Node 24 上执行 `npm install --ignore-scripts`、`node --check` 和 `npm test`。
-- Windows 构建：`.github/workflows/direct-stream-build.yml` 在 `windows-latest` + Node 24 上
-  运行同一套离线测试，下载并校验 Gyan.dev 的 FFmpeg release essentials（GPL v3，复制
-  `ffmpeg.exe` / `ffplay.exe` 与许可证到 `ffmpeg/bin`），再用系统自带 `csc.exe` 编译
-  `CloudWuwaDirect.exe`、复制 `node.exe` 与依赖打成 zip；随后对包内 ffmpeg/ffplay 执行
-  `-version` 冒烟，并对 `CloudWuwaDirect.exe` 做 `help` / `conf --json` / 无参数交互模式
-  （喂入 `exit`）冒烟，断言 `media.player` / `media.recorder` 指向包内路径。
-- 按项目约定，所有编译/测试只在 GitHub Actions 上运行，本机只做 `node --check` 静态检查。
+- 离线单元测试：`npm test`（`node --test`），覆盖常量/协议编解码、H5 登录与脱敏、云 API 客户端、
+  测速、Node Werift 客户端、answer SDP 改写、播放参数、UDP 转发，以及 0.3.0 新增的
+  `browser-protocol`（SimpleCmd/PackedData/SDP 改写/服务器命令）、`browser-input`（InputOPData
+  编码/键鼠归一化/鼠标状态）、`game-flow`（启动流程/排队/取消/摘要脱敏）、`gui-package`
+  （页面 ID/预加载通道/打包配置静态检查）。**不访问任何线上接口**。
+- `.github/workflows/direct-stream.yml`：`ubuntu-latest` + Node 24，安装依赖、`node --check`
+  语法检查、`npm test`。
+- `.github/workflows/direct-stream-build.yml`：`windows-latest` + Node 24，安装依赖并运行离线测试；
+  运行 Electron 离线冒烟（`electron . --smoke-test <file>`，检查 `wuwa://app` 协议、预加载 API、
+  无 Node 全局变量、会话摘要不含 token/手机号等）；用 `electron-builder` 打 Windows x64 zip
+  `cloud-wuwa-direct-<version>-win-x64.zip`；另外保留下载/校验 FFmpeg、编译
+  `CloudWuwaDirect.exe` 启动器的 CLI 便携包 `cloud-wuwa-direct-cli-<version>-win-x64.zip`；
+  两个 zip 与 `MD5SUMS.txt` 一起发布到滚动预发布 `direct-stream-latest`。

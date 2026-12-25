@@ -1,0 +1,451 @@
+// Browser-safe mirrors of the official web SDK protocol helpers.
+// No Node Buffer / process access here: this module runs inside the Electron
+// renderer (Chromium) as well as in offline node:test unit tests.
+
+import { WELINK } from "./constants.mjs";
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+export function utf8Encode(text) {
+  return textEncoder.encode(String(text ?? ""));
+}
+
+export function utf8Decode(bytes) {
+  return textDecoder.decode(bytes);
+}
+
+export function concatBytes(...chunks) {
+  let total = 0;
+  for (const chunk of chunks) total += chunk?.length || 0;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (!chunk || chunk.length === 0) continue;
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+export function toUint8Array(input) {
+  if (input instanceof Uint8Array) return input;
+  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  if (Array.isArray(input)) return Uint8Array.from(input);
+  throw new TypeError(`unsupported binary input: ${Object.prototype.toString.call(input)}`);
+}
+
+function encodeVarint(value) {
+  let n = BigInt(value);
+  if (n < 0n) throw new RangeError("varint cannot encode negative value");
+  const out = [];
+  while (n >= 0x80n) {
+    out.push(Number((n & 0x7fn) | 0x80n));
+    n >>= 7n;
+  }
+  out.push(Number(n));
+  return Uint8Array.from(out);
+}
+
+function decodeVarint(bytes, offset) {
+  let result = 0n;
+  let shift = 0n;
+  let pos = offset;
+  for (;;) {
+    if (pos >= bytes.length) throw new Error("truncated varint");
+    const byte = bytes[pos++];
+    result |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) break;
+    shift += 7n;
+    if (shift > 63n) throw new Error("varint too long");
+  }
+  return { value: Number(result), next: pos };
+}
+
+function encodeStringField(fieldNumber, value) {
+  const bytes = utf8Encode(value);
+  return concatBytes(encodeVarint((fieldNumber << 3) | 2), encodeVarint(bytes.length), bytes);
+}
+
+function encodeBytesField(fieldNumber, value) {
+  const bytes = typeof value === "string" ? utf8Encode(value) : toUint8Array(value);
+  return concatBytes(encodeVarint((fieldNumber << 3) | 2), encodeVarint(bytes.length), bytes);
+}
+
+// ---------------------------------------------------------------------------
+// SimpleCmd protobuf (proto.WLCGV2.SimpleCmd)
+//   1: cmd string, 2: arg string, 3: data bytes, 4: arg1 string, 5: arg2 string
+// ---------------------------------------------------------------------------
+
+export function encodeSimpleCmdBytes({ cmd, arg, data, arg1, arg2 } = {}) {
+  const parts = [];
+  if (cmd !== undefined && cmd !== null) parts.push(encodeStringField(1, cmd));
+  if (arg !== undefined && arg !== null) parts.push(encodeStringField(2, arg));
+  if (data !== undefined && data !== null) parts.push(encodeBytesField(3, data));
+  if (arg1 !== undefined && arg1 !== null) parts.push(encodeStringField(4, arg1));
+  if (arg2 !== undefined && arg2 !== null) parts.push(encodeStringField(5, arg2));
+  return concatBytes(...parts);
+}
+
+export function decodeSimpleCmdBytes(input) {
+  if (input === undefined || input === null) throw new Error("decodeSimpleCmdBytes: empty input");
+  const bytes = toUint8Array(input);
+  const out = { cmd: "", arg: "", data: new Uint8Array(0), arg1: "", arg2: "" };
+  let pos = 0;
+  while (pos < bytes.length) {
+    const tag = decodeVarint(bytes, pos);
+    pos = tag.next;
+    const fieldNumber = Math.floor(tag.value / 8);
+    const wireType = tag.value & 7;
+    if (wireType === 2) {
+      const len = decodeVarint(bytes, pos);
+      pos = len.next;
+      const end = pos + len.value;
+      if (end > bytes.length) throw new Error("truncated length-delimited field");
+      const slice = bytes.subarray(pos, end);
+      pos = end;
+      if (fieldNumber === 1) out.cmd = utf8Decode(slice);
+      else if (fieldNumber === 2) out.arg = utf8Decode(slice);
+      else if (fieldNumber === 3) out.data = slice.slice();
+      else if (fieldNumber === 4) out.arg1 = utf8Decode(slice);
+      else if (fieldNumber === 5) out.arg2 = utf8Decode(slice);
+    } else if (wireType === 0) {
+      pos = decodeVarint(bytes, pos).next;
+    } else if (wireType === 1) {
+      if (pos + 8 > bytes.length) throw new Error("truncated fixed64 field");
+      pos += 8;
+    } else if (wireType === 5) {
+      if (pos + 4 > bytes.length) throw new Error("truncated fixed32 field");
+      pos += 4;
+    } else {
+      throw new Error(`unsupported protobuf wire type ${wireType}`);
+    }
+  }
+  return out;
+}
+
+// Official Mu(t, e): t = btoa(encodeURI(packedData)); jspb's bytes setter
+// base64-decodes that string, so wire field 3 is the UTF-8 bytes of
+// encodeURI(packedData).
+export function buildPackedDataCmdBytes(packedData, sdpInfo) {
+  const arg = typeof sdpInfo === "string" ? sdpInfo : JSON.stringify(sdpInfo);
+  const encoded = encodeURI(String(packedData));
+  return encodeSimpleCmdBytes({ cmd: "PackedData", arg, data: utf8Encode(encoded) });
+}
+
+export function buildBusinessDataConfirmCmdBytes(arg) {
+  return encodeSimpleCmdBytes({ cmd: "BusinessDataConfirm", arg: String(arg ?? "") });
+}
+
+// ---------------------------------------------------------------------------
+// SDP helpers copied from the official web bundle (y(), D(), BH())
+// ---------------------------------------------------------------------------
+
+function defaultRandomInt() {
+  return Math.floor(9e7 * Math.random() + 1e7);
+}
+
+// Official offer munge: append ";stereo=1" to the opus fmtp line, then when
+// the browser supports both ulpfec and flexfec add extmap 133, H264/H265
+// rrtr feedback, a flexfec-03 payload type and an FEC-FR ssrc-group.
+export function mungeOfferForBrowser(sdp, options = {}) {
+  const original = String(sdp ?? "");
+  const {
+    arm = false,
+    supportsFec = true,
+    randomInt = defaultRandomInt,
+  } = options;
+  try {
+    const lines = original.split("\n");
+    const opusIdx = lines.findIndex((line) => /a=rtpmap:\d+ opus\/\d+\/\d+/.test(line));
+    if (opusIdx < 0) return original;
+    const ptMatch = lines[opusIdx].match(/rtpmap:(\d+)/);
+    if (!ptMatch) return original;
+    const pt = ptMatch[1];
+    const fmtpIdx = lines.findIndex((line) => line.includes("a=fmtp:" + pt));
+    if (fmtpIdx < 0) return original;
+    lines[fmtpIdx] = lines[fmtpIdx].replace("\r", "") + ";stereo=1\r";
+
+    if (arm || !supportsFec) return lines.join("\n");
+
+    const extmapIdx = lines.findIndex((line) => line.includes("a=extmap:"));
+    if (extmapIdx >= 0) {
+      lines.splice(
+        extmapIdx,
+        0,
+        "a=extmap:133 http://www.webrtc.org/experiments/rtp-hdrext/generic-frame-descriptor-00\r",
+      );
+    }
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/a=rtpmap:\d+ H264\/\d+/.test(line) || /a=rtpmap:\d+ H265\/\d+/.test(line)) {
+        const codecPt = line.match(/\d+/)[0];
+        lines.splice(i + 1, 0, `a=rtcp-fb:${codecPt} rrtr\r`);
+        i += 1;
+      }
+    }
+
+    if (!original.includes("flexfec")) {
+      const videoIdx = lines.findIndex((line) => line.includes("m=video"));
+      if (videoIdx < 0) return original;
+      let fecPt = 47;
+      const used = lines[videoIdx].split(" ").map((part) => Number(part));
+      while (used.includes(fecPt)) fecPt += 1;
+      lines[videoIdx] = lines[videoIdx].replace("\r", ` ${fecPt}\r`);
+      const ulpfecIdx = lines.findIndex((line) => line.includes("ulpfec/90000"));
+      if (ulpfecIdx < 0) return original;
+      lines.splice(
+        ulpfecIdx + 1,
+        0,
+        `a=rtpmap:${fecPt} flexfec-03/90000\r\na=rtcp-fb:${fecPt} goog-remb\r\na=rtcp-fb:${fecPt} transport-cc\r\na=fmtp:${fecPt} repair-window=10000000`,
+      );
+    }
+
+    if (!original.includes("a=ssrc-group:FEC-FR")) {
+      const fidIdx = lines.findIndex((line) => line.includes("a=ssrc-group:FID"));
+      if (fidIdx < 0) return original;
+      const fid = lines[fidIdx];
+      const firstSsrc = fid.split(" ")[1];
+      const fidSsrcs = fid.split(" ").slice(1);
+      let newSsrc = String(randomInt());
+      let guard = 0;
+      while (fidSsrcs.includes(newSsrc) && guard < 8) {
+        newSsrc = String(randomInt());
+        guard += 1;
+      }
+      lines.splice(fidIdx + 1, 0, `a=ssrc-group:FEC-FR ${firstSsrc} ${newSsrc}\r`);
+      const msidIdx = lines.findIndex((line) => line.includes("msid:-"));
+      if (msidIdx < 0) return original;
+      const msidId = lines[msidIdx].split(" ")[1];
+      const cnameIdx = lines.findIndex((line) => line.includes("cname:"));
+      if (cnameIdx < 0) return original;
+      const cname = lines[cnameIdx].split(" ")[1];
+      const audioIdx = lines.findIndex((line) => line.includes("m=audio"));
+      if (audioIdx < 0) return original;
+      lines.splice(
+        audioIdx,
+        0,
+        `a=ssrc:${newSsrc} ${cname}\r\na=ssrc:${newSsrc} msid:- ${msidId}\r`,
+      );
+    }
+
+    return lines.join("\n");
+  } catch {
+    return original;
+  }
+}
+
+// Official H265 stripping applied only to the SDP that is sent over signaling
+// when sdkData.codecType is 18 (H264).
+export function stripH265FromOffer(sdp) {
+  let e = String(sdp ?? "").split("\n");
+  const h265Indices = [];
+  for (let i = 0; i < e.length; i++) {
+    if (e[i].includes("H265/")) h265Indices.push(i);
+  }
+  if (h265Indices.length === 0) return e.join("\n");
+  for (let i = h265Indices.length - 1; i >= 0; i--) {
+    const match = e[h265Indices[i]].match(/a=rtpmap:(\d+)/);
+    if (!match) continue;
+    const pt = Number(match[1]);
+    e = e.filter(
+      (line) =>
+        !(
+          line.includes("a=rtpmap:" + pt) ||
+          line.includes("a=rtcp-fb:" + pt) ||
+          line.includes("a=fmtp:" + pt) ||
+          line.includes("a=rtpmap:" + (pt + 1)) ||
+          line.includes("a=rtcp-fb:" + (pt + 1)) ||
+          line.includes("a=fmtp:" + (pt + 1))
+        ),
+    );
+  }
+  return e.join("\n");
+}
+
+// Returns both the SDP to hand to setLocalDescription (full munge) and the
+// SDP to send to the signaling proxy (H265 stripped when codecType is 18).
+export function prepareOfferSdps(sdp, options = {}) {
+  const original = String(sdp ?? "");
+  const localSdp = mungeOfferForBrowser(original, options);
+  let sendSdp = localSdp;
+  let stripped = false;
+  if (Number(options.codecType ?? WELINK.launch.codecType) === 18) {
+    const withoutH265 = stripH265FromOffer(localSdp);
+    if (withoutH265 !== localSdp) {
+      sendSdp = withoutH265;
+      stripped = true;
+    }
+  }
+  return { localSdp, sendSdp, stripped, munged: localSdp !== original };
+}
+
+// Official BH(): on every candidate line rewrite all IPv4 addresses to the GS
+// IP and the port right after that IP to the GS port.
+export function rewriteAnswerCandidatesBrowser(sdp, ip, port, marker = "a=candidate") {
+  const original = String(sdp ?? "");
+  const eol = original.includes("\r\n") ? "\r\n" : "\n";
+  const lines = original.split(/\r?\n/);
+  const ipv4 =
+    /(1\d{2}|2[0-4]\d|25[0-5]|[1-9]\d|[0-9])\.((1\d{2}|2[0-4]\d|25[0-5]|[1-9]\d|\d)\.){2}(1\d{2}|2[0-4]\d|25[0-5]|[1-9]\d|\d)/g;
+  const targetIp = String(ip);
+  const targetPort = String(port);
+  const escapedIp = targetIp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const portRe = new RegExp(`(${escapedIp}) \\d+`);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.includes(marker)) continue;
+    let modified = line.replace(ipv4, targetIp);
+    if (modified.includes(`${targetIp} `)) modified = modified.replace(portRe, `$1 ${targetPort}`);
+    lines[i] = modified;
+  }
+  return lines.join(eol);
+}
+
+// Insert gathered local ICE candidates into the first (BUNDLE) media section.
+export function appendCandidatesToFirstMediaBrowser(sdp, candidates) {
+  const list = (candidates || [])
+    .map((c) => String(c).replace(/^candidate:/, "").trim())
+    .filter(Boolean);
+  if (list.length === 0) return String(sdp ?? "");
+  const original = String(sdp ?? "");
+  const eol = original.includes("\r\n") ? "\r\n" : "\n";
+  const lines = original.split(/\r?\n/);
+  const insert = list.map((c) => `a=candidate:${c}`);
+  const mediaIdx = lines.findIndex((line) => line.startsWith("m="));
+  if (mediaIdx < 0) {
+    lines.push(...insert);
+  } else {
+    let end = lines.length;
+    for (let i = mediaIdx + 1; i < lines.length; i++) {
+      if (lines[i].startsWith("m=")) {
+        end = i;
+        break;
+      }
+    }
+    while (end > mediaIdx + 1 && lines[end - 1] === "") end -= 1;
+    lines.splice(end, 0, ...insert);
+  }
+  return lines.join(eol);
+}
+
+// ---------------------------------------------------------------------------
+// SDK info / server command interpretation
+// ---------------------------------------------------------------------------
+
+export function detectOsFromUserAgent(ua) {
+  const s = String(ua || "");
+  if (/Android|Adr\s|Linux\sU|U\sLinux/i.test(s)) return "ANDROID";
+  if (/iPad/i.test(s)) return "IPAD";
+  if (/iPh(one)?\sOS|iOS/i.test(s)) return "IOS";
+  if (/Macintosh|Mac\s?OS/i.test(s)) return "MAC";
+  if (/Windows/i.test(s)) return "WINDOWS";
+  if (/Linux/i.test(s)) return "LINUX";
+  return "";
+}
+
+export function buildSdpInfoBrowser(sdkData, options = {}) {
+  const width = options.width || WELINK.launch.width;
+  const height = options.height || WELINK.launch.height;
+  const codecType = options.codecType ?? sdkData?.codecType ?? WELINK.launch.codecType;
+  const playerRole = sdkData?.playerRole ? String(sdkData.playerRole) : "";
+  return {
+    local: {
+      v: WELINK.clientVer,
+      os: options.os || "WINDOWS",
+      t: "h5",
+      dpi: 0,
+      decode: Number(codecType),
+      sample_rate: 48000,
+      channel: 2,
+      audio_format: "opus",
+      screen_width: width,
+      screen_height: height,
+    },
+    user: {
+      u: sdkData?.userId,
+      t: sdkData?.gsmToken,
+      p: sdkData?.playerId || "",
+      r: playerRole,
+    },
+    function: { tr_file_pb: 0, tr_json_pb: 0, input_ver: [1, 2, 3], support_cmd_v2: true },
+    net: { t: options.net || "connected" },
+  };
+}
+
+export function interpretServerCommand(msg) {
+  const m = msg || {};
+  const cmd = typeof m.cmd === "string" ? m.cmd : "";
+  const arg = m.arg === undefined || m.arg === null ? "" : String(m.arg);
+  const arg1 = m.arg1 === undefined || m.arg1 === null ? "" : String(m.arg1);
+  switch (cmd) {
+    case "protoVersion":
+      return { action: "packedData" };
+    case "来自游戏的数据":
+    case "BusinessData":
+      return { action: "confirm", arg };
+    case "BusinessDataConfirm":
+      return { action: "confirm_ack", index: arg };
+    case "启动进度": {
+      const stage =
+        arg === "准备开始游戏"
+          ? "ready"
+          : arg === "服务端正在处理存档"
+            ? "archive"
+            : arg === "游戏开始"
+              ? "started"
+              : "unknown";
+      return { action: "progress", stage, label: arg };
+    }
+    case "回测延时":
+      return { action: "heartbeat_ack", arg };
+    case "GameRestart":
+    case "GameRestartV2": {
+      let code = NaN;
+      let message = "";
+      if (cmd === "GameRestartV2") {
+        code = parseInt(arg, 10);
+        message = arg1;
+      } else if (arg.includes("-")) {
+        const idx = arg.indexOf("-");
+        code = parseFloat(arg.slice(0, idx));
+        message = arg.slice(idx + 1);
+      }
+      return { action: "restart", code: Number.isFinite(code) ? code : 0, message, raw: m };
+    }
+    case "GameExit":
+    case "GameExitV2":
+    case "Offline":
+    case "OfflineV2":
+    case "踢下线": {
+      let code = NaN;
+      let message = "";
+      if (cmd.endsWith("V2")) {
+        code = parseInt(arg, 10);
+        message = arg1;
+      } else if (arg.includes("-")) {
+        const idx = arg.indexOf("-");
+        code = parseInt(arg.slice(0, idx), 10);
+        message = arg.slice(idx + 1);
+      } else {
+        code = parseInt(arg, 10);
+        message = arg1 || arg;
+      }
+      return { action: "exit", code: Number.isFinite(code) ? code : 0, message, raw: m };
+    }
+    case "keepLive":
+      return { action: "keepLive" };
+    case "RestartGame":
+      return { action: "restart_success" };
+    case "GSProxyHeartbeat":
+      return { action: "gs_proxy_heartbeat" };
+    case "OpenAudio":
+      return { action: "open_audio" };
+    case "CloseAudio":
+      return { action: "close_audio" };
+    default:
+      return { action: "ignore", cmd, raw: m };
+  }
+}

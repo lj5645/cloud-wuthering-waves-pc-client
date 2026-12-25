@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'self' ws: wss:">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>云·鸣潮直连（实验）</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div class="brand-text">
+          <h1>云·鸣潮直连</h1>
+          <span class="tag">Windows 桌面实验版 <span id="appVersion">-</span></span>
+        </div>
+      </div>
+      <div class="top-status">
+        <span id="statusDot" class="status-dot"></span>
+        <span id="statusText">正在初始化...</span>
+      </div>
+      <div class="top-actions">
+        <span id="accountBadge" class="account-badge" hidden></span>
+        <button id="btnFullscreen" class="btn btn-ghost" type="button" hidden>全屏 (F11)</button>
+      </div>
+    </header>
+
+    <main>
+      <div id="errorBanner" class="error-banner" hidden></div>
+      <div id="booting" class="booting">正在加载界面...</div>
+
+      <section id="loginPanel" class="panel" hidden>
+        <div class="panel-title">
+          <h2>登录云·鸣潮账号</h2>
+          <p class="hint">登录信息和会话只保存在本机；不会上传到其它地方。也可以直接导入 CLI 已保存的会话。</p>
+        </div>
+        <div class="login-grid">
+          <form id="phoneLoginForm" class="card" autocomplete="off">
+            <h3>手机号登录</h3>
+            <label class="field">
+              <span>手机号</span>
+              <input id="phoneInput" type="tel" inputmode="numeric" maxlength="20" placeholder="11 位手机号">
+            </label>
+            <div class="row">
+              <button id="btnSendCode" class="btn" type="button">发送验证码</button>
+              <span id="sendCodeStatus" class="hint"></span>
+            </div>
+            <label class="field">
+              <span>短信验证码</span>
+              <input id="codeInput" type="text" inputmode="numeric" maxlength="12" placeholder="短信验证码">
+            </label>
+            <button id="btnVerify" class="btn btn-primary btn-block" type="button">验证并登录</button>
+            <details id="geetestDetails" class="advanced">
+              <summary>验证码参数（GeeTest v4，出现 code=41000 时需要）</summary>
+              <p class="hint">本工具不自动破解验证码。如果发送验证码或登录时提示需要 GeeTest 验证码，请先在官方云·鸣潮页面完成验证，再把页面/抓包返回的结果参数填到这里。</p>
+              <label class="field">
+                <span>lot_number</span>
+                <input id="gtLot" type="text" spellcheck="false" placeholder="lot_number">
+              </label>
+              <label class="field">
+                <span>captcha_output</span>
+                <input id="gtCaptchaOutput" type="text" spellcheck="false" placeholder="captcha_output">
+              </label>
+              <label class="field">
+                <span>pass_token</span>
+                <input id="gtPassToken" type="text" spellcheck="false" placeholder="pass_token">
+              </label>
+              <label class="field">
+                <span>gen_time</span>
+                <input id="gtGenTime" type="text" spellcheck="false" placeholder="gen_time">
+              </label>
+            </details>
+          </form>
+
+          <div class="card">
+            <h3>导入已有登录信息</h3>
+            <p class="hint">支持 CLI 的 session.json，或包含 <code>token</code>/<code>access_token</code>、<code>cuid</code>/<code>userId</code>、<code>sdk_openid</code>/<code>openid</code>/<code>id</code> 的 JSON。本机已保存的会话会自动识别，无需重复导入。</p>
+            <label class="field">
+              <span>粘贴登录信息 JSON</span>
+              <textarea id="importText" rows="6" spellcheck="false" placeholder='{"sdkLogin":{"token":"...","cuid":"..."}}'></textarea>
+            </label>
+            <div class="row">
+              <button id="btnImportJson" class="btn" type="button">导入粘贴的 JSON</button>
+              <button id="btnImportFile" class="btn" type="button">从文件导入...</button>
+            </div>
+          </div>
+        </div>
+        <p class="privacy-note">个人学习/实验原型，与库洛游戏无关，未经官方授权。请只用自己的账号，并遵守云·鸣潮用户协议。没有验证码绕过、外挂、注入或风控绕过逻辑。</p>
+      </section>
+
+      <section id="launcherPanel" class="panel" hidden>
+        <div class="launcher-grid">
+          <div class="card wallet-card">
+            <div class="card-head">
+              <h3>可用游戏时长</h3>
+              <button id="btnRefreshWallet" class="btn btn-small" type="button">刷新</button>
+            </div>
+            <div id="walletLoading" class="hint">正在查询时长...</div>
+            <div id="walletContent" hidden>
+              <div class="stat-grid">
+                <div class="stat">
+                  <span class="stat-label">免费时长</span>
+                  <strong id="walletFree">--:--:--</strong>
+                  <span id="walletFreeDetail" class="stat-detail"></span>
+                </div>
+                <div class="stat">
+                  <span class="stat-label">付费时长</span>
+                  <strong id="walletPay">--:--:--</strong>
+                  <span id="walletPayDetail" class="stat-detail"></span>
+                </div>
+              </div>
+              <div class="wallet-line">
+                <span class="wallet-key">卡片</span>
+                <span id="walletCard">无可用卡片</span>
+              </div>
+              <div class="wallet-line">
+                <span class="wallet-key">自动扣费方式</span>
+                <span id="walletAutoPay">-</span>
+              </div>
+              <div id="walletAutoError" class="warn-line" hidden></div>
+            </div>
+            <div id="walletError" class="warn-line" hidden></div>
+            <div class="account-line">
+              <div>
+                <span class="wallet-key">当前账号</span>
+                <span id="accountDetail">-</span>
+              </div>
+              <button id="btnLogout" class="btn btn-small btn-danger-ghost" type="button">退出登录</button>
+            </div>
+          </div>
+
+          <div class="card settings-card">
+            <h3>启动设置</h3>
+            <div class="settings-grid">
+              <label class="field">
+                <span>分辨率</span>
+                <select id="optResolution">
+                  <option value="1280x720">1280 × 720 (720P)</option>
+                  <option value="1600x900">1600 × 900</option>
+                  <option value="1920x1080" selected>1920 × 1080 (1080P)</option>
+                  <option value="1920x1200">1920 × 1200 (16:10)</option>
+                  <option value="2560x1440">2560 × 1440 (2K)</option>
+                  <option value="3440x1440">3440 × 1440 (带鱼屏)</option>
+                  <option value="3840x2160">3840 × 2160 (4K)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>帧率</span>
+                <select id="optFps">
+                  <option value="30">30 FPS</option>
+                  <option value="60" selected>60 FPS</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>码率档位</span>
+                <select id="optBitrateGear">
+                  <option value="1">档位 1（上限 10000，下限 5000）</option>
+                  <option value="2" selected>档位 2（上限 8000，下限 2000）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>扣费方式</span>
+                <select id="optPayType">
+                  <option value="auto" selected>自动选择</option>
+                  <option value="free">免费时长</option>
+                  <option value="pay">付费时长</option>
+                  <option value="card">畅玩卡</option>
+                  <option value="experience">体验卡</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>区服选择策略</span>
+                <select id="optRegionModel">
+                  <option value="0">默认 (0)</option>
+                  <option value="1" selected>低延迟 (1)</option>
+                  <option value="2">快速进入 (2)</option>
+                </select>
+              </label>
+              <label class="checkbox-field">
+                <input id="optSyncRegionModel" type="checkbox" checked>
+                <span>启动时同步区服选择策略到云端</span>
+              </label>
+            </div>
+            <button id="btnStart" class="btn btn-primary btn-large btn-block" type="button">开始游戏</button>
+            <p class="hint">开始后将自动完成：测速 → 获取区服 → 申请启动 → （如需要）排队 → WebRTC 直连。游玩时点击画面即可锁定鼠标和键盘，按 Esc 释放鼠标，F11 切换全屏。</p>
+          </div>
+        </div>
+
+        <div class="card log-card">
+          <div class="card-head">
+            <h3>运行日志</h3>
+            <button id="btnClearLog" class="btn btn-small" type="button">清空</button>
+          </div>
+          <pre id="logOutput" class="log-output"></pre>
+        </div>
+      </section>
+
+      <section id="stagePanel" class="stage-panel" hidden>
+        <div id="videoStage" class="video-stage">
+          <video id="gameVideo" autoplay playsinline></video>
+          <audio id="gameAudio" autoplay></audio>
+          <div id="stageOverlay" class="stage-overlay">
+            <div class="overlay-inner">
+              <div id="stageSpinner" class="spinner"></div>
+              <h2 id="stageTitle">正在连接云端...</h2>
+              <p id="stageMessage" class="stage-message"></p>
+              <button id="btnCancelConnect" class="btn" type="button">取消</button>
+            </div>
+          </div>
+          <div id="inputHint" class="input-hint" hidden>点击画面锁定鼠标和键盘 · Esc 释放鼠标 · F11 全屏</div>
+        </div>
+        <div class="stage-toolbar">
+          <button id="btnStopGame" class="btn btn-danger" type="button">停止游戏</button>
+          <button id="btnStageLock" class="btn" type="button">点击画面启用键鼠</button>
+          <button id="btnStageFullscreen" class="btn" type="button">全屏 (F11)</button>
+          <span id="stageStatus" class="stage-status"></span>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script type="module" src="renderer.mjs"></script>
+</body>
+</html>
