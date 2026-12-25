@@ -357,18 +357,7 @@ function wireContents(contents) {
   });
 }
 
-function createMainWindow() {
-  currentResolutionKey = loadSavedResolutionKey();
-  const preset = getPreset(currentResolutionKey);
-  const win = new BrowserWindow({
-    ...baseWindowOptions(preset),
-    show: false,
-  });
-
-  win.setMenu(buildWindowMenu(win));
-  resizeToPreset(win, preset);
-  centerWindowOnDisplay(win, screen.getPrimaryDisplay());
-
+function wireWindowSizeHandlers(win) {
   // Keep the fixed preset size: undo any maximize/fullscreen attempt (HTML5 included).
   win.on('maximize', () => { if (!win.isDestroyed()) win.unmaximize(); });
   win.on('enter-full-screen', () => {
@@ -395,6 +384,20 @@ function createMainWindow() {
     setImmediate(exitHtmlFullscreen);
     setTimeout(exitHtmlFullscreen, 250);
   });
+}
+
+function createMainWindow() {
+  currentResolutionKey = loadSavedResolutionKey();
+  const preset = getPreset(currentResolutionKey);
+  const win = new BrowserWindow({
+    ...baseWindowOptions(preset),
+    show: false,
+  });
+
+  win.setMenu(buildWindowMenu(win));
+  resizeToPreset(win, preset);
+  centerWindowOnDisplay(win, screen.getPrimaryDisplay());
+  wireWindowSizeHandlers(win);
 
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
@@ -454,6 +457,7 @@ function startSmoke() {
     ...baseWindowOptions(preset),
     show: false,
   });
+  wireWindowSizeHandlers(win);
   const menu = buildWindowMenu(win);
   win.setMenu(menu);
   resizeToPreset(win, preset);
@@ -485,6 +489,24 @@ function startSmoke() {
       '\nchrome=' + process.versions.chrome +
       '\nplatform=' + process.platform +
       '\narch=' + process.arch + '\n';
+  }
+
+  async function waitFor(predicate, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (done) return false;
+      try {
+        if (predicate()) return true;
+      } catch {
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    try {
+      return !!predicate();
+    } catch {
+      return false;
+    }
   }
 
   async function pollAppMounted(wc) {
@@ -560,6 +582,26 @@ function startSmoke() {
     resizeToPreset(win, preset);
     let contentSize = '';
     try { contentSize = win.getContentSize().join('x'); } catch { /* ignore */ }
+    // Exercise real fullscreen enter/exit via the shared window handlers.
+    let fullscreenOk = false;
+    try {
+      enterFullscreen(win, false);
+      const entered = await waitFor(() => !win.isDestroyed() && win.isFullScreen(), 2000);
+      if (entered) {
+        applyResolution(win, preset.key, false);
+        fullscreenOk = await waitFor(() => !win.isDestroyed() && !win.isFullScreen() &&
+          win.getContentSize()[0] === preset.width &&
+          win.getContentSize()[1] === preset.height, 3000);
+      } else if (!win.isDestroyed()) {
+        allowFullscreen = false;
+        win.setAutoHideMenuBar(false);
+        win.setFullScreenable(false);
+        win.setMenuBarVisibility(true);
+      }
+    } catch {
+      fullscreenOk = false;
+    }
+    if (done) return;
     finish(
       'init_ok=1\n' +
       'navigation_ok=1\n' +
@@ -567,6 +609,7 @@ function startSmoke() {
       'gamepad_api=' + (gamepadApi ? 'true' : 'false') + '\n' +
       'menu_ok=' + (menuOk ? 'true' : 'false') + '\n' +
       'data_dir_ok=' + (dataDirOk ? 'true' : 'false') + '\n' +
+      'fullscreen_ok=' + (fullscreenOk ? 'true' : 'false') + '\n' +
       'user_data=' + oneLine(app.getPath('userData')) + '\n' +
       'url=' + oneLine(wc.getURL()) + '\n' +
       'title=' + oneLine(wc.getTitle()) + '\n' +
