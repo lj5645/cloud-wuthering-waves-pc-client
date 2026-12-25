@@ -516,7 +516,7 @@ test("startAndWait submits CommonStartGame and returns GS details", async () => 
 
 test("startAndWait polls through a queue and reports waiting time", async () => {
   const { prepared, calls } = await prepareForStart({
-    startImpl: async () => ({ code: CLOUD.codes.queuing, data: { waitingTime: 30 } }),
+    startImpl: async () => ({ code: CLOUD.codes.queuing, data: { waitingTime: 20 } }),
     waitImpl: async (opts) => {
       assert.equal(opts.pollMs, 500);
       assert.equal(typeof opts.onQueue, "function");
@@ -536,7 +536,7 @@ test("startAndWait polls through a queue and reports waiting time", async () => 
   assert.equal(started.gs.source, "isp-match");
   assert.equal(started.gs.isSingleLineModel, true);
   const queueMessages = progress.filter((event) => event.phase === "queue").map((event) => event.message);
-  assert.ok(queueMessages.some((m) => /预计等待/.test(m) && /30/.test(m)));
+  assert.ok(queueMessages.some((m) => /预计等待/.test(m) && /20/.test(m)));
   assert.ok(queueMessages.some((m) => /仍在排队/.test(m) && /12/.test(m)));
   assert.equal(calls.waitForDispatch.length, 1);
 });

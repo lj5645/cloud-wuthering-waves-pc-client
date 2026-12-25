@@ -189,46 +189,45 @@ export function mungeOfferForBrowser(sdp, options = {}) {
 
     if (!original.includes("flexfec")) {
       const videoIdx = lines.findIndex((line) => line.includes("m=video"));
-      if (videoIdx < 0) return original;
-      let fecPt = 47;
-      const used = lines[videoIdx].split(" ").map((part) => Number(part));
-      while (used.includes(fecPt)) fecPt += 1;
-      lines[videoIdx] = lines[videoIdx].replace("\r", ` ${fecPt}\r`);
       const ulpfecIdx = lines.findIndex((line) => line.includes("ulpfec/90000"));
-      if (ulpfecIdx < 0) return original;
-      lines.splice(
-        ulpfecIdx + 1,
-        0,
-        `a=rtpmap:${fecPt} flexfec-03/90000\r\na=rtcp-fb:${fecPt} goog-remb\r\na=rtcp-fb:${fecPt} transport-cc\r\na=fmtp:${fecPt} repair-window=10000000`,
-      );
+      if (videoIdx >= 0 && ulpfecIdx >= 0) {
+        let fecPt = 47;
+        const used = lines[videoIdx].split(" ").map((part) => Number(part));
+        while (used.includes(fecPt)) fecPt += 1;
+        lines[videoIdx] = lines[videoIdx].replace("\r", ` ${fecPt}\r`);
+        lines.splice(
+          ulpfecIdx + 1,
+          0,
+          `a=rtpmap:${fecPt} flexfec-03/90000\r\na=rtcp-fb:${fecPt} goog-remb\r\na=rtcp-fb:${fecPt} transport-cc\r\na=fmtp:${fecPt} repair-window=10000000`,
+        );
+      }
     }
 
     if (!original.includes("a=ssrc-group:FEC-FR")) {
       const fidIdx = lines.findIndex((line) => line.includes("a=ssrc-group:FID"));
-      if (fidIdx < 0) return original;
-      const fid = lines[fidIdx];
-      const firstSsrc = fid.split(" ")[1];
-      const fidSsrcs = fid.split(" ").slice(1);
-      let newSsrc = String(randomInt());
-      let guard = 0;
-      while (fidSsrcs.includes(newSsrc) && guard < 8) {
-        newSsrc = String(randomInt());
-        guard += 1;
-      }
-      lines.splice(fidIdx + 1, 0, `a=ssrc-group:FEC-FR ${firstSsrc} ${newSsrc}\r`);
       const msidIdx = lines.findIndex((line) => line.includes("msid:-"));
-      if (msidIdx < 0) return original;
-      const msidId = lines[msidIdx].split(" ")[1];
       const cnameIdx = lines.findIndex((line) => line.includes("cname:"));
-      if (cnameIdx < 0) return original;
-      const cname = lines[cnameIdx].split(" ")[1];
       const audioIdx = lines.findIndex((line) => line.includes("m=audio"));
-      if (audioIdx < 0) return original;
-      lines.splice(
-        audioIdx,
-        0,
-        `a=ssrc:${newSsrc} ${cname}\r\na=ssrc:${newSsrc} msid:- ${msidId}\r`,
-      );
+      if (fidIdx >= 0 && msidIdx >= 0 && cnameIdx >= 0 && audioIdx >= 0) {
+        const fid = lines[fidIdx];
+        const firstSsrc = fid.split(" ")[1];
+        const fidSsrcs = fid.split(" ").slice(1);
+        let newSsrc = String(randomInt());
+        let guard = 0;
+        while (fidSsrcs.includes(newSsrc) && guard < 8) {
+          newSsrc = String(randomInt());
+          guard += 1;
+        }
+        const msidId = lines[msidIdx].split(" ")[1].replace(/\r$/, "");
+        const cname = lines[cnameIdx].split(" ")[1].replace(/\r$/, "");
+        lines.splice(fidIdx + 1, 0, `a=ssrc-group:FEC-FR ${firstSsrc} ${newSsrc}\r`);
+        const audioIdxNow = lines.findIndex((line) => line.includes("m=audio"));
+        lines.splice(
+          audioIdxNow,
+          0,
+          `a=ssrc:${newSsrc} ${cname}\r\na=ssrc:${newSsrc} msid:- ${msidId}\r`,
+        );
+      }
     }
 
     return lines.join("\n");
@@ -307,7 +306,13 @@ export function rewriteAnswerCandidatesBrowser(sdp, ip, port, marker = "a=candid
 // Insert gathered local ICE candidates into the first (BUNDLE) media section.
 export function appendCandidatesToFirstMediaBrowser(sdp, candidates) {
   const list = (candidates || [])
-    .map((c) => String(c).replace(/^candidate:/, "").trim())
+    .map((c) =>
+      String(c)
+        .trim()
+        .replace(/^a=candidate:/i, "")
+        .replace(/^candidate:/i, "")
+        .trim(),
+    )
     .filter(Boolean);
   if (list.length === 0) return String(sdp ?? "");
   const original = String(sdp ?? "");
@@ -410,8 +415,11 @@ export function interpretServerCommand(msg) {
         message = arg1;
       } else if (arg.includes("-")) {
         const idx = arg.indexOf("-");
-        code = parseFloat(arg.slice(0, idx));
-        message = arg.slice(idx + 1);
+        const prefix = arg.slice(0, idx).trim();
+        if (/^-?\d+(\.\d+)?$/.test(prefix)) {
+          code = parseFloat(prefix);
+          message = arg.slice(idx + 1);
+        }
       }
       return { action: "restart", code: Number.isFinite(code) ? code : 0, message, raw: m };
     }
@@ -427,8 +435,11 @@ export function interpretServerCommand(msg) {
         message = arg1;
       } else if (arg.includes("-")) {
         const idx = arg.indexOf("-");
-        code = parseInt(arg.slice(0, idx), 10);
-        message = arg.slice(idx + 1);
+        const prefix = arg.slice(0, idx).trim();
+        if (/^-?\d+$/.test(prefix)) {
+          code = parseInt(prefix, 10);
+          message = arg.slice(idx + 1);
+        }
       } else {
         code = parseInt(arg, 10);
         message = arg1 || arg;

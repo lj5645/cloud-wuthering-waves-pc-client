@@ -215,8 +215,9 @@ function messageField(fieldNumber, bytes) {
 }
 
 export function encodeCoordinatePos(pos) {
-  const x = pos?.x ?? 0;
-  const y = pos?.y ?? 0;
+  if (pos === undefined || pos === null) return new Uint8Array(0);
+  const x = pos.x ?? 0;
+  const y = pos.y ?? 0;
   return concatBytes(int32Field(1, x), int32Field(2, y));
 }
 

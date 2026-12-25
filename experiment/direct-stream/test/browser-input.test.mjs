@@ -155,9 +155,25 @@ test("entry builders mirror the legacy input structures", () => {
     action: 516,
     state: 1,
   });
+  const moveFields = parseFields(encodeOneInputOpData(move));
+  assert.deepEqual(moveFields.map((f) => f.field), [1, 2, 4, 5, 6, 7]);
   assert.deepEqual(
-    Object.fromEntries(parseFields(encodeOneInputOpData(move)).map((f) => [f.field, f.value])),
+    Object.fromEntries(moveFields.filter((f) => f.wire === 0).map((f) => [f.field, f.value])),
     { 1: 516, 2: 1, 6: 2, 7: 0 },
+  );
+  assert.deepEqual(
+    parseFields(moveFields.find((f) => f.field === 4).data).map((f) => [f.field, f.value]),
+    [
+      [1, 10],
+      [2, 20],
+    ],
+  );
+  assert.deepEqual(
+    parseFields(moveFields.find((f) => f.field === 5).data).map((f) => [f.field, f.value]),
+    [
+      [1, -30],
+      [2, 40],
+    ],
   );
 
   assert.deepEqual(MOUSE_BUTTON_ACTIONS, { 0: 512, 1: 513, 2: 514, 3: 518, 4: 519 });
