@@ -8,7 +8,9 @@ import {
   buildPlaybackSdp,
   buildPlayerArgs,
   buildRecorderArgs,
+  findBundledMediaTool,
   parseAnswerMedia,
+  resolveMediaCommand,
   spawnMediaProcess,
   spawnPlayer,
   spawnRecorder,
@@ -296,6 +298,98 @@ test("spawnPlayer and spawnRecorder build commands and arguments", async () => {
     assert.ok(captured.args.includes("-t"));
     assert.equal(captured.args[captured.args.length - 1], path.resolve(out));
     assert.equal(fs.existsSync(path.dirname(path.resolve(out))), true);
+    recorderChild.emit("exit", 0, null);
+    assert.deepEqual(await recorder.exit, { code: 0, signal: null });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveMediaCommand prefers bundled ffplay/ffmpeg on Windows", () => {
+  const root = path.join("/", "bundle");
+  const bin = path.join(root, "ffmpeg", "bin");
+  const existing = new Set([
+    path.join(bin, "ffplay.exe"),
+    path.join(bin, "ffmpeg.exe"),
+  ]);
+  const options = {
+    platform: "win32",
+    packageRoot: root,
+    existsSync: (candidate) => existing.has(candidate),
+  };
+  assert.equal(findBundledMediaTool("ffplay", options), path.join(bin, "ffplay.exe"));
+  assert.equal(findBundledMediaTool("ffmpeg", options), path.join(bin, "ffmpeg.exe"));
+  assert.equal(findBundledMediaTool("ffprobe", options), null);
+  assert.equal(resolveMediaCommand("ffplay", options), path.join(bin, "ffplay.exe"));
+  assert.equal(resolveMediaCommand("ffmpeg", options), path.join(bin, "ffmpeg.exe"));
+  assert.equal(resolveMediaCommand("FFPLAY.EXE", options), path.join(bin, "ffplay.exe"));
+  assert.equal(resolveMediaCommand("mpv", options), "mpv");
+  assert.equal(resolveMediaCommand("C:\\tools\\ffplay.exe", options), "C:\\tools\\ffplay.exe");
+  assert.equal(resolveMediaCommand("/usr/bin/ffplay", options), "/usr/bin/ffplay");
+});
+
+test("resolveMediaCommand falls back to PATH names when no bundled copy exists", () => {
+  const options = { platform: "win32", packageRoot: path.join("/", "empty"), existsSync: () => false };
+  assert.equal(findBundledMediaTool("ffplay", options), null);
+  assert.equal(resolveMediaCommand("ffplay", options), "ffplay");
+  assert.equal(resolveMediaCommand("ffmpeg", options), "ffmpeg");
+  assert.equal(resolveMediaCommand("", options), "");
+  assert.equal(resolveMediaCommand(null, options), null);
+
+  const root = path.join("/", "flat");
+  const flatTool = path.join(root, "ffmpeg", "ffplay.exe");
+  const flatOptions = {
+    platform: "win32",
+    packageRoot: root,
+    existsSync: (candidate) => candidate === flatTool,
+  };
+  assert.equal(findBundledMediaTool("ffplay", flatOptions), flatTool);
+
+  const linuxTool = path.join(root, "ffmpeg", "bin", "ffplay");
+  assert.equal(
+    findBundledMediaTool("ffplay", {
+      platform: "linux",
+      packageRoot: root,
+      existsSync: (candidate) => candidate === linuxTool,
+    }),
+    linuxTool,
+  );
+});
+
+test("spawnPlayer and spawnRecorder use the resolved command", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "playback-test-"));
+  try {
+    let playerCommand;
+    const playerChild = new FakeChild();
+    const player = spawnPlayer({
+      sdpPath: path.join(dir, "player.sdp"),
+      resolveCommand: (command) => path.join(dir, "ffmpeg", "bin", `${command}.exe`),
+      spawnImpl: (command) => {
+        playerCommand = command;
+        return playerChild;
+      },
+    });
+    assert.equal(playerCommand, path.join(dir, "ffmpeg", "bin", "ffplay.exe"));
+    playerChild.emit("exit", 0, null);
+    assert.deepEqual(await player.exit, { code: 0, signal: null });
+
+    let recorderInput;
+    let recorderCommand;
+    const recorderChild = new FakeChild();
+    const recorder = spawnRecorder({
+      sdpPath: path.join(dir, "rec.sdp"),
+      outputPath: path.join(dir, "out.mkv"),
+      resolveCommand: (command) => {
+        recorderInput = command;
+        return path.join(dir, "ffmpeg", "bin", `${command}.exe`);
+      },
+      spawnImpl: (command) => {
+        recorderCommand = command;
+        return recorderChild;
+      },
+    });
+    assert.equal(recorderInput, "ffmpeg");
+    assert.equal(recorderCommand, path.join(dir, "ffmpeg", "bin", "ffmpeg.exe"));
     recorderChild.emit("exit", 0, null);
     assert.deepEqual(await recorder.exit, { code: 0, signal: null });
   } finally {

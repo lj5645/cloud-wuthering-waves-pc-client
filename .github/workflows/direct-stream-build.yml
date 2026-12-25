@@ -59,6 +59,48 @@ jobs:
           Copy-Item (Join-Path $root 'src') (Join-Path $stage 'src') -Recurse
           Copy-Item (Join-Path $root 'node_modules') (Join-Path $stage 'node_modules') -Recurse
 
+          # Bundle FFmpeg (Gyan.dev release essentials, GPL v3) so playback does not depend on PATH.
+          $ffmpegUrl = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+          $ffmpegZip = Join-Path $env:RUNNER_TEMP 'ffmpeg-release-essentials.zip'
+          $ffmpegExtract = Join-Path $env:RUNNER_TEMP 'ffmpeg-extract'
+          if (Test-Path $ffmpegExtract) { Remove-Item $ffmpegExtract -Recurse -Force }
+          Invoke-WebRequest -Uri $ffmpegUrl -OutFile $ffmpegZip -UseBasicParsing
+          $expectedSha = ((Invoke-WebRequest -Uri "$ffmpegUrl.sha256" -UseBasicParsing).Content -replace '\s+', ' ').Trim().Split(' ')[0].ToLower()
+          $actualSha = (Get-FileHash $ffmpegZip -Algorithm SHA256).Hash.ToLower()
+          if (-not $expectedSha -or $actualSha -ne $expectedSha) {
+            throw "FFmpeg zip sha256 mismatch: expected=$expectedSha actual=$actualSha"
+          }
+          Expand-Archive -Path $ffmpegZip -DestinationPath $ffmpegExtract -Force
+          $ffplayExe = Get-ChildItem -Path $ffmpegExtract -Recurse -Filter ffplay.exe -File | Select-Object -First 1
+          $ffmpegExe = Get-ChildItem -Path $ffmpegExtract -Recurse -Filter ffmpeg.exe -File | Select-Object -First 1
+          if (-not $ffplayExe -or -not $ffmpegExe) { throw "ffplay.exe/ffmpeg.exe not found in FFmpeg zip" }
+          if ($ffplayExe.DirectoryName -ne $ffmpegExe.DirectoryName) { throw "ffplay.exe and ffmpeg.exe are not in the same directory" }
+          $ffBin = Join-Path $stage 'ffmpeg/bin'
+          New-Item -ItemType Directory -Force -Path $ffBin | Out-Null
+          Copy-Item $ffplayExe.FullName (Join-Path $ffBin 'ffplay.exe')
+          Copy-Item $ffmpegExe.FullName (Join-Path $ffBin 'ffmpeg.exe')
+          Get-ChildItem -Path $ffplayExe.DirectoryName -Filter *.dll -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path $ffBin $_.Name)
+          }
+          $ffLicense = Get-ChildItem -Path $ffmpegExtract -Recurse -File -Filter 'LICENSE*' | Select-Object -First 1
+          if ($ffLicense) { Copy-Item $ffLicense.FullName (Join-Path $stage 'ffmpeg/LICENSE.txt') }
+          $ffVersionOutput = & (Join-Path $ffBin 'ffmpeg.exe') -version
+          if ($LASTEXITCODE -ne 0) { throw "bundled ffmpeg -version failed: exit=$LASTEXITCODE" }
+          $ffVersion = [string]($ffVersionOutput | Select-Object -First 1)
+          $ffplayProc = Start-Process -FilePath (Join-Path $ffBin 'ffplay.exe') -ArgumentList '-version' -PassThru -WindowStyle Hidden
+          if (-not $ffplayProc.WaitForExit(15000)) {
+            try { $ffplayProc.Kill() } catch {}
+            throw "bundled ffplay -version timed out"
+          }
+          if ($ffplayProc.ExitCode -ne 0) { throw "bundled ffplay -version failed: exit=$($ffplayProc.ExitCode)" }
+          @(
+            "FFmpeg Windows release essentials build (https://www.gyan.dev/ffmpeg/builds/)",
+            "Source: https://ffmpeg.org/download.html (GPL v3; see LICENSE.txt)",
+            $ffVersion,
+            "Zip SHA256: $actualSha"
+          ) | Set-Content (Join-Path $stage 'ffmpeg/VERSION.txt') -Encoding utf8
+          Write-Host "Bundled $ffVersion"
+
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc" }
           & $csc /nologo /optimize+ /target:exe "/out:$stage\CloudWuwaDirect.exe" (Join-Path $root 'launcher/CloudWuwaDirect.cs')
@@ -70,9 +112,19 @@ jobs:
           # Smoke-check the built launcher with the packaged node.exe and modules.
           & (Join-Path $stage 'CloudWuwaDirect.exe') help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "packaged CloudWuwaDirect.exe help failed: exit=$LASTEXITCODE" }
-          $meta = & (Join-Path $stage 'CloudWuwaDirect.exe') conf --json
-          if ($LASTEXITCODE -ne 0) { throw "packaged CloudWuwaDirect.exe conf --json failed: exit=$LASTEXITCODE" }
-          $meta | ConvertFrom-Json | Out-Null
+          $savedPath = $env:PATH
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          try {
+            $meta = & (Join-Path $stage 'CloudWuwaDirect.exe') conf --json
+            if ($LASTEXITCODE -ne 0) { throw "packaged CloudWuwaDirect.exe conf --json failed: exit=$LASTEXITCODE" }
+            $metaObj = $meta | ConvertFrom-Json
+          } finally {
+            $env:PATH = $savedPath
+          }
+          $expectedPlayer = Join-Path $stage 'ffmpeg\bin\ffplay.exe'
+          $expectedRecorder = Join-Path $stage 'ffmpeg\bin\ffmpeg.exe'
+          if ($metaObj.media.player -ne $expectedPlayer) { throw "conf media.player mismatch: $($metaObj.media.player) != $expectedPlayer" }
+          if ($metaObj.media.recorder -ne $expectedRecorder) { throw "conf media.recorder mismatch: $($metaObj.media.recorder) != $expectedRecorder" }
 
           $dist = Join-Path (Get-Location) 'dist'
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
@@ -119,7 +171,7 @@ jobs:
             "- version: v$env:STREAM_VER",
             "",
             "Assets:",
-            "- $env:STREAM_ZIP (portable folder with CloudWuwaDirect.exe, bundled node.exe, werift dependencies)",
+            "- $env:STREAM_ZIP (portable folder with CloudWuwaDirect.exe, bundled node.exe, werift dependencies, ffmpeg/ffplay)",
             "- MD5SUMS.txt",
             "",
             "Usage: extract the zip and run CloudWuwaDirect.exe from cmd/PowerShell, e.g.",
@@ -128,7 +180,8 @@ jobs:
             "  CloudWuwaDirect.exe wallet",
             "  CloudWuwaDirect.exe start --dry-run",
             "  CloudWuwaDirect.exe start",
-            "Playback/recording still requires ffplay/ffmpeg in PATH (or pass --no-player / --record).",
+            "Playback/recording uses the bundled ffmpeg/ffplay; no system Node.js or FFmpeg is required.",
+            "The launcher uses Windows' built-in .NET Framework 4.x.",
             "",
             "Requires GeeTest v4 solved manually on the official page when the H5 login API asks for it.",
             "Account/ToS risk is yours; see README.md in the zip."

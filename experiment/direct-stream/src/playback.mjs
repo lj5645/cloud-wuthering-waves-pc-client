@@ -1,8 +1,44 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const EXCLUDED_ENCODINGS = /^(rtx|flexfec|flexfec-03|ulpfec|red|cn)$/i;
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// The Windows portable zip bundles FFmpeg under ffmpeg/bin. Prefer that copy
+// for the default ffplay/ffmpeg names so playback does not depend on PATH.
+export function findBundledMediaTool(tool, options = {}) {
+  const name = String(tool ?? "").toLowerCase();
+  if (name !== "ffplay" && name !== "ffmpeg") return null;
+  const platform = options.platform ?? process.platform;
+  const packageRoot = options.packageRoot ?? PACKAGE_ROOT;
+  const existsSync = options.existsSync ?? fs.existsSync;
+  const fileName = platform === "win32" ? `${name}.exe` : name;
+  const candidates = [
+    path.join(packageRoot, "ffmpeg", "bin", fileName),
+    path.join(packageRoot, "ffmpeg", fileName),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+export function resolveMediaCommand(command, options = {}) {
+  if (typeof command !== "string") return command;
+  const trimmed = command.trim();
+  if (!trimmed || trimmed.includes("/") || trimmed.includes("\\")) return command;
+  const lower = trimmed.toLowerCase();
+  const tool =
+    lower === "ffplay" || lower === "ffplay.exe"
+      ? "ffplay"
+      : lower === "ffmpeg" || lower === "ffmpeg.exe"
+        ? "ffmpeg"
+        : null;
+  if (!tool) return command;
+  return findBundledMediaTool(tool, options) ?? command;
+}
 
 // Parse the remote answer and keep only media sections/codecs that we relay
 // as decrypted plain RTP (H264 / Opus).
@@ -165,7 +201,7 @@ export function spawnMediaProcess({ command, args, label, log = () => {}, spawnI
     child.on("error", (err) => {
       if (err && err.code === "ENOENT") {
         log(
-          `[${label}] 找不到命令 "${command}"；请安装 ffmpeg（自带 ffplay），或使用 --no-player / 不传 --record`,
+          `[${label}] 找不到命令 "${command}"；Windows 免安装包应自带 ffmpeg/ffplay，源码运行请安装 ffmpeg，或使用 --no-player / 不传 --record`,
         );
       } else {
         log(`[${label}] 进程错误: ${err?.message || err}`);
@@ -180,9 +216,15 @@ export function spawnMediaProcess({ command, args, label, log = () => {}, spawnI
   return { child, exit };
 }
 
-export function spawnPlayer({ command = "ffplay", sdpPath, log = () => {}, spawnImpl = spawn } = {}) {
+export function spawnPlayer({
+  command = "ffplay",
+  sdpPath,
+  log = () => {},
+  spawnImpl = spawn,
+  resolveCommand = resolveMediaCommand,
+} = {}) {
   return spawnMediaProcess({
-    command,
+    command: resolveCommand(command),
     args: buildPlayerArgs(sdpPath),
     label: "player",
     log,
@@ -197,11 +239,12 @@ export function spawnRecorder({
   extraArgs = [],
   log = () => {},
   spawnImpl = spawn,
+  resolveCommand = resolveMediaCommand,
 } = {}) {
   const resolved = path.resolve(outputPath);
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
   return spawnMediaProcess({
-    command,
+    command: resolveCommand(command),
     args: buildRecorderArgs(sdpPath, resolved, { extraArgs }),
     label: "recorder",
     log,

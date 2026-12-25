@@ -52,6 +52,7 @@ import { buildBizData, buildLaunchParams } from "./src/protocol.mjs";
 import {
   buildPlaybackSdp,
   parseAnswerMedia,
+  resolveMediaCommand,
   spawnPlayer,
   spawnRecorder,
   stopMediaProcess,
@@ -287,6 +288,10 @@ async function handleConf(options) {
       speedConfigHosts: WELINK.speedConfigHosts,
       launch: WELINK.launch,
     },
+    media: {
+      player: resolveMediaCommand("ffplay"),
+      recorder: resolveMediaCommand("ffmpeg"),
+    },
     userAgent: defaultUserAgent(),
   };
   if (options.live) {
@@ -328,6 +333,7 @@ async function handleConf(options) {
   console.log(`WELINK: signal=${conf.welink.signalDomain}${conf.welink.signalPath} tenant=${conf.welink.tenantKey}`);
   console.log(`        game=${conf.welink.gameId} clientVer=${conf.welink.clientVer}`);
   console.log(`        launch default=${conf.welink.launch.width}x${conf.welink.launch.height}@${conf.welink.launch.fps} gear=${conf.welink.launch.defaultBitRateGear}`);
+  console.log(`MEDIA: player=${conf.media.player} recorder=${conf.media.recorder}`);
   if (conf.live) {
     console.log(`LIVE h5SysConf: ${JSON.stringify(conf.live.h5SysConf)}`);
     console.log(`LIVE speedConfig: ${JSON.stringify(conf.live.speedConfig)}`);

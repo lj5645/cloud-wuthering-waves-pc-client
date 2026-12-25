@@ -227,5 +227,7 @@ test("main handles help, unknown commands, bad args and conf --json", async () =
   assert.notEqual(payload.h5.clientSecret, H5.clientSecret);
   assert.equal(payload.cloud.baseUrl, "https://cloud-game-sh.aki-game.com");
   assert.ok(Array.isArray(payload.welink.speedConfigHosts));
+  assert.match(payload.media.player, /ffplay/);
+  assert.match(payload.media.recorder, /ffmpeg/);
   assert.equal(payload.live, undefined);
 });
