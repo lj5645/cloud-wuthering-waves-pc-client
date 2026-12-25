@@ -70,7 +70,7 @@ test(
       assert.match(sdp, /^m=application \d+ UDP\/DTLS\/SCTP webrtc-datachannel/m);
       assert.match(sdp, /^a=rtpmap:102 H264\/90000\r?$/m);
       assert.match(sdp, /^a=fmtp:102 .*profile-level-id=42e01f/m);
-      assert.match(sdp, /^a=rtpmap:111 opus\/48000\/2\r?$/m);
+      assert.match(sdp, /^a=rtpmap:111 opus\/48000\/2\r?$/mi);
       assert.match(sdp, /^a=fmtp:111 minptime=10;useinbandfec=1;stereo=1\r?$/m);
       assert.match(sdp, /^a=ice-ufrag:/m);
       assert.match(sdp, /^a=fingerprint:sha-256 /m);

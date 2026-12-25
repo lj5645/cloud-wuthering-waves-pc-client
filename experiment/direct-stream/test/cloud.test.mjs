@@ -112,7 +112,11 @@ test("checkQueueType validates wallet state and converts free to pay", () => {
     PAY_TYPE.Pay,
   );
   assert.throws(
-    () => checkQueueType({ freeTimeInfo: { leftSeconds: 0 }, payTimeInfo: { leftSeconds: 0 } }, PAY_TYPE.Free),
+    () =>
+      checkQueueType(
+        { timeCardInfo: { day: 1 }, freeTimeInfo: { leftSeconds: 0 }, payTimeInfo: { leftSeconds: 0 } },
+        PAY_TYPE.Free,
+      ),
     /免费时长已用尽/,
   );
   assert.equal(

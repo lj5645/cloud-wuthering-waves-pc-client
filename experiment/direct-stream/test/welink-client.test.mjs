@@ -398,7 +398,7 @@ test("WelinkClient runs the full proxy signaling and data channel command flow",
   ws.message({ code: 0, message: "connected to gs again" });
   assert.equal(ws.sent.length, 2);
 
-  ws.message({ code: 0, message: { type: "answer", sdp: FAKE_ANSWER_SDP } });
+  ws.message({ code: 0, answer: { type: "answer", sdp: FAKE_ANSWER_SDP } });
   const conn = await connectPromise;
   assert.equal(conn.ip, "10.1.1.1");
   assert.equal(conn.port, "9000");
@@ -609,7 +609,7 @@ test("WelinkClient connect fails on signaling websocket error and SRD failure", 
   const srdWs = FakeWebSocket.instances[0];
   srdWs.open();
   srdWs.message({ code: 0, message: "connected to gs" });
-  srdWs.message({ code: 0, message: { type: "answer", sdp: FAKE_ANSWER_SDP } });
+  srdWs.message({ code: 0, answer: { type: "answer", sdp: FAKE_ANSWER_SDP } });
   const srdErr = await srdPending;
   assert.match(srdErr.message, /SERVER_CONNECT_FAILED: setRemoteDescription failed: bad sdp/);
   assert.equal(srdClient.answerApplied, false);
@@ -669,7 +669,7 @@ test("WelinkClient resolves the single-line ISP address before signaling", async
   ws.open();
   assert.deepEqual(JSON.parse(ws.sent[0]), { gsUrl: "ws://9.9.9.9:7001" });
   ws.message({ code: 0, message: "connected to gs" });
-  ws.message({ code: 0, message: { type: "answer", sdp: FAKE_ANSWER_SDP } });
+  ws.message({ code: 0, answer: { type: "answer", sdp: FAKE_ANSWER_SDP } });
   const conn = await pending;
   assert.equal(conn.ip, "9.9.9.9");
   assert.equal(conn.port, "7001");
