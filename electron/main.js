@@ -51,8 +51,20 @@ const DEFAULT_RESOLUTION_KEY = '1080p';
 const MAX_WIDTH = Math.max(...RESOLUTIONS.map((p) => p.width));
 const MAX_HEIGHT = Math.max(...RESOLUTIONS.map((p) => p.height));
 
-// Keep user data in a stable directory independent of productName casing.
-app.setPath('userData', path.join(app.getPath('appData'), 'CloudWuwaDesktop'));
+// Keep user data beside the main executable (portable layout) instead of on
+// the system drive. Linux AppImage mounts the executable in a temporary
+// read-only directory, so place the folder next to the .AppImage file instead.
+function resolveDataDir() {
+  const appImagePath = process.env.APPIMAGE;
+  if (appImagePath) return path.join(path.dirname(appImagePath), 'data');
+  if (app.isPackaged) return path.join(path.dirname(app.getPath('exe')), 'data');
+  // Local `electron .` runs: keep data in the project root, not node_modules.
+  return path.join(app.getAppPath(), 'data');
+}
+
+const DATA_DIR = resolveDataDir();
+fs.mkdirSync(DATA_DIR, { recursive: true });
+app.setPath('userData', DATA_DIR);
 
 // Parse `--smoke-test <file>`; used by CI to boot, load the site and exit.
 let smokeFile = null;
@@ -70,6 +82,8 @@ let mainWindow = null;
 let powerBlockerId = null;
 let loadedOnce = false;
 let currentResolutionKey = DEFAULT_RESOLUTION_KEY;
+let allowFullscreen = false;
+let pendingResolution = null;
 
 function oneLine(value) {
   return String(value == null ? '' : value).replace(/[\r\n]+/g, ' ').trim();
@@ -122,6 +136,10 @@ function loadSavedResolutionKey() {
   return RESOLUTIONS.some((p) => p.key === saved.resolution) ? saved.resolution : DEFAULT_RESOLUTION_KEY;
 }
 
+function loadSavedFullscreen() {
+  return loadSettings().fullscreen === true;
+}
+
 function centerWindowOnDisplay(win, display) {
   const area = display.workArea;
   const bounds = win.getBounds();
@@ -138,6 +156,22 @@ function resizeToPreset(win, preset) {
   win.setResizable(false);
 }
 
+function rebuildMenuSoon(win) {
+  // Rebuild after the menu click handler returns so the checked item stays in sync.
+  setImmediate(() => {
+    if (win && !win.isDestroyed()) win.setMenu(buildWindowMenu(win));
+  });
+}
+
+function applyPresetToWindow(win, preset, persist) {
+  const display = screen.getDisplayMatching(win.getBounds());
+  resizeToPreset(win, preset);
+  currentResolutionKey = preset.key;
+  centerWindowOnDisplay(win, display);
+  if (persist) saveSettings({ resolution: preset.key });
+  rebuildMenuSoon(win);
+}
+
 function leaveFullScreen(win) {
   if (!win || win.isDestroyed() || !win.isFullScreen()) return;
   // fullscreenable:false makes setFullScreen(false) a no-op; allow leaving
@@ -147,31 +181,72 @@ function leaveFullScreen(win) {
   win.setFullScreenable(false);
 }
 
+function enterFullscreen(win, persist) {
+  if (!win || win.isDestroyed() || win.isFullScreen()) return;
+  allowFullscreen = true;
+  // Electron hides the menu bar in fullscreen; allow Alt to reveal it so the
+  // user can pick another resolution to leave fullscreen.
+  win.setAutoHideMenuBar(true);
+  win.setFullScreenable(true);
+  win.setFullScreen(true);
+  if (persist) saveSettings({ resolution: currentResolutionKey, fullscreen: true });
+  rebuildMenuSoon(win);
+}
+
 function applyResolution(win, key, persist) {
   if (!win || win.isDestroyed()) return;
   const preset = getPreset(key);
+  if (win.isFullScreen()) {
+    pendingResolution = { key: preset.key, persist };
+    allowFullscreen = false;
+    win.setAutoHideMenuBar(false);
+    win.setFullScreen(false);
+    return;
+  }
+  applyPresetToWindow(win, preset, persist);
+}
+
+function finishLeavingFullscreen(win) {
+  allowFullscreen = false;
+  win.setAutoHideMenuBar(false);
+  win.setFullScreenable(false);
+  if (win.isDestroyed()) return;
+  win.setMenuBarVisibility(true);
+  const pending = pendingResolution;
+  pendingResolution = null;
+  const preset = getPreset(pending ? pending.key : currentResolutionKey);
   const display = screen.getDisplayMatching(win.getBounds());
   resizeToPreset(win, preset);
   currentResolutionKey = preset.key;
   centerWindowOnDisplay(win, display);
-  if (persist) saveSettings({ resolution: preset.key });
-  // Rebuild after the menu click handler returns so the checked item stays in sync.
-  setImmediate(() => {
-    if (!win.isDestroyed()) win.setMenu(buildWindowMenu(win));
-  });
+  saveSettings({ resolution: preset.key });
+  rebuildMenuSoon(win);
 }
 
 function buildWindowMenu(win) {
-  return Menu.buildFromTemplate([
-    {
-      label: '分辨率',
-      submenu: RESOLUTIONS.map((p) => ({
-        label: p.label + ' (' + p.width + '×' + p.height + ')',
-        type: 'radio',
-        checked: p.key === currentResolutionKey,
-        click: () => applyResolution(win, p.key, true),
-      })),
+  const fullscreen = win.isFullScreen();
+  const submenu = RESOLUTIONS.map((p) => ({
+    label: p.label + ' (' + p.width + '×' + p.height + ')',
+    type: 'radio',
+    checked: !fullscreen && p.key === currentResolutionKey,
+    click: () => applyResolution(win, p.key, true),
+  }));
+  submenu.push({ type: 'separator' });
+  submenu.push({
+    label: '全屏',
+    type: 'checkbox',
+    checked: fullscreen,
+    click: () => {
+      if (win.isDestroyed()) return;
+      if (win.isFullScreen()) {
+        applyResolution(win, currentResolutionKey, true);
+      } else {
+        enterFullscreen(win, true);
+      }
     },
+  });
+  return Menu.buildFromTemplate([
+    { label: '分辨率', submenu },
     {
       label: '刷新页面',
       click: () => {
@@ -296,9 +371,16 @@ function createMainWindow() {
 
   // Keep the fixed preset size: undo any maximize/fullscreen attempt (HTML5 included).
   win.on('maximize', () => { if (!win.isDestroyed()) win.unmaximize(); });
-  win.on('enter-full-screen', () => leaveFullScreen(win));
+  win.on('enter-full-screen', () => {
+    if (win.isDestroyed()) return;
+    if (!allowFullscreen) leaveFullScreen(win);
+    else rebuildMenuSoon(win);
+  });
+  win.on('leave-full-screen', () => {
+    if (!win.isDestroyed()) finishLeavingFullscreen(win);
+  });
   win.on('enter-html-full-screen', () => {
-    leaveFullScreen(win);
+    if (!allowFullscreen) leaveFullScreen(win);
     // The fixed window never enters native fullscreen for an HTML5 request, so
     // explicitly leave the page's HTML fullscreen state to keep the fixed layout.
     if (win.isDestroyed()) return;
@@ -329,6 +411,7 @@ function startNormal() {
   const win = createMainWindow();
   mainWindow = win;
   win.show();
+  if (loadSavedFullscreen()) enterFullscreen(win, false);
 
   try {
     powerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
@@ -434,21 +517,36 @@ function startSmoke() {
     const refreshIndex = menu.items.findIndex((item) => item.label === '刷新页面');
     const resolutionMenu = resolutionIndex >= 0 ? menu.items[resolutionIndex] : null;
     const refreshItem = refreshIndex >= 0 ? menu.items[refreshIndex] : null;
-    const radioItems = resolutionMenu && resolutionMenu.submenu ? resolutionMenu.submenu.items : [];
+    const submenuItems = resolutionMenu && resolutionMenu.submenu ? resolutionMenu.submenu.items : [];
+    const radioItems = submenuItems.filter((item) => item.type === 'radio');
+    const separatorItem = submenuItems[RESOLUTIONS.length];
+    const fullscreenItem = submenuItems[RESOLUTIONS.length + 1];
     const expectedLabels = RESOLUTIONS.map((p) => p.label + ' (' + p.width + '×' + p.height + ')');
     const checkedPreset = getPreset(currentResolutionKey);
     const checkedLabel = checkedPreset.label + ' (' + checkedPreset.width + '×' + checkedPreset.height + ')';
     const menuOk = menu.items.length === 2 &&
       !!resolutionMenu &&
       !!resolutionMenu.submenu &&
+      submenuItems.length === RESOLUTIONS.length + 2 &&
       radioItems.length === RESOLUTIONS.length &&
       radioItems.every((item, i) => item.type === 'radio' && item.label === expectedLabels[i]) &&
       radioItems.filter((item) => item.checked).length === 1 &&
       radioItems.some((item) => item.checked && item.label === checkedLabel) &&
+      !!separatorItem && separatorItem.type === 'separator' &&
+      !!fullscreenItem &&
+      fullscreenItem.type === 'checkbox' &&
+      fullscreenItem.label === '全屏' &&
+      fullscreenItem.checked === false &&
       refreshIndex === resolutionIndex + 1 &&
       !!refreshItem &&
       refreshItem.type === 'normal' &&
       !refreshItem.submenu;
+    const expectedDataDir = process.env.APPIMAGE
+      ? path.join(path.dirname(process.env.APPIMAGE), 'data')
+      : app.isPackaged
+        ? path.join(path.dirname(app.getPath('exe')), 'data')
+        : path.join(app.getAppPath(), 'data');
+    const dataDirOk = path.resolve(app.getPath('userData')) === path.resolve(expectedDataDir);
     // Verify every fixed tier produces the exact requested content size on this platform.
     const tierParts = [];
     let tiersOk = true;
@@ -468,6 +566,8 @@ function startSmoke() {
       'app_mounted=' + (mounted ? 'true' : 'false') + '\n' +
       'gamepad_api=' + (gamepadApi ? 'true' : 'false') + '\n' +
       'menu_ok=' + (menuOk ? 'true' : 'false') + '\n' +
+      'data_dir_ok=' + (dataDirOk ? 'true' : 'false') + '\n' +
+      'user_data=' + oneLine(app.getPath('userData')) + '\n' +
       'url=' + oneLine(wc.getURL()) + '\n' +
       'title=' + oneLine(wc.getTitle()) + '\n' +
       'resolution=' + currentResolutionKey + '\n' +

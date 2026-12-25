@@ -1,70 +1,29 @@
-# Generates build\icon.ico (multi-size 32bpp DIB icon) and build\icon.png (512x512).
+# Generates build\icon.ico (multi-size 32bpp DIB icon) and build\icon.png (512x512)
+# from build\icon-source.png, which is converted from the official Cloud Wuthering
+# Waves site logo: https://mc.kurogames.com/cloud/assets/logo-53be63c5.webp
 # Run with Windows PowerShell 5.1+ on Windows. Electron-builder consumes these
 # via package.json "build.win.icon" / "build.linux.icon".
 param(
-    [string]$OutDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "build")
+    [string]$OutDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "build"),
+    [string]$Source = (Join-Path (Split-Path -Parent $PSScriptRoot) "build\icon-source.png")
 )
 
 Add-Type -AssemblyName System.Drawing
+
+if (-not (Test-Path -LiteralPath $Source)) {
+    throw "Icon source image not found: $Source"
+}
+$sourceImage = [System.Drawing.Image]::FromFile($Source)
 
 function New-IconBitmap([int]$S) {
     $bmp = New-Object System.Drawing.Bitmap -ArgumentList $S, $S, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
     $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
     $g.Clear([System.Drawing.Color]::Transparent)
-
-    $pad = [Math]::Max(0.5, $S * 0.045)
-    $w = $S - 2 * $pad
-    $r = $w * 0.24
-    $d = $r * 2
-
-    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $path.AddArc([single]$pad, [single]$pad, [single]$d, [single]$d, 180, 90)
-    $path.AddArc([single]($pad + $w - $d), [single]$pad, [single]$d, [single]$d, 270, 90)
-    $path.AddArc([single]($pad + $w - $d), [single]($pad + $w - $d), [single]$d, [single]$d, 0, 90)
-    $path.AddArc([single]$pad, [single]($pad + $w - $d), [single]$d, [single]$d, 90, 90)
-    $path.CloseFigure()
-
-    $rect = New-Object System.Drawing.RectangleF -ArgumentList ([single]$pad), ([single]$pad), ([single]$w), ([single]$w)
-    $c1 = [System.Drawing.Color]::FromArgb(255, 10, 30, 54)
-    $c2 = [System.Drawing.Color]::FromArgb(255, 24, 118, 185)
-    $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush -ArgumentList $rect, $c1, $c2, ([single]55)
-    $g.FillPath($brush, $path)
-
-    $n = 40
-    $penW = [Math]::Max(1.5, $S * 0.085)
-    $pen1 = New-Object System.Drawing.Pen -ArgumentList ([System.Drawing.Color]::FromArgb(255, 255, 255, 255)), ([single]$penW)
-    $pen1.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $pen1.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $pen1.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
-    $pts1 = New-Object 'System.Collections.Generic.List[System.Drawing.PointF]'
-    for ($i = 0; $i -le $n; $i++) {
-        $t = $i / $n
-        $x = $S * (0.17 + 0.66 * $t)
-        $y = $S * (0.49 + 0.085 * [Math]::Sin($t * 2 * [Math]::PI * 1.15 + 0.35))
-        $pts1.Add([System.Drawing.PointF]::new([single]$x, [single]$y))
-    }
-    $g.DrawLines($pen1, $pts1.ToArray())
-
-    $pen2W = [Math]::Max(1.0, $S * 0.05)
-    $pen2 = New-Object System.Drawing.Pen -ArgumentList ([System.Drawing.Color]::FromArgb(205, 126, 226, 255)), ([single]$pen2W)
-    $pen2.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $pen2.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $pen2.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
-    $pts2 = New-Object 'System.Collections.Generic.List[System.Drawing.PointF]'
-    for ($i = 0; $i -le $n; $i++) {
-        $t = $i / $n
-        $x = $S * (0.27 + 0.46 * $t)
-        $y = $S * (0.68 + 0.052 * [Math]::Sin($t * 2 * [Math]::PI * 1.15 + 0.35 + 3.14159265))
-        $pts2.Add([System.Drawing.PointF]::new([single]$x, [single]$y))
-    }
-    $g.DrawLines($pen2, $pts2.ToArray())
-
-    $pen1.Dispose()
-    $pen2.Dispose()
-    $brush.Dispose()
-    $path.Dispose()
+    $g.DrawImage($sourceImage, 0, 0, $S, $S)
     $g.Dispose()
     return $bmp
 }
@@ -167,6 +126,7 @@ $pngBmp = New-IconBitmap 512
 $pngFile = Join-Path $OutDir "icon.png"
 $pngBmp.Save($pngFile, [System.Drawing.Imaging.ImageFormat]::Png)
 $pngBmp.Dispose()
+$sourceImage.Dispose()
 
 Write-Host ("Icon written: {0} ({1} bytes)" -f $OutFile, (Get-Item $OutFile).Length)
 Write-Host ("PNG written: {0} ({1} bytes)" -f $pngFile, (Get-Item $pngFile).Length)

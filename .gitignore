@@ -13,5 +13,6 @@ MD5SUMS.txt
 .vs/
 
 # scratch
+data/
 smoke_result.txt
 smoke_result.*.txt

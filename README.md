@@ -35,7 +35,7 @@
 
 ## 功能
 
-- **固定分辨率档位**：窗口内容区只能是以下 8 档之一（默认 1080P），
+- **固定分辨率档位**：普通窗口的内容区只能是以下 8 档之一（默认 1080P），
   通过窗口顶部的「分辨率」菜单切换，选择结果保存到 `settings.json`：
 
   | 档位 | 内容区分辨率 |
@@ -50,8 +50,13 @@
   | 4K | 3840×2160 |
 
   最小 720P、最大 4K；**不允许自定义分辨率**：窗口不可拖动缩放，
-  最大化、全屏都会被阻止并恢复为当前档位尺寸；网页发起的 HTML5 全屏请求
+  最大化会被阻止并恢复为当前档位尺寸；网页发起的 HTML5 全屏请求
   也会被立即退出，保持固定内容区大小。
+  「分辨率」子菜单末尾的分隔线后有「全屏」复选框：勾选后进入原生全屏
+  （铺满当前显示器，隐藏边框、菜单栏和任务栏），全屏状态与当前档位一起保存
+  （如 `{"resolution": "1080p", "fullscreen": true}`），下次启动自动恢复全屏。
+  全屏时按一次 `Alt` 可唤出菜单栏，选择任意分辨率档位或再次点击「全屏」
+  即可退出全屏并恢复该档位的固定尺寸。
   窗口在该档位下居中于当前显示器；若档位大于显示器，窗口仍按档位实际尺寸创建
   （超出部分在屏幕外），超出的轴贴齐当前显示器工作区左上角（未超出的轴居中）。
   档位尺寸指窗口**内容区**的逻辑像素（DIP，系统缩放 125%/150% 时对应物理像素按比例放大），
@@ -96,11 +101,18 @@
 
 ## 用户数据目录
 
-- Windows：`%APPDATA%\CloudWuwaDesktop`（设置 `settings.json` 与 Chromium 缓存/登录态）
-- Linux：`~/.config/CloudWuwaDesktop`
+数据文件夹 `data` 放在主程序同目录，不写入系统盘的用户目录：
 
-`settings.json` 目前只保存所选分辨率档位（如 `{"resolution": "1080p"}`）。
-删除该目录即可重置分辨率设置和登录态。
+- Windows：解压后 `<CloudWuwaDesktop.exe 所在目录>\data`
+- Linux（tar.gz）：解压后 `<CloudWuwaDesktop 所在目录>/data`
+- Linux（AppImage）：`<AppImage 文件所在目录>/data`（AppImage 内部挂载目录只读且临时，
+  因此放在 `.AppImage` 文件旁边）
+
+主程序所在目录需要可写（不要解压到 `C:\Program Files` 等受保护目录）。
+本地 `electron .` 开发运行时数据放在项目根目录 `data/`。
+`data` 中存放 `settings.json`（保存所选分辨率档位和全屏状态，如
+`{"resolution": "1080p"}` 或 `{"resolution": "1080p", "fullscreen": true}`）、
+Chromium 缓存与登录态。删除 `data` 目录即可重置设置和登录态。
 
 ## 构建与冒烟测试
 
@@ -126,6 +138,8 @@ navigation_ok=1
 app_mounted=true
 gamepad_api=true
 menu_ok=true
+data_dir_ok=true
+user_data=...
 url=...
 title=...
 resolution=1080p
@@ -140,20 +154,24 @@ exit_code=0
 ```
 
 CI 要求进程退出码为 0，且 `init_ok=1`、`navigation_ok=1`、`app_mounted=true`、
-`gamepad_api=true`、`menu_ok=true`、`content_size=1920x1080`、
+`gamepad_api=true`、`menu_ok=true`、`data_dir_ok=true`、`content_size=1920x1080`、
 `resolution_tiers_ok=true`，并核对 `resolution_tiers` 与全部 8 档字面值一致
 （冒烟会先给窗口挂上菜单栏，再依次切到全部 8 档并核对内容区实际尺寸（DIP），
-同时检查「分辨率」菜单为 8 个单选项、当前 1080P 选中，且「刷新页面」紧邻其后），
-出现 `init_ok=0`、`timeout=1` 或非零退出码即失败。
-冒烟不点击菜单，菜单点击交互、刷新按钮实际重载、登录弹窗、云游戏串流、
-实体手柄、单实例等仍需实机验证。
+同时检查「分辨率」子菜单为 8 个单选项（当前 1080P 选中）+ 分隔线 + 未勾选的
+「全屏」复选框，且「刷新页面」紧邻「分辨率」之后，并核对 `userData` 位于
+主程序同目录的 `data`），出现 `init_ok=0`、`timeout=1` 或非零退出码即失败。
+冒烟不点击菜单，菜单点击交互（含全屏进出）、刷新按钮实际重载、登录弹窗、
+云游戏串流、实体手柄、单实例等仍需实机验证。
 
 本地开发（非 CI 构建）参考：`npm ci`、`npm start`、`npm run smoke`、
 `npm run dist:win`、`npm run dist:linux`。
 
 ## 图标
 
-`tools/make-icon.ps1`（Windows PowerShell 5.1+）生成 `build/icon.ico`
+应用图标使用云·鸣潮官方站点 logo
+<https://mc.kurogames.com/cloud/assets/logo-53be63c5.webp>（96×96），
+已转成 `build/icon-source.png` 提交在仓库中。`tools/make-icon.ps1`
+（Windows PowerShell 5.1+）从它生成 `build/icon.ico`
 （16/24/32/48/64/128/256 多尺寸 32bpp DIB）和 `build/icon.png`（512×512），
 分别供 electron-builder 的 Windows / Linux 目标使用。
 
