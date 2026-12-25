@@ -409,6 +409,216 @@ export function buildSdpInfoBrowser(sdkData, options = {}) {
   };
 }
 
+// Official sendDataToGameWithKey maps to SimpleCmd:
+//   cmd "DataToGameWithKey", arg = String(index), data = payload, arg1 = key.
+export function buildDataToGameWithKeyCmdBytes({ data, index, key } = {}) {
+  const payload =
+    typeof data === "string"
+      ? utf8Encode(data)
+      : data === undefined || data === null
+        ? new Uint8Array(0)
+        : toUint8Array(data);
+  return encodeSimpleCmdBytes({
+    cmd: "DataToGameWithKey",
+    arg: String(index ?? ""),
+    data: payload,
+    arg1: String(key ?? ""),
+  });
+}
+
+function positiveNumber(value, name) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) throw new RangeError(`${name} must be a positive number`);
+  return n;
+}
+
+export function buildSetFpsCmdBytes(fps) {
+  return encodeSimpleCmdBytes({ cmd: "SetFps", arg: String(positiveNumber(fps, "fps")) });
+}
+
+export function buildSetGameResolutionCmdBytes(width, height) {
+  return encodeSimpleCmdBytes({
+    cmd: "SetGameResolution",
+    arg: String(positiveNumber(width, "width")),
+    arg1: String(positiveNumber(height, "height")),
+  });
+}
+
+export function buildResetVideoBitrateCmdBytes(bitrate) {
+  return encodeSimpleCmdBytes({
+    cmd: "ResetVideoBitrate",
+    arg: String(positiveNumber(bitrate, "bitrate")),
+  });
+}
+
+export function buildAutoBitrateAdjustCmdBytes(bitrate) {
+  return encodeSimpleCmdBytes({
+    cmd: "autoBitrateAdjust",
+    arg: String(positiveNumber(bitrate, "bitrate")),
+  });
+}
+
+export function buildSetCursorModeCmdBytes(mode) {
+  return encodeSimpleCmdBytes({ cmd: "SetCursorMode", arg: String(mode) });
+}
+
+// Official messageDetail() BusinessData branch decodes the outer field 3 as an
+// inner SimpleCmd. It is keyed app data only when inner arg2 starts with "wl"
+// (key = inner.cmd, payload = inner.data). Raw TRANS_PROTOBUF frames are
+// ignored by this prototype; everything else is forwarded as unkeyed bytes.
+const TRANS_PROTOBUF_PREFIX = "TRANS_PROTOBUF";
+
+export function isTransProtoBuffer(input) {
+  try {
+    const bytes = toUint8Array(input);
+    if (bytes.length < TRANS_PROTOBUF_PREFIX.length) return false;
+    return utf8Decode(bytes.subarray(0, TRANS_PROTOBUF_PREFIX.length)) === TRANS_PROTOBUF_PREFIX;
+  } catch {
+    return false;
+  }
+}
+
+export function parseBusinessDataPayload(input) {
+  const bytes =
+    input === undefined || input === null ? new Uint8Array(0) : toUint8Array(input);
+  try {
+    const inner = decodeSimpleCmdBytes(bytes);
+    if (inner.arg2.length >= 2 && inner.arg2.slice(0, 2) === "wl") {
+      return { kind: "keyed", key: inner.cmd, data: inner.data.slice() };
+    }
+  } catch {
+    // fall through to the unkeyed / TRANS_PROTOBUF checks
+  }
+  if (isTransProtoBuffer(bytes)) return { kind: "trans", data: bytes.slice() };
+  return { kind: "unkeyed", data: bytes.slice() };
+}
+
+const RAW_GAME_DATA_PREFIXES = [
+  ["OPEN_AUDIO0000", "open_audio"],
+  ["WL_ARM_Url0000", "open_url"],
+  ["ARM_CLIP_DATA0", "clipboard"],
+  ["OPEN_VIBRATE00", "vibrate"],
+  ["TRANS_IMAGE000", "trans_image"],
+  ["ARM_Sendsms000", "send_sms"],
+  ["ARM_SendEmail0", "send_email"],
+  ["ARM_Dial000000", "dial"],
+];
+
+// Official encodeGameData(t): classify raw game bytes by the fixed 14-char
+// prefixes, drop wudpopen, otherwise treat the bytes as a host text message.
+export function classifyRawGameData(input) {
+  const bytes = input === undefined || input === null ? new Uint8Array(0) : toUint8Array(input);
+  if (bytes.length === 0) return { kind: "empty", bytes: 0 };
+  const text = utf8Decode(bytes);
+  for (const [prefix, kind] of RAW_GAME_DATA_PREFIXES) {
+    if (!text.includes(prefix)) continue;
+    const rest = text.slice(text.indexOf(prefix) + prefix.length);
+    let data;
+    try {
+      data = JSON.parse(rest);
+    } catch {
+      data = null;
+    }
+    return { kind, data };
+  }
+  if (text.includes("wudpopen")) return { kind: "ignore", bytes: bytes.length };
+  return { kind: "message", text };
+}
+
+// Official getPhysicalResolution(): body client size × devicePixelRatio,
+// adjusted by the mobile safe-area inset and landscape swap.
+export function computePhysicalResolution(options = {}) {
+  const dpr = Number(options.devicePixelRatio) || 1;
+  const clientWidth = Number(options.clientWidth) || 0;
+  const clientHeight = Number(options.clientHeight) || 0;
+  const safeAreaLeft = Number(options.safeAreaLeft) || 0;
+  const physicalWidth = Math.round(clientWidth * dpr);
+  const physicalHeight = Math.round(clientHeight * dpr);
+  let width = physicalWidth - safeAreaLeft * 5;
+  let height = physicalHeight;
+  const isLandscape =
+    options.isLandscape !== undefined ? Boolean(options.isLandscape) : physicalWidth >= physicalHeight;
+  if (options.isMobile && !isLandscape) {
+    [width, height] = [height, width];
+  }
+  return { width, height };
+}
+
+// Official getDeviceDPI(): 96 * devicePixelRatio (96 when unavailable).
+export function computeGameDpi(devicePixelRatio) {
+  return devicePixelRatio ? 96 * Number(devicePixelRatio) : 96;
+}
+
+// Official platform() + gamePlatformFormat() for the desktop/browser path.
+export function detectGamePlatformFormat(userAgent) {
+  const raw = String(userAgent ?? "");
+  const lower = raw.toLowerCase();
+  const platform = /iphone|ipad|ipod/.test(lower)
+    ? "iOS"
+    : /android/.test(lower)
+      ? "Android"
+      : /mac/.test(lower)
+        ? "Mac"
+        : "PC";
+  const mobile = /iphone|ipad|ipod|android|webos|blackberry|iemobile|opera mini/i.test(raw);
+  if (mobile) return platform === "Mac" || platform === "iOS" ? "IOS" : "Android";
+  if (platform === "PC") return "Windows";
+  if (platform === "iOS") return "IOS";
+  return platform;
+}
+
+// Host getUserLoginInfo() (first message key "OnCloudGameLogin").
+export function buildGameLoginInfo({ cuid, token, username, traceId } = {}) {
+  return {
+    LoginCode: 1,
+    Uid: String(cuid ?? ""),
+    Token: String(token ?? ""),
+    UserName: String(username ?? ""),
+    TraceId: String(traceId ?? ""),
+  };
+}
+
+// Host sendPreLaunchUserData() payload (message key "OnCloudGameLoginPreLaunch").
+export function buildPreLaunchLoginPayload({
+  loginInfo,
+  fps,
+  dpi,
+  physicalResolution,
+  screenResolution,
+  device,
+  platform,
+} = {}) {
+  const physWidth = Math.round(Number(physicalResolution?.width)) || 0;
+  const physHeight = Math.round(Number(physicalResolution?.height)) || 0;
+  const screenWidth = Number(screenResolution?.width) || physWidth;
+  const screenHeight = Number(screenResolution?.height) || physHeight;
+  return {
+    TraceId: loginInfo?.TraceId || "",
+    Platform: platform || "Windows",
+    Fps: Number(fps) || 60,
+    Dpi: Number.isFinite(Number(dpi)) ? Number(dpi) : 96,
+    DeviceResolution: { Width: physWidth, Height: physHeight },
+    ScreenResolution: { Width: screenWidth, Height: screenHeight },
+    Device: String(device ?? ""),
+    LoginInfo: loginInfo || null,
+  };
+}
+
+// Host sendGamePadDeviceChangeData(); this prototype has no gamepad support.
+export function buildGamepadDeviceChangePayload(type) {
+  const kind = String(type ?? "").toLowerCase();
+  if (kind === "xbox") return { IsConnectPad: 1, VendorId: 1118, ProductId: 2834 };
+  if (kind === "ps" || kind === "playstation") return { IsConnectPad: 1, VendorId: 1356, ProductId: 3302 };
+  return { IsConnectPad: 0, VendorId: 0, ProductId: 0 };
+}
+
+// Only plain alphanumeric ASCII protocol identifiers are safe to put into
+// app.log verbatim (rejects URLs, JWTs/base64 tokens, JSON, paths, CJK text).
+export function safeGameMessageName(value) {
+  const s = String(value ?? "").trim();
+  return /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(s) ? s : "";
+}
+
 function safeShortCode(value) {
   const s = String(value ?? "").trim();
   return /^[0-9A-Za-z_.:+-]{1,40}$/.test(s) ? s : "";
@@ -477,11 +687,25 @@ export function interpretServerCommand(msg) {
       };
     case "OnAuthResult":
     case "ginput_level":
-    case "PipeState":
     case "BitrateChange":
     case "swap_gs_info":
     case "ServerMessage":
       return { action: "server_note", cmd, detail: safeShortCode(arg) };
+    // Official SDK maps these three to page sdkMessage codes 6252/6253/6254.
+    // PipeState(1) / SendResolutionByClient are handled by official page
+    // handlers (prelaunch reply + SetGameResolution); GameState carries
+    // {type:"gameState"} and the official preopen handler ignores it.
+    case "PipeState": {
+      const pipeState = Number(arg);
+      return {
+        action: "pipe_state",
+        pipeState: Number.isFinite(pipeState) ? pipeState : NaN,
+      };
+    }
+    case "SendResolutionByClient":
+      return { action: "client_resolution", value: String(arg ?? "") };
+    case "GameState":
+      return { action: "game_state" };
     case "来自游戏的数据":
     case "BusinessData":
       return { action: "confirm", arg };

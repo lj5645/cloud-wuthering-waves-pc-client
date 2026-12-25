@@ -42,6 +42,7 @@ import {
 import { isAbortError, uuidV7 } from "../src/util.mjs";
 import { resolveElectronDataDir, setDataDir } from "../src/storage.mjs";
 import { sanitizeLogText } from "../src/log-sanitize.mjs";
+import { buildGameLoginInfo } from "../src/browser-protocol.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, "..");
@@ -150,6 +151,7 @@ let mainWindow = null;
 let powerBlockerId = null;
 let activeStart = null;
 let quitInProgress = false;
+let gameLaunchGranted = false;
 
 // ---------------------------------------------------------------------------
 // App protocol: wuwa://app/gui/index.html serves files from the app root
@@ -186,6 +188,35 @@ function registerAppProtocol() {
 // ---------------------------------------------------------------------------
 // Session helpers
 // ---------------------------------------------------------------------------
+
+const GAME_BRIDGE_FILE = path.join(DATA_DIR, "game_bridge.json");
+
+// Persistent UUID v7 equivalent of the official localStorage "did" value.
+function getOrCreateGameTraceId() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(GAME_BRIDGE_FILE, "utf8"));
+    if (parsed && typeof parsed.traceId === "string" && parsed.traceId.length <= 128 && parsed.traceId) {
+      return parsed.traceId;
+    }
+  } catch {
+    // not created yet or unreadable; regenerate below
+  }
+  const traceId = uuidV7();
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(GAME_BRIDGE_FILE, JSON.stringify({ traceId }), { encoding: "utf8", mode: 0o600 });
+  return traceId;
+}
+
+function isMainAppFrame(event) {
+  try {
+    const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+    if (!contents || event.sender !== contents) return false;
+    const frameUrl = String(event.senderFrame?.url || contents.getURL() || "");
+    return frameUrl.startsWith("wuwa://app/");
+  } catch {
+    return false;
+  }
+}
 
 function loadSessionInfo() {
   const file = defaultSessionPath();
@@ -336,8 +367,36 @@ function registerIpc() {
     }
   });
 
+  // Game host bridge: only after this GUI has started a cloud session may the
+  // renderer fetch the minimal login fields required by OnCloudGameLogin.
+  // The payload is returned over IPC, never written to app.log.
+  ipcMain.handle("game:get-login-bridge", (event) => {
+    try {
+      if (!isMainAppFrame(event)) return { ok: false, error: { kind: "forbidden", message: "非法调用来源" } };
+      if (!gameLaunchGranted) {
+        return { ok: false, error: { kind: "not_started", message: "尚未成功启动游戏" } };
+      }
+      const session = requireSession();
+      const sdkLogin = session.sdkLogin || {};
+      const cuid = String(sdkLogin.cuid ?? "").trim();
+      const token = String(sdkLogin.token ?? "").trim();
+      if (!cuid || !token) throw new Error("登录会话缺少游戏登录字段");
+      const loginInfo = buildGameLoginInfo({
+        cuid,
+        token,
+        username: sdkLogin.username ?? "",
+        traceId: getOrCreateGameTraceId(),
+      });
+      appendAppLog("main", "游戏登录桥接请求：已返回 OnCloudGameLogin 所需信息（内容不记录）");
+      return { ok: true, loginInfo };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
   ipcMain.handle("session:logout", () => {
     try {
+      gameLaunchGranted = false;
       clearSession(defaultSessionPath());
       appendAppLog("main", "已退出登录并删除本机会话");
       return { ok: true, session: loadSessionInfo() };
@@ -359,6 +418,7 @@ function registerIpc() {
       }
       const imported = normalizeImportedLogin(parsed);
       saveLoginSession(imported.sdkLogin);
+      gameLaunchGranted = false;
       return { ok: true, session: loadSessionInfo() };
     } catch (err) {
       return { ok: false, error: serializeError(err) };
@@ -376,6 +436,7 @@ function registerIpc() {
       if (picked.canceled || !picked.filePaths?.length) return { ok: true, canceled: true };
       const imported = importSessionFile(picked.filePaths[0]);
       saveLoginSession(imported.sdkLogin);
+      gameLaunchGranted = false;
       return { ok: true, session: loadSessionInfo() };
     } catch (err) {
       return { ok: false, error: serializeError(err) };
@@ -407,6 +468,7 @@ function registerIpc() {
         ...(geetest ? { geetest } : {}),
       });
       const session = saveLoginSession(login.sdkLogin);
+      gameLaunchGranted = false;
       return { ok: true, session, warnings: login.warnings || [] };
     } catch (err) {
       return { ok: false, error: serializeError(err) };
@@ -435,6 +497,7 @@ function registerIpc() {
     const controller = new AbortController();
     const entry = { controller, startedAt: Date.now() };
     activeStart = entry;
+    gameLaunchGranted = false;
     let resolveDone;
     entry.done = new Promise((resolve) => {
       resolveDone = resolve;
@@ -462,6 +525,7 @@ function registerIpc() {
       });
       const summary = publicStartSummary(prepared, started);
       appendAppLog("main", "云端下发成功，准备在渲染进程建立 WebRTC 直连");
+      gameLaunchGranted = true;
       return {
         ok: true,
         sdkData: started.sdkData,
@@ -701,6 +765,7 @@ async function runSmokeTest(win, file) {
       "importLoginFile",
       "logout",
       "getWallet",
+      "getGameLoginBridge",
       "startGame",
       "cancelStart",
       "setFullscreen",

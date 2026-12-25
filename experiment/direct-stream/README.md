@@ -1,7 +1,7 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
 实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**（当前版本 0.3.4）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+桌面窗口程序**（当前版本 0.3.5）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
 查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
 直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
 仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
@@ -10,7 +10,11 @@
 `data\logs\app.log`。0.3.4 针对“能看到画面但只是一个界面、无法进入游戏”补齐官方
 `protoVersion` 流程的 `LocalIm` / `ChannelType` 主通道注册与首帧 `intercept_app` 通知，
 并让键鼠 `CtrlMsg` 输入不再必须等待 Pointer Lock 成功（同时接入官方 `OnCursorData` 光标
-显示/隐藏与自定义图标逻辑）。
+显示/隐藏与自定义图标逻辑）。0.3.5 针对“能进去看到登录的背景，但无法显示游戏内容”补齐
+官方页面的宿主消息层：带 `key` 的 `DataToGameWithKey`（`OnCloudGameLogin` /
+`OnCloudGameLoginPreLaunch` / `OnGamePadDeviceChange` 等）、裸非 SimpleCmd 数据回退、`BusinessData`
+确认、`PipeState=1` → 预登录与分辨率、`SendResolutionByClient`、首帧码率/帧率/分辨率设置，
+并把 SDPInfo 与鼠标坐标改用 `<video>` 实际像素/显示尺寸。
 
 > **重要说明**
 > - 这是个人学习/实验性质的原型，与库洛游戏（Kuro Games）无关，也未经官方授权。
@@ -19,7 +23,7 @@
 > - 本原型不包含验证码绕过、外挂、注入或任何绕过风控的逻辑；需要 GeeTest v4 验证码时，
 >   必须由你在官方页面正常完成后把结果参数填入界面或命令行。
 > - 整套“真实账号 + 真机直播 + 键鼠输入”的链路**尚未实测验证**（见文末“未验证项”），
->   0.3.4 只保证了离线单元测试和 Electron 界面离线冒烟（含 WebRTC 本机协商探针）；请以实验心态使用。
+>   0.3.5 只保证了离线单元测试和 Electron 界面离线冒烟（含 WebRTC 本机协商探针）；请以实验心态使用。
 
 ## 它做什么
 
@@ -38,7 +42,12 @@
   │    不把本机候选追加进 offer；gsUrl -> "connected to gs" -> offer -> answer(改写候选)
   │    -> READY(1s) / 心跳(2s) 走本机通道；云端指令(protoVersion/进度/业务数据)走云端创建的通道
   │    -> protoVersion -> 本机通道依次发 LocalIm -> ChannelType(主通道"501500001") -> PackedData(SDPInfo)
-  │    -> 首帧画面发 intercept_app；业务确认 / 退出处理；OnCursorData 控制光标显示与自定义图标
+  │    -> 宿主业务消息：无 key 的 RequestLogin/RequestLoginPreLaunch/RequestGamePadDevice 等
+  │       -> DataToGameWithKey(OnCloudGameLogin/OnCloudGameLoginPreLaunch/OnGamePadDeviceChange)
+  │       带 key 的 SDKPay/InitPostWebView 等；裸非 SimpleCmd 数据回退；BusinessData/confirm 确认
+  │    -> PipeState=1 或 SendResolutionByClient -> 预登录回复 + SetGameResolution
+  │    -> 首帧画面发 intercept_app + 码率/帧率/分辨率首帧设置（3 秒后补发一次分辨率）
+  │    -> 退出处理；OnCursorData 控制光标显示与自定义图标
   ├─ <video>/<audio> 原生播放 H264 + Opus（视频静音自动播放，声音走独立 <audio>）
   ├─ 运行诊断：脱敏 SDP/候选/ICE/DataChannel/轨道/媒体事件/WebRTC 统计快照、输入包统计，
   │    显示在舞台日志抽屉并落盘到 data\logs\app.log
@@ -49,7 +58,7 @@
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.4，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.5，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/IPC/菜单/自定义协议/冒烟
@@ -83,7 +92,7 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.4-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.5-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
@@ -94,7 +103,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   或工具栏的「运行日志」，也可以把 `data\logs\app.log` 发给开发者排查（不要发送
   `data\session.json`、短信验证码或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.4-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.5-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -159,8 +168,9 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   画面会先发送点击，再在 `hide`/未知状态请求 Pointer Lock（`show` 状态不自动锁定，工具栏
   「锁定键鼠」可强制锁定）。
 - 云端提示：`NoInputNotify` 只记录一次日志并标记，下次用户输入时记录“已重新发送用户输入”；
-  `OnAuthResult`/`ginput_level`/`PipeState`/`BitrateChange`/`swap_gs_info` 等只记去重日志；
-  重复 `protoVersion` 记录一次且暂不重复发送 `PackedData`。
+  `OnAuthResult`/`ginput_level`/`BitrateChange`/`swap_gs_info`/`GameState` 等只记去重日志；
+  `PipeState=1` 触发官方预登录回复与 `SetGameResolution`，`SendResolutionByClient` 按其分辨率
+  回复预登录；重复 `protoVersion` 记录一次且暂不重复发送 `PackedData`。
 - 失焦、切到后台、退出指针锁定、打开日志抽屉、停止游戏时自动补发 UP（已按下的键/按钮）。
 - **不包含手柄支持**（Gamepad API 尚未接入）、触摸或移动端输入。所有输入协议为官方 H5 SDK
   静态还原，游戏是否接受**未实测**。
@@ -229,11 +239,47 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   `data\logs\app.log` 在写入前会脱敏 JWT、`Authorization`/Cookie、token/cuid/phone/密码等字段
   值及疑似手机号；SDP/统计摘要不包含候选地址、ICE 用户名/密码或 DTLS 指纹。主进程只接受来自
   本窗口 `wuwa://app/` 页面的 `app:log` 消息，并限制单行长度、按 1 MiB 轮转。
+- 游戏登录桥接：主进程只在“来自主窗口 `wuwa://app/` 页面、且本次启动已成功”时通过
+  `game:get-login-bridge` 返回 `OnCloudGameLogin` 所需的 `{cuid, token, username, TraceId}`，
+  渲染进程把它按官方 `DataToGameWithKey` 发到云端游戏通道（这是官方协议本身），但绝不写入
+  日志或 localStorage。`data\game_bridge.json` 只保存用于 `TraceId` 的随机 UUIDv7，不含任何
+  账号凭据；退出登录/导入新会话时会清除“已启动”授权，需要重新点「开始游戏」。
 - 登录信息与会话只保存在本机，不会上传到任何其它地方；请不要把自己的会话文件分享给他人。
   `app.log` 用于排查连接问题，可先自行检查后再分享；**绝不要分享 `session.json`、短信验证码或密码**。
 
 ## 修复与版本记录
 
+- **0.3.5**：针对“不行，是能进去能看到登录的背景，但是无法显示游戏内容”的反馈：
+  - 对照官方云·鸣潮页面的宿主消息层补齐此前漏掉的协议回复：0.3.4 只收到并记录了云端
+    `RequestLogin` 等业务消息，没有按官方流程回复 `OnCloudGameLogin`，也没有处理宿主带 key
+    的数据、预登录触发与首帧画面设置，因此云端完成了建连/推流但游戏停在登录背景。
+  - 渲染进程新增官方 `DataToGameWithKey` 发送队列：按官方格式 `cmd=DataToGameWithKey`、
+    `arg=自增 index`、`data=载荷字节`、`arg1=key` 发送，记录待确认项；超过 800 ms 未确认时
+    每 1 秒重发，收到 `BusinessDataConfirm`/`confirm_ack` 后移除，重复/未知确认只做去重日志。
+  - `BusinessData` 按官方逻辑解析内层 SimpleCmd：带 `arg2`（`wl*` 等）走 `onGameDataWithKey`，
+    `TRANS_PROTOBUF` 前缀单独识别，否则回退为裸业务数据；无法解码的裸文本/二进制也走官方
+    `encodeGameData` 同款前缀分类（`OPEN_AUDIO0000`、`WL_ARM_Url0000` 等）并忽略 `wudpopen`；
+    每条业务数据都回复 `BusinessDataConfirm`。
+  - 宿主消息处理：`RequestLogin` → 主进程 `game:get-login-bridge` 一次性返回登录信息并按
+    `OnCloudGameLogin` 回复；`RequestLoginPreLaunch`/`PipeState=1`/`SendResolutionByClient` →
+    `SetIsWebPlatform("1")` + `OnCloudGameLoginPreLaunch`（含 FPS/DPI/物理分辨率/屏幕分辨率，
+    以 `WxH` 解析云端分辨率，修改/无效时回退）；`RequestGamePadDevice` → `OnGamePadDeviceChange`；
+    `InitPostWebView` → 记录并回复 `SetGameResolution`；其它隐私协议/用户中心/客服/热更新等
+    仅安全记录/忽略。登录信息只发往云端游戏通道，日志只记录事件名和布尔/长度，不打印内容。
+  - 云端控制：新增 `PipeState`（数字解析）、`SendResolutionByClient`（解析 `WxH`）与 `GameState`
+    命令识别；`GameState` 按官方页面逻辑不作为 `isPreopen` 处理，仅去重记录。预开守卫按官方
+    `isPreopen === 1` / `!isPreopen` 语义对齐。
+  - 首帧设置：`<video>` 开始播放（或数据通道打开）后按官方 `firstFrame` 顺序发送
+    `ResetVideoBitrate(上档码率)` → `autoBitrateAdjust(下档码率)` → `SetFps` →
+    `SetGameResolution`，并在 3 秒后补发一次 `SetGameResolution`；`SDPInfo` 与鼠标坐标换算
+    改用 `<video>` 实际 `videoWidth/videoHeight` 与 `clientWidth/clientHeight`。
+  - 主进程新增受限 IPC `game:get-login-bridge`：仅接受主窗口 `wuwa://app/` 页面且要求本次
+    启动成功后才返回；`data\game_bridge.json` 持久化随机 UUIDv7 `TraceId`（不含凭据）。
+    离线单测新增 7 项（键值发送编码、BusinessData 解析、裸数据分类、分辨率/DPI/平台/登录/
+    预登录/手柄载荷、命令名白名单、登录桥接主进程门禁、宿主消息与首帧设置静态断言）。
+  - 真实账号下是否因此从登录背景进入游戏、登录桥接是否被云端接受、首帧设置与输入是否生效
+    **仍未实测**；若仍停在背景，请把 0.3.5 的 `data\logs\app.log` 发给开发者（日志会显示是否
+    收到 `RequestLogin`/`PipeState`/`SendResolutionByClient`、是否已回复登录/预登录与首帧设置）。
 - **0.3.4**：针对“现在可以看到画面了，但只是一个界面、无法进入游戏”的反馈：
   - 对照官方 H5 SDK 5.15.2 的 `protoVersion` 处理顺序，补齐本机 `welink` 通道上此前漏发的
     `LocalIm`（`arg="1"`）与固定字节的 `ChannelType`（`arg="主通道"`、
@@ -330,11 +376,15 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
    静态分析；Chromium 能否正确接收/解码云端 H264 视频与 Opus 音频、`<video>` 自动播放策略在
    Windows 上的实际表现**未实测**（0.3.2 已默认静音视频、补齐媒体事件/错误日志与统计提示）。
    0.3.4 补齐的 `LocalIm`/`ChannelType`/`intercept_app` 是否能让云端把画面从启动界面推进到
-   游戏内、云端是否真的下发 `OnCursorData`/`NoInputNotify` 均为**未实测**。
+   游戏内、云端是否真的下发 `OnCursorData`/`NoInputNotify` 均为**未实测**。0.3.5 新增的官方
+   宿主消息层（`OnCloudGameLogin`/`OnCloudGameLoginPreLaunch`/`OnGamePadDeviceChange`、
+   `DataToGameWithKey` 重发与确认、`BusinessData` 解析、首帧码率/帧率/分辨率设置）基于官方
+   页面与 SDK 静态还原；真实账号下云端是否接受这些回复并让游戏进入内容画面**仍未实测**。
 6. **输入协议**：键盘/鼠标 `CtrlMsg` 的 protobuf 编码、action 编号、未锁定/锁定坐标换算与
    光标显示/隐藏逻辑按官方 H5 SDK 静态还原；0.3.4 已解除 Pointer Lock 前置限制并接入
-   `OnCursorData`，但游戏客户端是否响应这些输入、能否实际点击进入游戏**未实测**，
-   **没有手柄/Gamepad 支持**。
+   `OnCursorData`，但游戏客户端是否响应这些输入、能否实际点击进入游戏**未实测**；
+   0.3.5 发送登录桥接与首帧设置后输入是否被游戏接受同样**未实测**，
+   **没有手柄/Gamepad 支持**（`OnGamePadDeviceChange` 仅按官方无手柄回复）。
 7. **功能范围**：没有断线重连、没有 `GameRestart` 自动处理（只记录日志）、没有 `keepLive` 回复、
    没有 Fe 统计上报、没有移动端/触摸；收到 `restart` / `exit` 后按版本记录并回到启动器或停止。
 8. **GeeTest/风控**：不自动破解验证码；登录/发码被风控拒绝时只能按官方流程人工处理。
@@ -345,11 +395,14 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   测速、Node Werift 客户端、answer SDP 改写、播放参数、UDP 转发，以及 0.3.0 新增的
   `browser-protocol`（SimpleCmd/PackedData/SDP 改写/服务器命令；0.3.4 增补
   `LocalIm`/`ChannelType`/`intercept_app`、`parseCursorIcon`、`OnCursorData`/`NoInputNotify`
-  等解析）、`browser-input`（InputOPData 编码/键鼠归一化/鼠标状态；0.3.4 增补
-  `computeVideoContentRect` 去黑边与点击-锁定连续换算）、`game-flow`（启动流程/排队/取消/
-  摘要脱敏）、`gui-package`（页面 ID/预加载通道/打包配置静态检查；0.3.4 增补官方握手顺序与
-  输入不再依赖 Pointer Lock 的静态断言），以及 0.3.2 新增的 `diagnostics`（脱敏 SDP/WebRTC
-  统计摘要与不泄漏地址/凭据）和 `log-sanitize`（日志脱敏、单行化与截断）。**不访问任何线上接口**。
+  等解析；0.3.5 增补 `DataToGameWithKey`、首帧设置命令、`PipeState`/`SendResolutionByClient`/
+  `GameState`、`parseBusinessDataPayload`、`classifyRawGameData`、分辨率/DPI/平台/登录/
+  预登录/手柄载荷与消息名白名单）、`browser-input`（InputOPData 编码/键鼠归一化/鼠标状态；
+  0.3.4 增补 `computeVideoContentRect` 去黑边与点击-锁定连续换算）、`game-flow`（启动流程/
+  排队/取消/摘要脱敏）、`gui-package`（页面 ID/预加载通道/打包配置静态检查；0.3.4 增补官方
+  握手顺序与输入不再依赖 Pointer Lock 的静态断言；0.3.5 增补登录桥接主进程门禁、宿主消息
+  与首帧设置的静态断言），以及 0.3.2 新增的 `diagnostics`（脱敏 SDP/WebRTC 统计摘要与不泄漏
+  地址/凭据）和 `log-sanitize`（日志脱敏、单行化与截断）。**不访问任何线上接口**。
 - `.github/workflows/direct-stream.yml`：`ubuntu-latest` + Node 24，安装依赖、`node --check`
   语法检查（含新增诊断/脱敏模块与测试）、`npm test`。
 - `.github/workflows/direct-stream-build.yml`：`windows-latest` + Node 24，安装依赖并运行离线测试；

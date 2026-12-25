@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld("wuwaDirect", {
   importLoginFile: () => invoke("session:import-file"),
   logout: () => invoke("session:logout"),
   getWallet: () => invoke("wallet:get"),
+  getGameLoginBridge: () => invoke("game:get-login-bridge"),
   startGame: (payload) => invoke("game:start", payload),
   cancelStart: () => invoke("game:cancel-start"),
   setFullscreen: (flag) => invoke("window:set-fullscreen", { flag: Boolean(flag) }),

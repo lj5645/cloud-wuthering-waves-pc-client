@@ -4,17 +4,30 @@
 
 import { WELINK, HEARTBEAT_BYTES, EXIT_BYTES } from "../src/constants.mjs";
 import {
+  buildAutoBitrateAdjustCmdBytes,
   buildBusinessDataConfirmCmdBytes,
   buildChannelTypeCmdBytes,
+  buildDataToGameWithKeyCmdBytes,
+  buildGamepadDeviceChangePayload,
   buildInterceptAppCmdBytes,
   buildLocalImCmdBytes,
   buildPackedDataCmdBytes,
+  buildPreLaunchLoginPayload,
+  buildResetVideoBitrateCmdBytes,
+  buildSetFpsCmdBytes,
+  buildSetGameResolutionCmdBytes,
   buildSdpInfoBrowser,
+  classifyRawGameData,
+  computeGameDpi,
+  computePhysicalResolution,
   decodeSimpleCmdBytes,
+  detectGamePlatformFormat,
   detectOsFromUserAgent,
   interpretServerCommand,
+  parseBusinessDataPayload,
   prepareOfferSdps,
   rewriteAnswerCandidatesBrowser,
+  safeGameMessageName,
 } from "../src/browser-protocol.mjs";
 import {
   INPUT_STATE,
@@ -762,6 +775,25 @@ function createRuntime(options, sdkData, target) {
     localImSent: false,
     channelTypeSent: false,
     interceptAppSent: false,
+    isPreopen: Number.isFinite(Number(sdkData?.isPreopen)) ? Number(sdkData.isPreopen) : 0,
+    gameDataIndex: 0,
+    pendingGameData: new Map(),
+    gameDataTimer: null,
+    appDataSentSeen: new Set(),
+    hostMessageSeen: new Set(),
+    hostMessageIgnoredSeen: new Set(),
+    gameDataSpecialSeen: new Set(),
+    loginBridgeChain: null,
+    cloudLoginReplyLogged: false,
+    prelaunchReplyLogged: false,
+    gamepadReplyLogged: false,
+    firstFrameSettingsSent: false,
+    firstFrameSettingsLogged: false,
+    resolutionRepeatSent: false,
+    rawFallbackCount: 0,
+    rawFallbackLogged: false,
+    confirmAckLogCount: 0,
+    confirmAckUnmatchedLogged: false,
     readyTimer: null,
     heartbeatTimer: null,
     inputStatsTimer: null,
@@ -918,11 +950,34 @@ function getGameVideoContentRect() {
   });
 }
 
+function getGameVideoResolution(rt) {
+  const width = Number(ui.gameVideo?.videoWidth) || Number(rt?.options?.width) || WELINK.launch.width;
+  const height =
+    Number(ui.gameVideo?.videoHeight) || Number(rt?.options?.height) || WELINK.launch.height;
+  return { width: Math.max(1, Math.trunc(width)), height: Math.max(1, Math.trunc(height)) };
+}
+
+function syncMouseStateGameSize(rt) {
+  if (!rt?.mouseState) return;
+  const { width, height } = getGameVideoResolution(rt);
+  rt.mouseState.gameWidth = width;
+  rt.mouseState.gameHeight = height;
+  rt.mouseState.cursorX = Math.min(
+    Math.max(0, Math.trunc(Number(rt.mouseState.cursorX) || 0)),
+    width - 1,
+  );
+  rt.mouseState.cursorY = Math.min(
+    Math.max(0, Math.trunc(Number(rt.mouseState.cursorY) || 0)),
+    height - 1,
+  );
+}
+
 function updateMouseFromEvent(rt, event, pointerLocked) {
   const rect = getGameVideoContentRect();
+  const size = getGameVideoResolution(rt);
   const next = updateMouseState(rt.mouseState, {
-    gameWidth: rt.options.width,
-    gameHeight: rt.options.height,
+    gameWidth: size.width,
+    gameHeight: size.height,
     rectWidth: rect.width,
     rectHeight: rect.height,
     rectLeft: rect.left,
@@ -1032,6 +1087,16 @@ function closeRuntime(rt, { sendExit = true } = {}) {
     clearInterval(rt.inputStatsTimer);
     rt.inputStatsTimer = null;
   }
+  if (rt.gameDataTimer) {
+    clearInterval(rt.gameDataTimer);
+    rt.gameDataTimer = null;
+  }
+  if (rt.pendingGameData instanceof Map) rt.pendingGameData.clear();
+  if (rt.appDataSentSeen instanceof Set) rt.appDataSentSeen.clear();
+  if (rt.hostMessageSeen instanceof Set) rt.hostMessageSeen.clear();
+  if (rt.hostMessageIgnoredSeen instanceof Set) rt.hostMessageIgnoredSeen.clear();
+  if (rt.gameDataSpecialSeen instanceof Set) rt.gameDataSpecialSeen.clear();
+  rt.loginBridgeChain = null;
   if (rt.cursorExitTimer) {
     clearTimeout(rt.cursorExitTimer);
     rt.cursorExitTimer = null;
@@ -1240,9 +1305,11 @@ function sendPackedDataResponse(rt) {
     rt.channelTypeSent = true;
     logLine("已发送 ChannelType（注册主通道 501500001）");
   }
+  const sdpVideoWidth = Math.round(Number(ui.gameVideo?.clientWidth)) || WELINK.launch.width;
+  const sdpVideoHeight = Math.round(Number(ui.gameVideo?.clientHeight)) || WELINK.launch.height;
   const sdpInfo = buildSdpInfoBrowser(rt.sdkData, {
-    width: rt.options.width,
-    height: rt.options.height,
+    width: sdpVideoWidth,
+    height: sdpVideoHeight,
     codecType: rt.options.codecType,
     os: detectOsFromUserAgent(navigator.userAgent) || "WINDOWS",
   });
@@ -1259,7 +1326,7 @@ function sendPackedDataResponse(rt) {
       clearInterval(rt.readyTimer);
       rt.readyTimer = null;
     }
-    logLine("已发送 PackedData（SDPInfo 握手）");
+    logLine(`已发送 PackedData（SDPInfo 握手，画面区域 ${sdpVideoWidth}×${sdpVideoHeight}）`);
     showStageOverlay("已进入游戏会话", "握手数据已确认，正在等待视频流...", {
       spinner: true,
       cancelLabel: null,
@@ -1282,6 +1349,499 @@ function maybeSendInterceptApp(rt) {
   rt.interceptAppSent = true;
   logLine("已发送 intercept_app（首帧通知云端）");
   return true;
+}
+
+function getPhysicalResolutionForGame() {
+  const body = document.body;
+  const width = Number(body?.clientWidth) || Number(window.innerWidth) || 0;
+  const height = Number(body?.clientHeight) || Number(window.innerHeight) || 0;
+  const res = computePhysicalResolution({
+    clientWidth: width,
+    clientHeight: height,
+    devicePixelRatio: Number(window.devicePixelRatio) || 1,
+  });
+  return {
+    width: Math.max(1, Math.round(Number(res.width) || 0)),
+    height: Math.max(1, Math.round(Number(res.height) || 0)),
+  };
+}
+
+function getBitrateGearRange(rt) {
+  const gears = WELINK.launch.bitRateGears || {};
+  const gearKey = String(rt?.options?.bitrateGear ?? WELINK.launch.defaultBitRateGear);
+  const fallbackKey = String(WELINK.launch.defaultBitRateGear);
+  const gear = gears[gearKey] || gears[fallbackKey] || {};
+  return {
+    upperLimit: Number(gear.upperLimit) || 8000,
+    lowerLimit: Number(gear.lowerLimit) || 2000,
+  };
+}
+
+function sendGameResolutionSetting(rt, reason = "") {
+  if (!rt || rt.closed) return false;
+  const physical = getPhysicalResolutionForGame();
+  let bytes;
+  try {
+    bytes = buildSetGameResolutionCmdBytes(physical.width, physical.height);
+  } catch (err) {
+    logLine(`构造 SetGameResolution 失败：${String(err?.message || err).slice(0, 120)}`);
+    return false;
+  }
+  if (!sendDcBytes(rt, bytes)) return false;
+  if (reason === "repeat" && !rt.resolutionRepeatSent) {
+    rt.resolutionRepeatSent = true;
+    logLine(`已按官方流程在首帧 3 秒后再次发送游戏分辨率（SetGameResolution ${physical.width}×${physical.height}）`);
+  }
+  return true;
+}
+
+// Official first-frame host settings: bitrate range (upper via
+// ResetVideoBitrate, lower via autoBitrateAdjust), SetFps, SetGameResolution,
+// then the same resolution again 3 seconds later.
+function applyFirstFrameSettings(rt) {
+  if (!rt || rt.closed || rt.firstFrameSettingsSent) return false;
+  if (!rt.dc || rt.dc.readyState !== "open") return false;
+  const fps = Number(rt.options?.fps) || WELINK.launch.fps;
+  const gear = getBitrateGearRange(rt);
+  const physical = getPhysicalResolutionForGame();
+  const packets = [];
+  try {
+    packets.push({ name: "ResetVideoBitrate", bytes: buildResetVideoBitrateCmdBytes(gear.upperLimit) });
+    packets.push({ name: "autoBitrateAdjust", bytes: buildAutoBitrateAdjustCmdBytes(gear.lowerLimit) });
+    packets.push({ name: "SetFps", bytes: buildSetFpsCmdBytes(fps) });
+    packets.push({
+      name: "SetGameResolution",
+      bytes: buildSetGameResolutionCmdBytes(physical.width, physical.height),
+    });
+  } catch (err) {
+    logLine(`构造首帧画面设置失败：${String(err?.message || err).slice(0, 120)}`);
+    return false;
+  }
+  for (const packet of packets) {
+    if (!sendDcBytes(rt, packet.bytes)) {
+      logLine(`首帧画面设置 ${packet.name} 发送失败，稍后重试`);
+      return false;
+    }
+  }
+  rt.firstFrameSettingsSent = true;
+  if (!rt.firstFrameSettingsLogged) {
+    rt.firstFrameSettingsLogged = true;
+    logLine(
+      `已按官方首帧流程发送设置：码率上限/下限 ${gear.upperLimit}/${gear.lowerLimit} kbps，` +
+        `FPS=${fps}，物理分辨率 ${physical.width}×${physical.height}`,
+    );
+  }
+  const timer = setTimeout(() => {
+    rt.diagTimers = (rt.diagTimers || []).filter((t) => t !== timer);
+    if (!isRuntimeActive(rt) || rt.closed) return;
+    if (!rt.dc || rt.dc.readyState !== "open") return;
+    sendGameResolutionSetting(rt, "repeat");
+  }, 3000);
+  rt.diagTimers = rt.diagTimers || [];
+  rt.diagTimers.push(timer);
+  return true;
+}
+
+function nextGameDataIndex(rt) {
+  const max = Number.MAX_SAFE_INTEGER;
+  if (
+    !Number.isSafeInteger(rt.gameDataIndex) ||
+    rt.gameDataIndex < 0 ||
+    rt.gameDataIndex >= max
+  ) {
+    rt.gameDataIndex = 0;
+  }
+  return rt.gameDataIndex++;
+}
+
+function startGameDataRetry(rt) {
+  if (!rt || rt.closed || rt.gameDataTimer) return;
+  if (!(rt.pendingGameData instanceof Map) || rt.pendingGameData.size === 0) return;
+  rt.gameDataTimer = setInterval(() => {
+    if (!isRuntimeActive(rt) || rt.closed) {
+      if (rt.gameDataTimer) clearInterval(rt.gameDataTimer);
+      rt.gameDataTimer = null;
+      return;
+    }
+    if (!(rt.pendingGameData instanceof Map) || rt.pendingGameData.size === 0) {
+      clearInterval(rt.gameDataTimer);
+      rt.gameDataTimer = null;
+      return;
+    }
+    const now = Date.now();
+    for (const entry of Array.from(rt.pendingGameData.values())) {
+      if (!entry || now - Number(entry.time || 0) <= 800) continue;
+      entry.attempts = (Number(entry.attempts) || 0) + 1;
+      sendDcBytes(rt, entry.bytes);
+      if (!entry.retryLogged) {
+        entry.retryLogged = true;
+        logLine(
+          `云端尚未确认游戏应用数据，正在按官方流程重发（key=${entry.label}，index=${entry.index}）`,
+        );
+      }
+    }
+  }, 1000);
+}
+
+function removePendingGameData(rt, index) {
+  if (!rt || !(rt.pendingGameData instanceof Map)) return null;
+  const key = String(index ?? "");
+  let removed = null;
+  if (rt.pendingGameData.has(key)) {
+    removed = rt.pendingGameData.get(key);
+    rt.pendingGameData.delete(key);
+  } else {
+    for (const [entryKey, entry] of rt.pendingGameData) {
+      if (entry && String(entry.index) === key) {
+        removed = entry;
+        rt.pendingGameData.delete(entryKey);
+        break;
+      }
+    }
+  }
+  if (rt.pendingGameData.size === 0 && rt.gameDataTimer) {
+    clearInterval(rt.gameDataTimer);
+    rt.gameDataTimer = null;
+  }
+  return removed;
+}
+
+function sendAppDataWithKey(rt, key, data, options = {}) {
+  if (!rt || rt.closed) return false;
+  const keyText = String(key ?? "");
+  const label = safeGameMessageName(keyText) || options.label || "keyed";
+  const index = nextGameDataIndex(rt);
+  let bytes;
+  try {
+    bytes = buildDataToGameWithKeyCmdBytes({ data, index, key: keyText });
+  } catch (err) {
+    logLine(`构造游戏应用数据失败（key=${label}）：${String(err?.message || err).slice(0, 120)}`);
+    return false;
+  }
+  if (!(rt.pendingGameData instanceof Map)) rt.pendingGameData = new Map();
+  rt.pendingGameData.set(String(index), {
+    index,
+    key: keyText,
+    bytes,
+    time: Date.now(),
+    attempts: 0,
+    label,
+    retryLogged: false,
+  });
+  const sent = sendDcBytes(rt, bytes);
+  if (!(rt.appDataSentSeen instanceof Set)) rt.appDataSentSeen = new Set();
+  if (!rt.appDataSentSeen.has(label)) {
+    rt.appDataSentSeen.add(label);
+    logLine(
+      sent
+        ? `已向游戏发送应用数据（key=${label}，index=${index}，${bytes.length}B）`
+        : `本机数据通道尚未就绪，游戏应用数据已排队（key=${label}，index=${index}）`,
+    );
+  }
+  startGameDataRetry(rt);
+  return true;
+}
+
+function markHostMessageOnce(rt, key) {
+  if (!(rt.hostMessageSeen instanceof Set)) rt.hostMessageSeen = new Set();
+  if (rt.hostMessageSeen.has(key)) return false;
+  if (rt.hostMessageSeen.size >= 100) rt.hostMessageSeen.clear();
+  rt.hostMessageSeen.add(key);
+  return true;
+}
+
+function handleUnknownGameMessage(rt, name) {
+  const safe = safeGameMessageName(name);
+  if (!(rt.hostMessageIgnoredSeen instanceof Set)) rt.hostMessageIgnoredSeen = new Set();
+  if (safe) {
+    const key = `name:${safe}`;
+    if (rt.hostMessageIgnoredSeen.has(key)) return;
+    if (rt.hostMessageIgnoredSeen.size >= 60) rt.hostMessageIgnoredSeen.clear();
+    rt.hostMessageIgnoredSeen.add(key);
+    logLine(`收到未处理的游戏消息：${safe}`);
+  } else {
+    const key = "opaque";
+    if (rt.hostMessageIgnoredSeen.has(key)) return;
+    if (rt.hostMessageIgnoredSeen.size >= 60) rt.hostMessageIgnoredSeen.clear();
+    rt.hostMessageIgnoredSeen.add(key);
+    logLine(`收到未处理的游戏消息（非协议名称，${String(name).length} 字符，内容省略）`);
+  }
+}
+
+async function sendCloudGameLoginReply(rt) {
+  if (!isRuntimeActive(rt) || rt.closed) return;
+  if (rt.isPreopen === 1) return;
+  if (!api || typeof api.getGameLoginBridge !== "function") {
+    logLine("预加载接口缺少游戏登录桥接方法，无法回复 OnCloudGameLogin");
+    return;
+  }
+  let res;
+  try {
+    res = await api.getGameLoginBridge();
+  } catch (err) {
+    if (isRuntimeActive(rt)) {
+      logLine(`获取游戏登录桥接信息失败：${String(err?.message || err).slice(0, 120)}`);
+    }
+    return;
+  }
+  if (!isRuntimeActive(rt)) return;
+  const info = res?.loginInfo;
+  if (
+    !res?.ok ||
+    !info ||
+    typeof info !== "object" ||
+    typeof info.Uid !== "string" ||
+    typeof info.Token !== "string" ||
+    !info.Uid ||
+    !info.Token
+  ) {
+    logLine(`获取游戏登录桥接信息失败：${String(res?.error?.message || "返回字段不完整").slice(0, 120)}`);
+    return;
+  }
+  let json;
+  try {
+    json = JSON.stringify(info);
+  } catch {
+    logLine("序列化游戏登录信息失败，未回复 OnCloudGameLogin");
+    return;
+  }
+  sendAppDataWithKey(rt, "OnCloudGameLogin", json, { label: "OnCloudGameLogin" });
+  if (!rt.cloudLoginReplyLogged) {
+    rt.cloudLoginReplyLogged = true;
+    logLine("已回复游戏登录请求（OnCloudGameLogin；登录内容不记录）");
+  }
+}
+
+async function sendPreLaunchLoginReply(rt, screenResolution = null) {
+  if (!isRuntimeActive(rt) || rt.closed) return;
+  if (!rt.isPreopen) return;
+  if (!api || typeof api.getGameLoginBridge !== "function") {
+    logLine("预加载接口缺少游戏登录桥接方法，无法回复 OnCloudGameLoginPreLaunch");
+    return;
+  }
+  let res;
+  try {
+    res = await api.getGameLoginBridge();
+  } catch (err) {
+    if (isRuntimeActive(rt)) {
+      logLine(`获取预登录桥接信息失败：${String(err?.message || err).slice(0, 120)}`);
+    }
+    return;
+  }
+  if (!isRuntimeActive(rt)) return;
+  const info = res?.loginInfo;
+  if (
+    !res?.ok ||
+    !info ||
+    typeof info !== "object" ||
+    typeof info.Uid !== "string" ||
+    typeof info.Token !== "string" ||
+    !info.Uid ||
+    !info.Token
+  ) {
+    logLine(`获取预登录桥接信息失败：${String(res?.error?.message || "返回字段不完整").slice(0, 120)}`);
+    return;
+  }
+  const physical = getPhysicalResolutionForGame();
+  const fps = Number(rt.options?.fps) || WELINK.launch.fps;
+  const payload = buildPreLaunchLoginPayload({
+    loginInfo: info,
+    fps,
+    dpi: computeGameDpi(window.devicePixelRatio),
+    physicalResolution: physical,
+    screenResolution: screenResolution || undefined,
+    device: navigator.userAgent,
+    platform: detectGamePlatformFormat(navigator.userAgent) || WELINK.launch.platform,
+  });
+  let json;
+  try {
+    json = JSON.stringify(payload);
+  } catch {
+    logLine("序列化预登录信息失败，未回复 OnCloudGameLoginPreLaunch");
+    return;
+  }
+  sendAppDataWithKey(rt, "SetIsWebPlatform", "1", { label: "SetIsWebPlatform" });
+  sendAppDataWithKey(rt, "OnCloudGameLoginPreLaunch", json, {
+    label: "OnCloudGameLoginPreLaunch",
+  });
+  if (!rt.prelaunchReplyLogged) {
+    rt.prelaunchReplyLogged = true;
+    logLine(
+      `已按官方预开流程回复预登录设置（SetIsWebPlatform → OnCloudGameLoginPreLaunch；` +
+        `物理分辨率=${physical.width}×${physical.height}，` +
+        `屏幕分辨率=${payload.ScreenResolution.Width}×${payload.ScreenResolution.Height}，` +
+        `FPS=${payload.Fps}；登录内容不记录）`,
+    );
+  }
+}
+
+function queueLoginBridgeReply(rt, kind, options = {}) {
+  if (!rt || rt.closed) return;
+  const run = () =>
+    kind === "prelaunch"
+      ? sendPreLaunchLoginReply(rt, options?.screenResolution || null)
+      : sendCloudGameLoginReply(rt);
+  if (!rt.loginBridgeChain) rt.loginBridgeChain = Promise.resolve();
+  rt.loginBridgeChain = rt.loginBridgeChain.then(run).catch((err) => {
+    if (isRuntimeActive(rt)) {
+      logLine(`游戏登录桥接回复失败：${String(err?.message || err).slice(0, 120)}`);
+    }
+  });
+}
+
+function sendGamepadReply(rt) {
+  let payload;
+  try {
+    payload = JSON.stringify(buildGamepadDeviceChangePayload(null));
+  } catch {
+    return false;
+  }
+  sendAppDataWithKey(rt, "OnGamePadDeviceChange", payload, { label: "OnGamePadDeviceChange" });
+  if (!rt.gamepadReplyLogged) {
+    rt.gamepadReplyLogged = true;
+    logLine("已回复手柄设备状态（OnGamePadDeviceChange：未连接手柄）");
+  }
+  return true;
+}
+
+function handleKeyedGameData(rt, key, bytes) {
+  const name = safeGameMessageName(key);
+  if (!name) {
+    handleUnknownGameMessage(rt, String(key ?? ""));
+    return;
+  }
+  let text = "";
+  switch (name) {
+    case "InitPostWebView":
+      text = "收到游戏公告面板通知（InitPostWebView），已同步画面分辨率";
+      if (markHostMessageOnce(rt, `keyed:${name}`)) logLine(text);
+      sendGameResolutionSetting(rt, "initpost");
+      return;
+    case "SDKPay":
+      text = "游戏请求支付（SDKPay，本实验版不支持支付）";
+      break;
+    case "ClipBoardCopy":
+      text = "游戏请求复制文本（ClipBoardCopy，本实验版不处理，内容不记录）";
+      break;
+    case "ExitGame":
+      text = "游戏请求退出（ExitGame），请点击“停止游戏”退出本实验版";
+      break;
+    case "SDKCreateRole":
+    case "SDKSelectRole":
+    case "SDKLevelUpRole":
+      text = `收到角色事件（${name}，本实验版仅记录）`;
+      break;
+    case "OpenCustomerService":
+    case "OpenWebView":
+    case "OpenPostWebView":
+      text = `游戏请求打开网页/客服（${name}，本实验版不打开）`;
+      break;
+    case "ActiveVirtualKeyBoard":
+      text = "游戏请求打开虚拟键盘（ActiveVirtualKeyBoard，本实验版不处理）";
+      break;
+    default:
+      break;
+  }
+  if (text) {
+    if (markHostMessageOnce(rt, `keyed:${name}`)) logLine(text);
+  } else {
+    handleUnknownGameMessage(rt, name);
+  }
+}
+
+function handleRawGameDataBytes(rt, bytes) {
+  const result = classifyRawGameData(bytes);
+  if (!result || result.kind === "empty" || result.kind === "ignore") return;
+  if (result.kind === "message") {
+    handleGameMessageText(rt, result.text);
+    return;
+  }
+  if (!(rt.gameDataSpecialSeen instanceof Set)) rt.gameDataSpecialSeen = new Set();
+  if (!rt.gameDataSpecialSeen.has(result.kind)) {
+    if (rt.gameDataSpecialSeen.size >= 40) rt.gameDataSpecialSeen.clear();
+    rt.gameDataSpecialSeen.add(result.kind);
+    logLine(`收到游戏数据（${result.kind}，本实验版不自动处理）`);
+  }
+}
+
+function handleBusinessData(rt, msg) {
+  let part;
+  try {
+    part = parseBusinessDataPayload(msg?.data);
+  } catch {
+    if (markHostMessageOnce(rt, "business:parse-error")) logLine("解析游戏业务数据失败，内容已忽略");
+    return;
+  }
+  if (part.kind === "keyed") {
+    handleKeyedGameData(rt, part.key, part.data);
+  } else if (part.kind === "unkeyed") {
+    handleRawGameDataBytes(rt, part.data);
+  } else if (part.kind === "trans") {
+    if (markHostMessageOnce(rt, "business:trans")) {
+      logLine("收到 TRANS_PROTOBUF 游戏业务数据（本实验版忽略）");
+    }
+  }
+}
+
+function handleGameMessageText(rt, text) {
+  if (!rt || rt.closed) return;
+  const name = String(text ?? "").trim();
+  if (!name) return;
+  switch (name) {
+    case "RequestLogin":
+      if (markHostMessageOnce(rt, "host:RequestLogin")) {
+        logLine("游戏请求登录（RequestLogin），正在按官方流程回复 OnCloudGameLogin");
+      }
+      if (rt.isPreopen === 1) {
+        if (markHostMessageOnce(rt, "host:RequestLogin:preopen-skip")) {
+          logLine("当前处于预开模式，按官方流程跳过 OnCloudGameLogin");
+        }
+      } else {
+        queueLoginBridgeReply(rt, "login");
+      }
+      return;
+    case "RequestLoginPreLaunch":
+      if (markHostMessageOnce(rt, "host:RequestLoginPreLaunch")) {
+        logLine("游戏请求预登录信息（RequestLoginPreLaunch）");
+      }
+      if (rt.isPreopen) {
+        queueLoginBridgeReply(rt, "prelaunch");
+      } else if (markHostMessageOnce(rt, "host:RequestLoginPreLaunch:skip")) {
+        logLine("当前非预开模式，按官方流程跳过 OnCloudGameLoginPreLaunch");
+      }
+      return;
+    case "RequestGamePadDevice":
+      if (markHostMessageOnce(rt, "host:RequestGamePadDevice")) {
+        logLine("游戏请求手柄设备状态（RequestGamePadDevice），回复未连接手柄并同步分辨率");
+      }
+      sendGamepadReply(rt);
+      sendGameResolutionSetting(rt, "gamepad");
+      return;
+    case "OpenPrivacyClause":
+    case "OpenAgreement":
+    case "OpenUserCenter":
+      if (markHostMessageOnce(rt, `host:${name}`)) {
+        logLine(`游戏请求打开 ${name}（本实验版不打开外链或用户中心）`);
+      }
+      return;
+    case "DeactiveVirtualKeyBoard":
+      if (markHostMessageOnce(rt, `host:${name}`)) {
+        logLine("游戏请求关闭虚拟键盘（DeactiveVirtualKeyBoard，已忽略）");
+      }
+      return;
+    case "HotPatchEnterGame":
+      if (markHostMessageOnce(rt, `host:${name}`)) {
+        logLine("游戏通知热更新后进入（HotPatchEnterGame，已忽略，保持当前视频流）");
+      }
+      return;
+    case "HotPatchExitGame":
+      if (markHostMessageOnce(rt, `host:${name}`)) {
+        logLine("游戏通知热更新退出（HotPatchExitGame，已忽略）");
+      }
+      return;
+    default:
+      handleUnknownGameMessage(rt, name);
+  }
 }
 
 function handleCursorCommand(rt, result) {
@@ -1348,8 +1908,11 @@ function handleServerData(rt, data) {
     return;
   }
   if (typeof data === "string") {
-    const text = data.slice(0, 200);
-    if (text) logLine(`[服务器文本] ${text}`);
+    if (data.length <= 4096) handleGameMessageText(rt, data);
+    else if (!rt.rawFallbackLogged) {
+      rt.rawFallbackLogged = true;
+      logLine(`收到较长的服务器文本消息（${data.length} 字符，内容省略）`);
+    }
     return;
   }
   let bytes;
@@ -1361,7 +1924,14 @@ function handleServerData(rt, data) {
   try {
     msg = decodeSimpleCmdBytes(bytes);
   } catch (err) {
-    logLine(`无法解析服务器消息 (${bytes.length} bytes)：${err?.message || err}`);
+    rt.rawFallbackCount = (Number(rt.rawFallbackCount) || 0) + 1;
+    if (!rt.rawFallbackLogged) {
+      rt.rawFallbackLogged = true;
+      logLine(
+        `收到非 SimpleCmd 格式的游戏数据（${bytes.length} bytes），按官方流程作为未封装游戏消息处理（解析信息：${String(err?.message || err).slice(0, 80)}）`,
+      );
+    }
+    handleRawGameDataBytes(rt, bytes);
     return;
   }
   const result = interpretServerCommand(msg);
@@ -1401,17 +1971,71 @@ function handleServerData(rt, data) {
       }
       break;
     }
-    case "ignore":
-      break;
-    case "confirm": {
-      if (sendDcBytes(rt, buildBusinessDataConfirmCmdBytes(result.arg))) {
-        logLine("已回复业务数据确认 (BusinessDataConfirm)");
+    case "pipe_state": {
+      if (result.pipeState === 1) {
+        if (markHostMessageOnce(rt, "pipe:1")) {
+          logLine("云端通道就绪（PipeState=1），正在按官方流程发送预登录与分辨率");
+        }
+        queueLoginBridgeReply(rt, "prelaunch");
+        sendGameResolutionSetting(rt, "pipe");
+      } else {
+        const shown = Number.isFinite(result.pipeState) ? result.pipeState : "非数字";
+        if (markHostMessageOnce(rt, `pipe:${shown}`)) {
+          logLine(`云端通道状态 PipeState=${shown}（本实验版不处理）`);
+        }
       }
       break;
     }
-    case "confirm_ack":
-      logLine("云端已确认业务数据 (BusinessDataConfirm ack)");
+    case "client_resolution": {
+      const [wText = "", hText = ""] = String(result.value || "").split("x");
+      const width = Number(wText);
+      const height = Number(hText);
+      const screenResolution =
+        Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+          ? { width, height }
+          : null;
+      if (markHostMessageOnce(rt, "client_resolution")) {
+        logLine(
+          `云端请求客户端分辨率（SendResolutionByClient=${screenResolution ? `${screenResolution.width}×${screenResolution.height}` : "回落物理分辨率"}），正在按官方流程回复预登录`,
+        );
+      }
+      queueLoginBridgeReply(rt, "prelaunch", { screenResolution });
       break;
+    }
+    case "game_state":
+      if (markHostMessageOnce(rt, "game_state")) {
+        logLine("云端下发 GameState（预开信息，按官方页面逻辑仅忽略）");
+      }
+      break;
+    case "ignore":
+      break;
+    case "confirm": {
+      handleBusinessData(rt, msg);
+      let confirmBytes;
+      try {
+        confirmBytes = buildBusinessDataConfirmCmdBytes(result.arg);
+      } catch {
+        break;
+      }
+      if (sendDcBytes(rt, confirmBytes)) {
+        const count = (Number(rt.confirmAckLogCount) || 0) + 1;
+        rt.confirmAckLogCount = count;
+        if (count <= 5) logLine("已回复业务数据确认 (BusinessDataConfirm)");
+      }
+      break;
+    }
+    case "confirm_ack": {
+      const removed = removePendingGameData(rt, result.index);
+      if (removed) {
+        logLine(
+          `云端已确认游戏应用数据（key=${removed.label}，index=${removed.index}；待确认剩余 ${rt.pendingGameData.size}）`,
+        );
+      } else if (!rt.confirmAckUnmatchedLogged) {
+        rt.confirmAckUnmatchedLogged = true;
+        logLine("收到云端业务数据确认 (BusinessDataConfirm ack)，但未找到待确认应用数据");
+      }
+      break;
+    }
     case "progress": {
       rt.progressLabel = result.label || result.stage || "";
       logLine(`云端进度：${rt.progressLabel || "未知"}`);
@@ -1485,7 +2109,10 @@ function setupDataChannel(rt, dc) {
     logLine("本机数据通道 welink 已打开");
     startHeartbeatLoop(rt);
     maybeStartReadyLoop(rt);
-    if (rt.videoPlaying) maybeSendInterceptApp(rt);
+    if (rt.videoPlaying) {
+      maybeSendInterceptApp(rt);
+      applyFirstFrameSettings(rt);
+    }
     refreshStageStatus(rt);
   };
   dc.onclose = () => {
@@ -1571,7 +2198,9 @@ function rtcStatusPlain(rt) {
     `gather=${pc.iceGatheringState || "?"} sig=${pc.signalingState || "?"} ` +
     `dc=${rt.dc?.readyState || "none"} remoteDc=${rt.remoteDc?.readyState || "none"} localCand=${rt.localCandidateCount || 0} ` +
     `lock=${locked} cursor=${rt.cursorStatus || "unknown"} localIm=${rt.localImSent ? "yes" : "no"} ` +
-    `channelType=${rt.channelTypeSent ? "yes" : "no"} intercept=${rt.interceptAppSent ? "yes" : "no"}`
+    `channelType=${rt.channelTypeSent ? "yes" : "no"} intercept=${rt.interceptAppSent ? "yes" : "no"} ` +
+    `preopen=${rt.isPreopen || 0} loginReply=${rt.cloudLoginReplyLogged || rt.prelaunchReplyLogged ? "yes" : "no"} ` +
+    `firstFrame=${rt.firstFrameSettingsSent ? "yes" : "no"} pendingGameData=${rt.pendingGameData?.size || 0}`
   );
 }
 
@@ -2464,6 +3093,7 @@ function bindUiEvents() {
     const rt = runtime;
     if (!rt || rt.closed) return;
     rt.videoPlaying = true;
+    syncMouseStateGameSize(rt);
     hideStageOverlay();
     clearError();
     setStatus("游戏画面已到达", "ok");
@@ -2471,6 +3101,7 @@ function bindUiEvents() {
       `游戏画面已开始播放（${ui.gameVideo.videoWidth || "?"}×${ui.gameVideo.videoHeight || "?"}，readyState=${ui.gameVideo.readyState}）`,
     );
     maybeSendInterceptApp(rt);
+    applyFirstFrameSettings(rt);
     if (!rt.playingStatsLogged) {
       rt.playingStatsLogged = true;
       const timer = setTimeout(() => {
@@ -2489,6 +3120,7 @@ function bindUiEvents() {
     const duration = Number.isFinite(ui.gameVideo.duration)
       ? `${ui.gameVideo.duration.toFixed(2)}s`
       : "?";
+    syncMouseStateGameSize(rt);
     mediaNote(rt, `video-meta:${w}x${h}`, `视频元数据：${w}×${h}，时长=${duration}`);
   });
   ui.gameVideo.addEventListener("loadeddata", () => {

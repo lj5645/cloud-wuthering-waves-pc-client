@@ -3,20 +3,36 @@ import assert from "node:assert/strict";
 
 import {
   appendCandidatesToFirstMediaBrowser,
+  buildAutoBitrateAdjustCmdBytes,
   buildBusinessDataConfirmCmdBytes,
   buildChannelTypeCmdBytes,
+  buildDataToGameWithKeyCmdBytes,
+  buildGamepadDeviceChangePayload,
+  buildGameLoginInfo,
   buildInterceptAppCmdBytes,
   buildLocalImCmdBytes,
   buildPackedDataCmdBytes,
+  buildPreLaunchLoginPayload,
+  buildResetVideoBitrateCmdBytes,
   buildSdpInfoBrowser,
+  buildSetCursorModeCmdBytes,
+  buildSetFpsCmdBytes,
+  buildSetGameResolutionCmdBytes,
+  classifyRawGameData,
+  computeGameDpi,
+  computePhysicalResolution,
   decodeSimpleCmdBytes,
+  detectGamePlatformFormat,
   detectOsFromUserAgent,
   encodeSimpleCmdBytes,
   interpretServerCommand,
+  isTransProtoBuffer,
   mungeOfferForBrowser,
+  parseBusinessDataPayload,
   parseCursorIcon,
   prepareOfferSdps,
   rewriteAnswerCandidatesBrowser,
+  safeGameMessageName,
   stripH265FromOffer,
   utf8Decode,
   utf8Encode,
@@ -405,7 +421,6 @@ test("interpretServerCommand decodes control messages", () => {
   for (const cmd of [
     "OnAuthResult",
     "ginput_level",
-    "PipeState",
     "BitrateChange",
     "swap_gs_info",
     "ServerMessage",
@@ -417,6 +432,18 @@ test("interpretServerCommand decodes control messages", () => {
     });
     assert.equal(interpretServerCommand({ cmd, arg: "has space" }).detail, "");
   }
+  assert.deepEqual(interpretServerCommand({ cmd: "PipeState", arg: "1" }), {
+    action: "pipe_state",
+    pipeState: 1,
+  });
+  assert.equal(Number.isNaN(interpretServerCommand({ cmd: "PipeState", arg: "x" }).pipeState), true);
+  assert.deepEqual(interpretServerCommand({ cmd: "SendResolutionByClient", arg: "1280x720" }), {
+    action: "client_resolution",
+    value: "1280x720",
+  });
+  assert.deepEqual(interpretServerCommand({ cmd: "GameState", arg: '{"x":1}' }), {
+    action: "game_state",
+  });
   assert.deepEqual(interpretServerCommand({ cmd: "来自游戏的数据", arg: "d1" }), {
     action: "confirm",
     arg: "d1",
@@ -537,4 +564,303 @@ test("parseCursorIcon accepts raw or JSON-wrapped base64 icons safely", () => {
 
 test("utf8 helpers round-trip", () => {
   assert.equal(utf8Decode(utf8Encode("云·鸣潮 abc")), "云·鸣潮 abc");
+});
+
+test("official DataToGameWithKey and host setting commands encode expected SimpleCmd fields", () => {
+  const keyed = decodeSimpleCmdBytes(
+    buildDataToGameWithKeyCmdBytes({ data: "hello", index: 7, key: "OnCloudGameLogin" }),
+  );
+  assert.equal(keyed.cmd, "DataToGameWithKey");
+  assert.equal(keyed.arg, "7");
+  assert.equal(keyed.arg1, "OnCloudGameLogin");
+  assert.equal(utf8Decode(keyed.data), "hello");
+  assert.equal(keyed.arg2, "");
+
+  const binary = decodeSimpleCmdBytes(
+    buildDataToGameWithKeyCmdBytes({
+      data: Uint8Array.from([0, 255, 7]),
+      index: 0,
+      key: "SDKPay",
+    }),
+  );
+  assert.deepEqual(Array.from(binary.data), [0, 255, 7]);
+  assert.equal(binary.arg, "0");
+  assert.equal(binary.arg1, "SDKPay");
+
+  const empty = decodeSimpleCmdBytes(buildDataToGameWithKeyCmdBytes());
+  assert.equal(empty.cmd, "DataToGameWithKey");
+  assert.equal(empty.arg, "");
+  assert.equal(empty.arg1, "");
+  assert.equal(empty.data.length, 0);
+
+  const fps = decodeSimpleCmdBytes(buildSetFpsCmdBytes(60));
+  assert.equal(fps.cmd, "SetFps");
+  assert.equal(fps.arg, "60");
+
+  const resolution = decodeSimpleCmdBytes(buildSetGameResolutionCmdBytes(1920, 1080));
+  assert.equal(resolution.cmd, "SetGameResolution");
+  assert.equal(resolution.arg, "1920");
+  assert.equal(resolution.arg1, "1080");
+
+  const reset = decodeSimpleCmdBytes(buildResetVideoBitrateCmdBytes(10000));
+  assert.equal(reset.cmd, "ResetVideoBitrate");
+  assert.equal(reset.arg, "10000");
+
+  const auto = decodeSimpleCmdBytes(buildAutoBitrateAdjustCmdBytes(5000));
+  assert.equal(auto.cmd, "autoBitrateAdjust");
+  assert.equal(auto.arg, "5000");
+
+  const cursor = decodeSimpleCmdBytes(buildSetCursorModeCmdBytes(1));
+  assert.equal(cursor.cmd, "SetCursorMode");
+  assert.equal(cursor.arg, "1");
+
+  assert.throws(() => buildSetFpsCmdBytes(0), RangeError);
+  assert.throws(() => buildSetFpsCmdBytes("abc"), RangeError);
+  assert.throws(() => buildSetGameResolutionCmdBytes(1920, 0), RangeError);
+  assert.throws(() => buildSetGameResolutionCmdBytes(-1, 1080), RangeError);
+  assert.throws(() => buildResetVideoBitrateCmdBytes(-1), RangeError);
+  assert.throws(() => buildAutoBitrateAdjustCmdBytes(Infinity), RangeError);
+});
+
+test("parseBusinessDataPayload matches official keyed, TRANS_PROTOBUF and unkeyed branches", () => {
+  const keyedInner = encodeSimpleCmdBytes({
+    cmd: "SDKPay",
+    arg: "",
+    data: utf8Encode('{"id":1}'),
+    arg1: "",
+    arg2: "wl_v1",
+  });
+  const keyed = parseBusinessDataPayload(keyedInner);
+  assert.equal(keyed.kind, "keyed");
+  assert.equal(keyed.key, "SDKPay");
+  assert.equal(utf8Decode(keyed.data), '{"id":1}');
+
+  const raw = parseBusinessDataPayload(utf8Encode("RequestLogin"));
+  assert.equal(raw.kind, "unkeyed");
+  assert.equal(utf8Decode(raw.data), "RequestLogin");
+
+  const plainInner = encodeSimpleCmdBytes({
+    cmd: "RequestLogin",
+    arg: "",
+    data: new Uint8Array(0),
+    arg1: "",
+    arg2: "",
+  });
+  const plain = parseBusinessDataPayload(plainInner);
+  assert.equal(plain.kind, "unkeyed");
+  assert.deepEqual(Array.from(plain.data), Array.from(plainInner));
+
+  const transBytes = utf8Encode('TRANS_PROTOBUF{"a":1}');
+  assert.equal(isTransProtoBuffer(transBytes), true);
+  assert.equal(isTransProtoBuffer(utf8Encode("TRANS_PROTOBU")), false);
+  assert.equal(isTransProtoBuffer(null), false);
+  const trans = parseBusinessDataPayload(transBytes);
+  assert.equal(trans.kind, "trans");
+  assert.equal(utf8Decode(trans.data), 'TRANS_PROTOBUF{"a":1}');
+
+  const empty = parseBusinessDataPayload(null);
+  assert.equal(empty.kind, "unkeyed");
+  assert.equal(empty.data.length, 0);
+});
+
+test("classifyRawGameData mirrors official encodeGameData prefixes and fallback", () => {
+  assert.deepEqual(classifyRawGameData(new Uint8Array(0)), { kind: "empty", bytes: 0 });
+  assert.deepEqual(classifyRawGameData(null), { kind: "empty", bytes: 0 });
+
+  for (const [prefix, kind] of [
+    ["OPEN_AUDIO0000", "open_audio"],
+    ["WL_ARM_Url0000", "open_url"],
+    ["ARM_CLIP_DATA0", "clipboard"],
+    ["OPEN_VIBRATE00", "vibrate"],
+    ["TRANS_IMAGE000", "trans_image"],
+    ["ARM_Sendsms000", "send_sms"],
+    ["ARM_SendEmail0", "send_email"],
+    ["ARM_Dial000000", "dial"],
+  ]) {
+    assert.deepEqual(classifyRawGameData(utf8Encode(`${prefix}{"k":1}`)), {
+      kind,
+      data: { k: 1 },
+    });
+    assert.deepEqual(classifyRawGameData(utf8Encode(`x${prefix}bad-json`)), {
+      kind,
+      data: null,
+    });
+  }
+
+  const ignored = utf8Encode("xxwudpopenyy");
+  assert.deepEqual(classifyRawGameData(ignored), { kind: "ignore", bytes: ignored.length });
+  assert.deepEqual(classifyRawGameData(utf8Encode("RequestLogin")), {
+    kind: "message",
+    text: "RequestLogin",
+  });
+});
+
+test("official resolution, DPI, platform, login, prelaunch and gamepad payload helpers", () => {
+  assert.deepEqual(
+    computePhysicalResolution({ clientWidth: 960, clientHeight: 540, devicePixelRatio: 2 }),
+    { width: 1920, height: 1080 },
+  );
+  assert.deepEqual(
+    computePhysicalResolution({
+      clientWidth: 360,
+      clientHeight: 720,
+      devicePixelRatio: 3,
+      isMobile: true,
+    }),
+    { width: 2160, height: 1080 },
+  );
+  assert.deepEqual(
+    computePhysicalResolution({
+      clientWidth: 400,
+      clientHeight: 800,
+      devicePixelRatio: 1,
+      isMobile: true,
+      isLandscape: true,
+      safeAreaLeft: 10,
+    }),
+    { width: 350, height: 800 },
+  );
+
+  assert.equal(computeGameDpi(1.5), 144);
+  assert.equal(computeGameDpi(2), 192);
+  assert.equal(computeGameDpi(0), 96);
+  assert.equal(computeGameDpi(undefined), 96);
+
+  assert.equal(
+    detectGamePlatformFormat(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+    ),
+    "Windows",
+  );
+  assert.equal(
+    detectGamePlatformFormat(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+    ),
+    "Mac",
+  );
+  assert.equal(
+    detectGamePlatformFormat(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+    ),
+    "IOS",
+  );
+  assert.equal(
+    detectGamePlatformFormat(
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
+    ),
+    "Android",
+  );
+  assert.equal(detectGamePlatformFormat(""), "Windows");
+
+  const login = buildGameLoginInfo({
+    cuid: "u1",
+    token: "t1",
+    username: "name",
+    traceId: "trace-1",
+  });
+  assert.deepEqual(login, {
+    LoginCode: 1,
+    Uid: "u1",
+    Token: "t1",
+    UserName: "name",
+    TraceId: "trace-1",
+  });
+  assert.deepEqual(buildGameLoginInfo(), {
+    LoginCode: 1,
+    Uid: "",
+    Token: "",
+    UserName: "",
+    TraceId: "",
+  });
+
+  const physical = { width: 1920, height: 1080 };
+  const prelaunch = buildPreLaunchLoginPayload({
+    loginInfo: login,
+    fps: 90,
+    dpi: 144,
+    physicalResolution: physical,
+    screenResolution: { width: 1280, height: 720 },
+    device: "UA",
+    platform: "Windows",
+  });
+  assert.deepEqual(prelaunch, {
+    TraceId: "trace-1",
+    Platform: "Windows",
+    Fps: 90,
+    Dpi: 144,
+    DeviceResolution: { Width: 1920, Height: 1080 },
+    ScreenResolution: { Width: 1280, Height: 720 },
+    Device: "UA",
+    LoginInfo: login,
+  });
+
+  const fallback = buildPreLaunchLoginPayload({ loginInfo: login, physicalResolution: physical });
+  assert.equal(fallback.Fps, 60);
+  assert.equal(fallback.Dpi, 96);
+  assert.equal(fallback.Platform, "Windows");
+  assert.equal(fallback.Device, "");
+  assert.deepEqual(fallback.DeviceResolution, { Width: 1920, Height: 1080 });
+  assert.deepEqual(fallback.ScreenResolution, { Width: 1920, Height: 1080 });
+  assert.equal(fallback.LoginInfo, login);
+
+  const partial = buildPreLaunchLoginPayload({
+    loginInfo: login,
+    physicalResolution: { width: 1600, height: 900 },
+    screenResolution: { width: 800 },
+  });
+  assert.deepEqual(partial.ScreenResolution, { Width: 800, Height: 900 });
+
+  const invalid = buildPreLaunchLoginPayload({
+    loginInfo: login,
+    physicalResolution: physical,
+    screenResolution: { width: 0, height: NaN },
+  });
+  assert.deepEqual(invalid.ScreenResolution, { Width: 1920, Height: 1080 });
+
+  assert.deepEqual(buildGamepadDeviceChangePayload(null), {
+    IsConnectPad: 0,
+    VendorId: 0,
+    ProductId: 0,
+  });
+  assert.deepEqual(buildGamepadDeviceChangePayload(), {
+    IsConnectPad: 0,
+    VendorId: 0,
+    ProductId: 0,
+  });
+  assert.deepEqual(buildGamepadDeviceChangePayload("xbox"), {
+    IsConnectPad: 1,
+    VendorId: 1118,
+    ProductId: 2834,
+  });
+  assert.deepEqual(buildGamepadDeviceChangePayload("PS"), {
+    IsConnectPad: 1,
+    VendorId: 1356,
+    ProductId: 3302,
+  });
+  assert.deepEqual(buildGamepadDeviceChangePayload("other"), {
+    IsConnectPad: 0,
+    VendorId: 0,
+    ProductId: 0,
+  });
+});
+
+test("safeGameMessageName only allows plain alphanumeric protocol identifiers", () => {
+  for (const name of ["RequestLogin", "OnCloudGameLogin", "SDKPay", "A1"]) {
+    assert.equal(safeGameMessageName(name), name);
+  }
+  for (const bad of [
+    "",
+    "1abc",
+    "a_b",
+    "a-b",
+    "a.b",
+    "Request Login",
+    "https://example.com",
+    "中文消息",
+    "a".repeat(41),
+    '{"a":1}',
+    "eyJhbGciOiJIUzI1NiJ9.e30.sig",
+  ]) {
+    assert.equal(safeGameMessageName(bad), "", bad);
+  }
 });
