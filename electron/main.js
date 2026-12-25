@@ -193,7 +193,9 @@ function baseWindowOptions(preset) {
     useContentSize: true,
     maxWidth: MAX_WIDTH,
     maxHeight: MAX_HEIGHT,
-    resizable: false,
+    // Start resizable so Electron's saved Linux size constraints are updated
+    // when the menu bar is attached; resizeToPreset locks the window before show.
+    resizable: true,
     maximizable: false,
     fullscreenable: false,
     backgroundColor: '#080a0e',
