@@ -343,6 +343,33 @@ test("CloudClient.request surfaces API and HTTP errors", async () => {
   await assert.rejects(malformed.walletInfo(), /Cloud HTTP 200/);
 });
 
+test("CloudClient.request keeps a bounded response snippet on HTTP errors", async () => {
+  const plain = new CloudClient({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 400,
+      text: async () => `  {"msg":"bad bizData"}\n ${"x".repeat(600)}`,
+    }),
+  });
+  await assert.rejects(plain.walletInfo(), (err) => {
+    assert.match(err.message, /Cloud HTTP 400: \/Message\/WalletInfo body: /);
+    assert.match(err.message, /bad bizData/);
+    assert.ok(err.message.length < 420);
+    return true;
+  });
+
+  const api = new CloudClient({
+    fetchImpl: async () => jsonResponse({ code: 400, msg: "invalid param" }, 400),
+  });
+  await assert.rejects(api.walletInfo(), (err) => {
+    assert.ok(err instanceof CloudApiError);
+    assert.equal(err.httpStatus, 400);
+    assert.match(err.message, /invalid param/);
+    assert.match(err.message, /\(HTTP 400\)/);
+    return true;
+  });
+});
+
 test("CloudClient.request enforces its timeout and external abort signal", async () => {
   const slowFetch = (url, init) =>
     new Promise((resolve, reject) => {

@@ -81,7 +81,7 @@ FFmpeg。默认 `ffplay` / `ffmpeg` 会优先使用包内 `ffmpeg/bin` 下的可
 命令行的单次用法：
 
 ```powershell
-cd cloud-wuwa-direct-0.2.1-win-x64
+cd cloud-wuwa-direct-0.2.2-win-x64
 .\CloudWuwaDirect.exe help
 .\CloudWuwaDirect.exe conf --json
 .\CloudWuwaDirect.exe login import --json login.json
@@ -177,6 +177,12 @@ node cli.mjs cancel
   内容包括 `deviceId` 与 `sdkLogin`（token/cuid/openid/username/phone）。
 - 日志与 `login show` 对手机号、token、clientSecret 做了脱敏；`--json` 输出不包含明文凭据。
 - 本项目源码不包含任何账号、token 或短信验证码；不要把自己的会话文件分享给他人。
+
+## 修复记录
+
+- 0.2.2：`wlResourceData.bizData` 改为与官方 `WLCG.getBizData()` 一样输出 JSON **字符串**
+  （之前误传对象，可能导致 `CommonStartGame` 返回 HTTP 400）；云接口出错时错误信息附带
+  HTTP 状态与脱敏后的响应体片段，方便诊断 400 原因。
 
 ## 未验证项与已知限制
 

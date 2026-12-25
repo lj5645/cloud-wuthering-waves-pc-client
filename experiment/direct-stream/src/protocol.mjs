@@ -173,8 +173,10 @@ export function buildSDPInfo(sdkData, options = {}) {
   };
 }
 
-// getBizData() from the Welink web SDK (v() helper).
-export function buildBizData(options = {}) {
+// getBizData() from the Welink web SDK (v() helper). The official SDK returns
+// JSON.stringify(data) — a string, not an object — and stores that string in
+// wlResourceData.bizData. Sending an object instead makes CommonStartGame 400.
+export function buildBizDataObject(options = {}) {
   const {
     ua = defaultUserAgent(),
     os,
@@ -200,6 +202,10 @@ export function buildBizData(options = {}) {
   else if (ua.includes("Chrome") || ua.includes("Safari") || ua.includes("Edge")) data.osVer = ua.split(")")[2];
   else data.osVer = ua;
   return data;
+}
+
+export function buildBizData(options = {}) {
+  return JSON.stringify(buildBizDataObject(options));
 }
 
 const DEFAULT_CMD_LINE_TEMPLATE =

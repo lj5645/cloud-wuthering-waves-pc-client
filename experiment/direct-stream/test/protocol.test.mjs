@@ -5,6 +5,7 @@ import {
   appendCandidatesToFirstMedia,
   buildAuthV2Cmd,
   buildBizData,
+  buildBizDataObject,
   buildBusinessDataConfirmCmd,
   buildCmdLine,
   buildLaunchParams,
@@ -176,7 +177,7 @@ test("buildSDPInfo without player info uses empty p/r and defaults", () => {
   assert.equal(info.net.t, "connected");
 });
 
-test("buildBizData includes osVer, ping and extSDK", () => {
+test("buildBizData returns the JSON string the official getBizData() sends", () => {
   const ua =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
   const biz = buildBizData({
@@ -186,27 +187,33 @@ test("buildBizData includes osVer, ping and extSDK", () => {
       { nodeId: 2001010, pingResult: 15 },
     ],
   });
-  assert.equal(biz.btype, "");
-  assert.equal(biz.os, "WINDOWS");
-  assert.equal(biz.osVer, " Chrome/131.0.0.0 Safari/537.36");
-  assert.equal(biz.clientVer, WELINK.clientVer);
-  assert.equal(biz.osCategory, "H5");
-  assert.equal(biz.isOneLine, 1);
-  assert.equal(biz.extSDK, "{\"certHash\":true}");
-  assert.deepEqual(biz.ping, [
+  assert.equal(typeof biz, "string");
+  assert.equal(biz, JSON.stringify(JSON.parse(biz)));
+  const parsed = JSON.parse(biz);
+  assert.equal(parsed.btype, "");
+  assert.equal(parsed.os, "WINDOWS");
+  assert.equal(parsed.osVer, " Chrome/131.0.0.0 Safari/537.36");
+  assert.equal(parsed.clientVer, WELINK.clientVer);
+  assert.equal(parsed.osCategory, "H5");
+  assert.equal(parsed.isOneLine, 1);
+  assert.equal(parsed.extSDK, "{\"certHash\":true}");
+  // Official code JSON.stringify()s the extSDK string too, so parsed.extSDK
+  // stays a JSON string (not an object).
+  assert.equal(typeof parsed.extSDK, "string");
+  assert.deepEqual(parsed.ping, [
     { nodeId: "n1", result: 42 },
     { nodeId: 2001010, result: 15 },
   ]);
 
-  const noPing = buildBizData({ ua, os: "CUSTOM" });
+  const noPing = buildBizDataObject({ ua, os: "CUSTOM" });
   assert.equal(noPing.os, "CUSTOM");
   assert.equal("ping" in noPing, false);
 });
 
 test("buildBizData uses the Firefox split(\")\")[1] slice like the H5 SDK", () => {
   const ua = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
-  const biz = buildBizData({ ua });
-  assert.equal(biz.osVer, " Gecko/20100101 Firefox/130.0");
+  const parsed = JSON.parse(buildBizData({ ua }));
+  assert.equal(parsed.osVer, " Gecko/20100101 Firefox/130.0");
 });
 
 test("buildCmdLine matches the official template", () => {

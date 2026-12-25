@@ -164,8 +164,7 @@ export function formatWaitSeconds(seconds) {
 // HTTP client
 // ---------------------------------------------------------------------------
 
-export class CloudClient {
-  constructor(options = {}) {
+export class CloudClient {  constructor(options = {}) {
     this.baseUrl = options.baseUrl ?? CLOUD.baseUrl;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.timeoutMs = options.timeoutMs ?? CLOUD.timeoutMs;
@@ -220,21 +219,26 @@ export class CloudClient {
         body: hasBody ? JSON.stringify(body) : undefined,
         signal: controller.signal,
       });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
+      const { data, snippet } = await readResponseBody(res);
       if (!data || typeof data !== "object" || data.code === undefined) {
-        throw new Error(`Cloud HTTP ${res?.status ?? "?"}: ${pathname}`);
+        const detail = snippet ? ` body: ${snippet}` : "";
+        throw new Error(`Cloud HTTP ${res?.status ?? "?"}: ${pathname}${detail}`);
       }
       const code = Number(data.code);
+      const ok = res?.ok !== false;
       if (code === CLOUD.codes.success || allowCodes.map(Number).includes(code)) {
-        if (res.ok === false) throw new Error(`Cloud HTTP ${res.status}: ${pathname}`);
+        if (!ok) {
+          const detail = snippet ? ` body: ${snippet}` : "";
+          throw new Error(`Cloud HTTP ${res.status}: ${pathname}${detail}`);
+        }
         return data;
       }
-      throw new CloudApiError(code, data.msg || data.message || "", data);
+      const apiError = new CloudApiError(code, data.msg || data.message || "", data);
+      if (!ok) {
+        apiError.httpStatus = res.status;
+        apiError.message += ` (HTTP ${res.status})`;
+      }
+      throw apiError;
     } catch (err) {
       if (timedOut) throw new Error(`Cloud request timeout after ${this.timeoutMs}ms: ${pathname}`);
       if (signal?.aborted) throw createAbortError("request aborted");
@@ -341,4 +345,33 @@ export class CloudClient {
 
 function optionsTraceId() {
   return randomHex(16);
+}
+
+function responseSnippet(text) {
+  return String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+}
+
+// Read the body once so non-JSON HTTP errors (e.g. CommonStartGame 400) keep a
+// short, sanitized body snippet in the error message. Fake responses that only
+// implement json() still work.
+async function readResponseBody(res) {
+  if (typeof res?.text === "function") {
+    let text = "";
+    try {
+      text = await res.text();
+    } catch {
+      text = "";
+    }
+    if (!text) return { data: null, snippet: "" };
+    try {
+      return { data: JSON.parse(text), snippet: responseSnippet(text) };
+    } catch {
+      return { data: null, snippet: responseSnippet(text) };
+    }
+  }
+  try {
+    return { data: await res.json(), snippet: "" };
+  } catch {
+    return { data: null, snippet: "" };
+  }
 }
