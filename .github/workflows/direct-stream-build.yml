@@ -65,7 +65,7 @@ jobs:
           $res = $raw | ConvertFrom-Json
           if ($code -ne 0) { throw "Electron smoke exit code $code" }
           if (-not $res.ok) { throw "Electron smoke result ok=false" }
-          foreach ($name in @('protocol','ready','uiReady','title','preloadApi','noNodeGlobals','state','appVersion','sessionShape','noSecretInSummary','dataDirOk')) {
+          foreach ($name in @('protocol','ready','uiReady','title','preloadApi','noNodeGlobals','state','appVersion','sessionShape','noSecretInSummary','dataDirOk','logFileOk','webrtc')) {
             if (-not $res.checks.$name) { throw "Electron smoke check failed: $name" }
           }
           $expectedData = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path 'data'))
@@ -126,7 +126,7 @@ jobs:
           $res = $raw | ConvertFrom-Json
           if ($code -ne 0) { throw "Packaged GUI smoke exit code $code" }
           if (-not $res.ok) { throw "Packaged GUI smoke result ok=false" }
-          foreach ($name in @('protocol','ready','uiReady','title','preloadApi','noNodeGlobals','state','appVersion','sessionShape','noSecretInSummary','dataDirOk')) {
+          foreach ($name in @('protocol','ready','uiReady','title','preloadApi','noNodeGlobals','state','appVersion','sessionShape','noSecretInSummary','dataDirOk','logFileOk','webrtc')) {
             if (-not $res.checks.$name) { throw "Packaged GUI smoke check failed: $name" }
           }
           $expectedData = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path 'dist\win-unpacked\data'))
@@ -307,6 +307,7 @@ jobs:
             "- MD5SUMS.txt",
             "",
             "GUI usage: extract to a writable folder and double-click CloudWuwaDirect.exe; log in with phone + SMS code (solve GeeTest v4 manually on the official page if asked) or import an existing session JSON; choose resolution/FPS; click 开始游戏; click the game video to lock mouse and keyboard (Esc releases, F11 toggles fullscreen). Keyboard and mouse only; no gamepad.",
+            "Runtime logs are now visible inside the game overlay via 查看运行日志 / 运行日志 and saved (sanitized) to data\\logs\\app.log beside the exe. 0.3.2 aligns the signaling offer flow with the official DISPATCH path (no ICE-gathering wait or local candidate append), alerts and logs possible auto-play issues (video muted), records sanitized SDP/ICE/DataChannel/track/media/WebRTC stats diagnostics, and logs startup/load/crash events to app.log. If the picture still does not appear, share data\\logs\\app.log (never share session.json, tokens, phone numbers or verification codes).",
             "All local data (session.json, settings/localStorage, cache, logs) is stored in the data folder beside the main exe, not under %USERPROFILE% / %APPDATA%. An old session in %USERPROFILE%\\.cloud-wuwa-direct\\session.json is no longer auto-read; import it once via the GUI if needed.",
             "",
             "CommonStartGame bizData is sent as a JSON string since 0.2.2; if HTTP 400 persists, share the sanitized response snippet shown in the GUI error banner/log.",

@@ -1,11 +1,13 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
 实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、查看时长、选分辨率与
-帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel 直连云·鸣潮云端，
-用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）仍保留用于排查问题，
-但不再是主要使用方式。所有本机会话、设置与缓存都保存在主程序目录下的 `data` 文件夹内，不使用
-`%USERPROFILE%` / `%APPDATA%` 下的默认路径。
+桌面窗口程序**（当前版本 0.3.2）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
+直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
+仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
+目录下的 `data` 文件夹内，不使用 `%USERPROFILE%` / `%APPDATA%` 下的默认路径。0.3.2 起运行
+日志会直接显示在游戏舞台里（「运行日志」/「查看运行日志」），并同步（脱敏后）追加保存到
+`data\logs\app.log`。
 
 > **重要说明**
 > - 这是个人学习/实验性质的原型，与库洛游戏（Kuro Games）无关，也未经官方授权。
@@ -14,7 +16,7 @@
 > - 本原型不包含验证码绕过、外挂、注入或任何绕过风控的逻辑；需要 GeeTest v4 验证码时，
 >   必须由你在官方页面正常完成后把结果参数填入界面或命令行。
 > - 整套“真实账号 + 真机直播 + 键鼠输入”的链路**尚未实测验证**（见文末“未验证项”），
->   0.3.1 只保证了离线单元测试和 Electron 界面冒烟；请以实验心态使用。
+>   0.3.2 只保证了离线单元测试和 Electron 界面离线冒烟（含 WebRTC 本机协商探针）；请以实验心态使用。
 
 ## 它做什么
 
@@ -29,10 +31,12 @@
 
 [Electron 渲染进程 gui/renderer.mjs]  ← 沙箱内，无 Node 权限，CSP 限制
   ├─ 原生 RTCPeerConnection + DataChannel("welink") + WebSocket 信令
-  │    STUN 以外的纯 host candidate，官方 SDP 改写、gsUrl -> "connected to gs"
-  │    -> offer -> answer(改写候选) -> READY(1s) / 心跳(2s)
-  │    protoVersion -> PackedData(SDPInfo) / 业务数据确认 / 退出处理
-  ├─ <video>/<audio> 原生播放 H264 + Opus（自动播放，静音策略已放宽）
+  │    按官方 DISPATCH 流程：setLocalDescription 后立即提交 offer，不等待 ICE 收集、
+  │    不把本机候选追加进 offer；gsUrl -> "connected to gs" -> offer -> answer(改写候选)
+  │    -> READY(1s) / 心跳(2s) / protoVersion -> PackedData(SDPInfo) / 业务确认 / 退出处理
+  ├─ <video>/<audio> 原生播放 H264 + Opus（视频静音自动播放，声音走独立 <audio>）
+  ├─ 运行诊断：脱敏 SDP/候选/ICE/DataChannel/轨道/媒体事件/WebRTC 统计快照，
+  │    显示在舞台日志抽屉并落盘到 data\logs\app.log
   └─ 键鼠输入：CtrlMsg SimpleCmd + InputOPData，指针锁定，Esc 释放
 ```
 
@@ -40,7 +44,7 @@
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.1，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.2，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/IPC/菜单/自定义协议/冒烟
@@ -58,6 +62,8 @@ experiment/direct-stream/
     cloud.mjs             云游戏 API 客户端、时长/卡片选择、区服整理
     h5login.mjs           H5 登录接口、GeeTest 参数、会话文件读写
     storage.mjs           主程序目录下 data 文件夹的路径解析（CLI 与 GUI 共用）
+    diagnostics.mjs       脱敏的 SDP / WebRTC 统计摘要（不输出地址、指纹、ICE 凭据）
+    log-sanitize.mjs      落盘日志脱敏（JWT/Authorization/敏感字段/手机号）与单行化
     protocol.mjs          Node 侧 SimpleCmd protobuf、PackedData、SDP 改写
     speed.mjs             Welink 测速配置 + WebSocket ping 节点测速
     welink-client.mjs     Node/werift 版 Welink 客户端（CLI 与旧链路使用）
@@ -72,15 +78,18 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.1-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.2-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
 - 包内自带 Electron 运行时，不需要安装 Node.js、FFmpeg 或任何依赖。
 - 程序会把全部本机数据写到 `CloudWuwaDirect.exe` 所在目录的 `data` 文件夹（首次运行会自动
   创建），因此请把压缩包解压到有写入权限的目录；不要放在只读的 `Program Files` 下。
+- 运行日志会写到 `data\logs\app.log`；如果卡在“等待游戏画面”，直接点画面上的「查看运行日志」
+  或工具栏的「运行日志」，也可以把 `data\logs\app.log` 发给开发者排查（不要发送
+  `data\session.json`、短信验证码或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.1-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.2-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -105,14 +114,20 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
 4. 点 **「开始游戏」**：界面依次执行 云登录 → 查时长 → 设置区服策略 → 测速 → 获取区服 →
    `CommonStartGame` →（如需）排队 → 解析 GS 地址 → 浏览器原生 WebRTC 直连。过程中显示进度，
    启动/排队阶段可点「取消启动」或「取消连接」。
-5. **进入游戏舞台**：收到视频轨后自动播放画面和声音。
+5. **进入游戏舞台**：收到视频轨后自动播放画面和声音（`<video>` 默认静音以避开自动播放拦截，
+   声音由独立 `<audio>` 播放）。连接过程的信令/SDP/ICE/数据通道/媒体事件会持续显示在舞台日志里。
    - **点击画面**：锁定鼠标和键盘（Pointer Lock）。
    - **Esc**：释放鼠标（同时自动松开所有已按下的键/按钮）。
    - **F11**：切换全屏（窗口顶部和舞台工具栏也有全屏按钮）。
-   - 舞台底部工具栏：「停止游戏」、指针锁定提示、全屏、当前连接状态。
+   - 舞台底部工具栏：「停止游戏」、指针锁定提示、全屏、「运行日志」、当前连接状态。
+   - **查看运行日志**：点覆盖层上的「查看运行日志」或工具栏的「运行日志」打开日志抽屉
+     （「收起」关闭）。全部日志同时脱敏追加到 `data\logs\app.log`（超过 1 MiB 轮转为
+     `app.log.1`）；启动器页底部按钮只清空当前界面文本，不影响已落盘的 `app.log`。
    - 画面播放后，舞台覆盖层自动隐藏；若云端返回进度、退出、重启等命令，会显示在日志和状态里。
+   - 等待画面超过 1.5/5/12/25 秒时会记录连接状态、候选对、视频/音频 RTP 与解码统计，并给出
+     卡在 ICE、DTLS/RTP、解码还是 `<video>` 自动播放的提示；12 秒后覆盖层也会显示原因摘要。
 6. **出错时**：红色横幅显示错误信息（云接口 HTTP 状态与脱敏后的响应体片段、信令/ICE/数据通道
-   错误等），底部「运行日志」保留流程日志（不打印 token、cuid、手机号原文）。
+   错误等），底部「运行日志」和舞台日志抽屉都会保留流程日志（不打印 token、cuid、手机号原文）。
 
 ### 键鼠输入
 
@@ -177,19 +192,41 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 - 桌面端中，登录 token、`cuid`、手机号只存在于 Electron **主进程**和本机会话文件
   （`<主程序目录>\data\session.json`，目录 0700、文件 0600），渲染进程拿不到完整会话。
 - 本机持久化数据全部集中在主程序目录的 `data` 文件夹：`session.json`（登录会话）、
-  Chromium/Electron 的 `userData` 与 `sessionData`（localStorage 设置、缓存）、`logs`、
-  `crash-dumps`。程序不再默认读写 `%USERPROFILE%\.cloud-wuwa-direct` 或 `%APPDATA%`；
-  也支持用环境变量 `CLOUD_WUWA_DIRECT_DATA_DIR` 手动指定 `data` 之外的位置。
+  Chromium/Electron 的 `userData` 与 `sessionData`（localStorage 设置、缓存）、`logs`
+  （含 `app.log`）、`crash-dumps`。程序不再默认读写 `%USERPROFILE%\.cloud-wuwa-direct`
+  或 `%APPDATA%`；也支持用环境变量 `CLOUD_WUWA_DIRECT_DATA_DIR` 手动指定 `data` 之外的位置。
 - 渲染进程启用了 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、CSP
   （仅 `wuwa://app` 自身脚本/样式/媒体），只通过 `preload.cjs` 的 `window.wuwaDirect` 调用
   主进程接口；`window.open` 被拒绝，导航限制在 `wuwa://app/`。
 - 启动成功后主进程会把云端下发的启动数据 `sdkData`（WebRTC 建连所需，含 `packedData` 等）交给
   渲染进程做原生 WebRTC 握手；这属于本次启动的短期会话数据，不会写入 localStorage。
 - 界面会话摘要只含 `updatedAt`、脱敏用户名、脱敏手机号；日志不打印 token、`cuid`、明文手机号。
+  `data\logs\app.log` 在写入前会脱敏 JWT、`Authorization`/Cookie、token/cuid/phone/密码等字段
+  值及疑似手机号；SDP/统计摘要不包含候选地址、ICE 用户名/密码或 DTLS 指纹。主进程只接受来自
+  本窗口 `wuwa://app/` 页面的 `app:log` 消息，并限制单行长度、按 1 MiB 轮转。
 - 登录信息与会话只保存在本机，不会上传到任何其它地方；请不要把自己的会话文件分享给他人。
+  `app.log` 用于排查连接问题，可先自行检查后再分享；**绝不要分享 `session.json`、短信验证码或密码**。
 
 ## 修复与版本记录
 
+- **0.3.2**：针对“握手已完成但一直卡在等待视频流、且看不到客户端日志”的反馈：
+  - 舞台覆盖层和底部工具栏新增「查看运行日志 / 运行日志」抽屉，实时显示流程日志；主进程新增
+    `app:log` IPC，把渲染进程与主进程/窗口事件（启动、页面加载失败、preload 错误、渲染进程
+    退出、窗口关闭等）脱敏后追加到 `data\logs\app.log`（1 MiB 轮转）。界面底部清空按钮只清空
+    当前显示，不影响落盘日志。
+  - 对齐官方 DISPATCH 信令流程：`setLocalDescription` 后立即发送 offer，不再等待 ICE 收集完成，
+    也不把本机候选追加进 offer（此前 GUI 会等待并拼候选，可能与 GS 不兼容）。
+  - 增加脱敏诊断：原始/改写后的 offer 与 answer SDP 摘要、候选统计（仅类型/协议/数量）、ICE
+    与信令状态、DataChannel 状态、远端轨道、`<video>/<audio>` 媒体事件和错误码、WebRTC
+    `getStats` 摘要；等待画面 1.5/5/12/25 秒时输出统计与卡点提示（ICE 无成功候选对 / RTP 未到 /
+    收到 RTP 未解码 / 已解码但 `<video>` 未播放等），12 秒后在覆盖层显示提示。
+  - `<video>` 默认静音自动播放并显式监听/重试 `canplay`，音频仍由独立 `<audio>` 播放；
+    覆盖层只在尚未播放画面时显示。
+  - Electron 离线冒烟新增 `logFileOk`（确认 `data\logs\app.log` 实际写入）和 `webrtc`
+    （本机创建 RTCPeerConnection、生成 offer、验证 H264/Opus、`stereo=1`、H265 剥离、
+    `setLocalDescription` 接受改写 SDP、DataChannel 初始状态）检查。
+  - 真实账号直播与输入仍未实测；0.3.2 只通过离线单测、Linux 语法检查与 Windows Electron
+    离线冒烟。若仍卡住，请把 `data\logs\app.log` 脱敏后发给开发者定位。
 - **0.3.1**：所有本机数据改存到主程序目录下的 `data` 文件夹：`data\session.json` 保存登录会话，
   Electron 的 `userData`/`sessionData`（localStorage 设置与缓存）、`logs`、`crash-dumps`
   也重定向到 `data` 下；CLI 的默认会话和临时 SDP 同样放在主程序 `data` 下，不再默认使用
@@ -214,18 +251,21 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
    `login send-code` / `login verify` / `wallet` / `nodes` 有成功输出，但真实启动尚未成功。
 2. **真实下发 / HTTP 400**：`CommonStartGame` 的 `wlResourceData` / `bizData` / `cmdLine` 等字段
    按官方 web 端静态还原。0.2.2 已把 `bizData` 修正为 JSON 字符串，但真实账号重测是否因此通过
-   **未验证**；若 0.3.1 仍报 HTTP 400，请把界面/日志中脱敏后的响应体片段发给开发者继续定位。
+   **未验证**；若仍报 HTTP 400，请把界面/日志中脱敏后的响应体片段发给开发者继续定位。
    `providerType` 只支持 Welink (1)，霍山/腾讯通道未实现。
 3. **浏览器 WebRTC 兼容性**：渲染进程使用 Chromium 原生 `RTCPeerConnection`（H264 + Opus，
-   发送 SDP 在 `codecType=18` 时移除 H265 描述，并尝试添加 FEC/extmap/FEC-FR）。官方网页使用
-   同一内核思路，但实际 offer/answer、候选改写、GS 侧是否接受 Electron 的 SDP **未实测**；
-   ARM 判断、无 FEC 降级路径仅由离线单测覆盖。
+   发送 SDP 在 `codecType=18` 时移除 H265 描述，并尝试添加 FEC/extmap/FEC-FR）。0.3.2 起已按官方
+   DISPATCH 流程在 `setLocalDescription` 后立即发送 offer（不等待 ICE 收集、不追加本机候选），
+   并以离线冒烟探针确认 Chromium 接受改写后的 offer；但真实 offer/answer、候选改写、GS 侧是否
+   接受 Electron 的 SDP、实际 ICE 能否连通**仍未实测**；ARM 判断、无 FEC 降级路径仅由离线单测
+   覆盖。0.3.1 用户反馈卡在“等待游戏画面”，本次日志将用于定位：若仍出现，请查看
+   `data\logs\app.log` 里的 SDP 摘要、ICE 状态与统计提示。
 4. **网络连通**：只使用 host candidate（无 STUN/TURN）；answer 中的候选 IP/端口按官方 `BH()`
    逻辑改写为解析出的 GS 地址，能否直连取决于本机到 GS 的 UDP 可达性。
 5. **流媒体链路**：DataChannel 的 `READY`（1 秒）、心跳（2 秒）、`protoVersion -> PackedData`
    （`encodeURI(packedData)` 字节 + SDPInfo）、业务数据确认、退出命令字节来自官方前端常量；
    Chromium 能否正确接收/解码云端 H264 视频与 Opus 音频、`<video>` 自动播放策略在 Windows
-   上的实际表现**未实测**。
+   上的实际表现**未实测**（0.3.2 已默认静音视频、补齐媒体事件/错误日志与统计提示）。
 6. **输入协议**：键盘/鼠标 `CtrlMsg` 的 protobuf 编码、action 编号、指针锁定坐标换算按官方 H5
    SDK 静态还原；游戏客户端是否响应这些输入**未实测**，**没有手柄/Gamepad 支持**。
 7. **功能范围**：没有断线重连、没有 `GameRestart` 自动处理（只记录日志）、没有 `keepLive` 回复、
@@ -238,13 +278,15 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   测速、Node Werift 客户端、answer SDP 改写、播放参数、UDP 转发，以及 0.3.0 新增的
   `browser-protocol`（SimpleCmd/PackedData/SDP 改写/服务器命令）、`browser-input`（InputOPData
   编码/键鼠归一化/鼠标状态）、`game-flow`（启动流程/排队/取消/摘要脱敏）、`gui-package`
-  （页面 ID/预加载通道/打包配置静态检查）。**不访问任何线上接口**。
+  （页面 ID/预加载通道/打包配置静态检查），以及 0.3.2 新增的 `diagnostics`（脱敏 SDP/WebRTC
+  统计摘要与不泄漏地址/凭据）和 `log-sanitize`（日志脱敏、单行化与截断）。**不访问任何线上接口**。
 - `.github/workflows/direct-stream.yml`：`ubuntu-latest` + Node 24，安装依赖、`node --check`
-  语法检查、`npm test`。
+  语法检查（含新增诊断/脱敏模块与测试）、`npm test`。
 - `.github/workflows/direct-stream-build.yml`：`windows-latest` + Node 24，安装依赖并运行离线测试；
   运行 Electron 离线冒烟（`electron . --smoke-test <file>`，检查 `wuwa://app` 协议、预加载 API、
   无 Node 全局变量、会话摘要不含 token/手机号、`userData`/`sessionData` 位于主程序 `data`
-  文件夹等）；用 `electron-builder` 打 Windows x64 zip
-  `cloud-wuwa-direct-<version>-win-x64.zip`；另外保留下载/校验 FFmpeg、编译
-  `CloudWuwaDirect.exe` 启动器的 CLI 便携包 `cloud-wuwa-direct-cli-<version>-win-x64.zip`；
-  两个 zip 与 `MD5SUMS.txt` 一起发布到滚动预发布 `direct-stream-latest`。
+  文件夹、`logFileOk` 确认 `data\logs\app.log` 已写入、`webrtc` 离线协商探针通过等）；用
+  `electron-builder` 打 Windows x64 zip `cloud-wuwa-direct-<version>-win-x64.zip`；另外保留
+  下载/校验 FFmpeg、编译 `CloudWuwaDirect.exe` 启动器的 CLI 便携包
+  `cloud-wuwa-direct-cli-<version>-win-x64.zip`；两个 zip 与 `MD5SUMS.txt` 一起发布到滚动预发布
+  `direct-stream-latest`。

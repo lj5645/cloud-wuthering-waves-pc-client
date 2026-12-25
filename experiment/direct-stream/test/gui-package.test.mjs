@@ -48,6 +48,8 @@ test("GUI files, icons and imports are present", () => {
     "src/browser-input.mjs",
     "src/game-flow.mjs",
     "src/storage.mjs",
+    "src/diagnostics.mjs",
+    "src/log-sanitize.mjs",
   ]) {
     assert.ok(exists(file), `missing ${file}`);
   }
@@ -101,13 +103,49 @@ test("preload invoke/event channels are handled by the main process", () => {
   const main = read("gui/main.mjs");
   const invoked = matchAll(preload, /invoke\("([^"]+)"/g);
   const listened = matchAll(preload, /ipcRenderer\.on\("([^"]+)"/g);
+  const sentFromPreload = matchAll(preload, /ipcRenderer\.send\("([^"]+)"/g);
   const handled = new Set(matchAll(main, /ipcMain\.handle\("([^"]+)"/g));
+  const handledOn = new Set(matchAll(main, /ipcMain\.on\("([^"]+)"/g));
   const sent = new Set(matchAll(main, /sendEvent\("([^"]+)"/g));
   assert.ok(invoked.length >= 10);
   assert.deepEqual(invoked.filter((channel) => !handled.has(channel)), []);
   assert.ok(listened.includes("game:event"));
   assert.ok(listened.includes("window:event"));
   assert.deepEqual(listened.filter((channel) => !sent.has(channel)), []);
+  assert.ok(sentFromPreload.includes("app:log"));
+  assert.deepEqual(sentFromPreload.filter((channel) => !handledOn.has(channel)), []);
+});
+
+test("runtime logs persist under data/logs/app.log and are visible in the stage overlay", () => {
+  const main = read("gui/main.mjs");
+  const preload = read("gui/preload.cjs");
+  const renderer = read("gui/renderer.mjs");
+  const html = read("gui/index.html");
+  const css = read("gui/style.css");
+  assert.match(main, /from "\.\.\/src\/log-sanitize\.mjs"/);
+  assert.match(main, /path\.join\(DATA_DIR, "logs"\)/);
+  assert.match(main, /path\.join\(LOG_DIR, "app\.log"\)/);
+  assert.match(main, /function appendAppLog\(/);
+  assert.match(main, /sanitizeLogText\(text, APP_LOG_TEXT_LIMIT\)/);
+  assert.match(main, /ipcMain\.on\("app:log"/);
+  assert.match(main, /event\.sender !== contents/);
+  assert.match(main, /frameUrl\.startsWith\("wuwa:\/\/app\/"\)/);
+  assert.match(main, /logFileOk:/);
+  assert.match(main, /webrtcProbe:/);
+  assert.match(preload, /log:\s*\(line\)\s*=>\s*ipcRenderer\.send\("app:log"/);
+  assert.match(renderer, /api\.log\(line\)/);
+  assert.match(renderer, /formatSdpSummary/);
+  assert.match(renderer, /formatStatsSummary/);
+  assert.match(renderer, /setStageLogOpen/);
+  assert.match(renderer, /btnOverlayLog/);
+  assert.match(renderer, /btnStageLog/);
+  assert.match(html, /id="stageLogPanel"/);
+  assert.match(html, /id="stageLogOutput"/);
+  assert.match(html, /id="btnOverlayLog"/);
+  assert.match(html, /id="btnStageLog"/);
+  assert.match(html, /<video id="gameVideo"[^>]*autoplay muted playsinline/);
+  assert.match(css, /\.stage-log-panel\s*\{/);
+  assert.match(css, /\.overlay-actions\s*\{/);
 });
 
 test("renderer uses browser WebRTC/signaling modules without Node globals", () => {
@@ -123,6 +161,12 @@ test("renderer uses browser WebRTC/signaling modules without Node globals", () =
   assert.match(renderer, /HEARTBEAT_BYTES/);
   assert.match(renderer, /EXIT_BYTES/);
   assert.match(renderer, /requestPointerLock/);
+  assert.match(renderer, /from "\.\.\/src\/diagnostics\.mjs"/);
+  assert.match(renderer, /prepareOfferSdps/);
+  assert.match(renderer, /scheduleStreamDiagnostics/);
+  assert.match(renderer, /smokeWebrtcProbe/);
+  assert.match(renderer, /gameVideo\.muted\s*=\s*true/);
+  assert.ok(!/waitForIceGathering|appendCandidatesToFirstMediaBrowser/.test(renderer));
   assert.ok(!/\brequire\(/.test(renderer));
   assert.ok(!/\bprocess\./.test(renderer));
   assert.ok(!/from\s+["']node:/.test(renderer));

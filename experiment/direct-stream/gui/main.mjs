@@ -41,6 +41,7 @@ import {
 } from "../src/game-flow.mjs";
 import { isAbortError, uuidV7 } from "../src/util.mjs";
 import { resolveElectronDataDir, setDataDir } from "../src/storage.mjs";
+import { sanitizeLogText } from "../src/log-sanitize.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, "..");
@@ -65,6 +66,46 @@ for (const [name, subdir] of [
   const dir = path.join(DATA_DIR, subdir);
   fs.mkdirSync(dir, { recursive: true });
   app.setPath(name, dir);
+}
+
+const LOG_DIR = path.join(DATA_DIR, "logs");
+const APP_LOG_FILE = path.join(LOG_DIR, "app.log");
+const MAX_APP_LOG_BYTES = 1024 * 1024;
+const APP_LOG_TEXT_LIMIT = 1800;
+
+// Append one sanitized line to <data>/logs/app.log; rotate at 1 MiB.
+// Logging must never crash or block the app on filesystem errors.
+function appendAppLog(scope, text) {
+  try {
+    fs.mkdirSync(LOG_DIR, { recursive: true });
+    try {
+      if (fs.statSync(APP_LOG_FILE).size >= MAX_APP_LOG_BYTES) {
+        const rotated = `${APP_LOG_FILE}.1`;
+        try {
+          fs.rmSync(rotated, { force: true });
+        } catch {
+          // ignore missing/old rotation file
+        }
+        fs.renameSync(APP_LOG_FILE, rotated);
+      }
+    } catch {
+      // no existing log yet or rotation not possible
+    }
+    const stamp = new Date().toISOString();
+    const safeScope = String(scope || "app").replace(/[^a-z0-9_-]/gi, "").slice(0, 16) || "app";
+    const line = `[${stamp}] [${safeScope}] ${sanitizeLogText(text, APP_LOG_TEXT_LIMIT)}\n`;
+    fs.appendFileSync(APP_LOG_FILE, line, { encoding: "utf8", mode: 0o600 });
+  } catch {
+    // ignore log write failures
+  }
+}
+
+function fileHasContent(file) {
+  try {
+    return fs.existsSync(file) && fs.statSync(file).size > 0;
+  } catch {
+    return false;
+  }
 }
 
 const MIME_TYPES = {
@@ -280,9 +321,25 @@ function registerIpc() {
     session: loadSessionInfo(),
   }));
 
+  // Renderer log lines are persisted (sanitized) to <data>/logs/app.log.
+  // Only accept messages from this window's own wuwa://app frame.
+  ipcMain.on("app:log", (event, payload) => {
+    try {
+      const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+      if (!contents || event.sender !== contents) return;
+      const frameUrl = String(event.senderFrame?.url || contents.getURL() || "");
+      if (!frameUrl.startsWith("wuwa://app/")) return;
+      if (typeof payload !== "string" || !payload) return;
+      appendAppLog("renderer", payload.slice(0, APP_LOG_TEXT_LIMIT));
+    } catch {
+      // ignore log messages from unexpected senders
+    }
+  });
+
   ipcMain.handle("session:logout", () => {
     try {
       clearSession(defaultSessionPath());
+      appendAppLog("main", "已退出登录并删除本机会话");
       return { ok: true, session: loadSessionInfo() };
     } catch (err) {
       return { ok: false, error: serializeError(err) };
@@ -384,6 +441,11 @@ function registerIpc() {
     });
     const { log, onProgress } = makeProgressLogger();
     try {
+      const options = payload?.options || {};
+      appendAppLog(
+        "main",
+        `请求启动：${Number(options.width) || "?"}x${Number(options.height) || "?"}@${Number(options.fps) || "?"}fps bitrateGear=${options.bitrateGear ?? "?"} payType=${String(options.payType ?? "?").slice(0, 16)} regionModel=${options.regionModel ?? "?"}`,
+      );
       const session = requireSession();
       const prepared = await prepareGame({
         session,
@@ -399,6 +461,7 @@ function registerIpc() {
         onProgress,
       });
       const summary = publicStartSummary(prepared, started);
+      appendAppLog("main", "云端下发成功，准备在渲染进程建立 WebRTC 直连");
       return {
         ok: true,
         sdkData: started.sdkData,
@@ -407,6 +470,7 @@ function registerIpc() {
       };
     } catch (err) {
       const error = serializeError(err);
+      appendAppLog("main", `启动失败：${error?.message || error}`);
       if (error.kind === "aborted") sendGameEvent({ type: "progress", phase: "cancelled", message: "已取消启动" });
       return { ok: false, error };
     } finally {
@@ -483,6 +547,31 @@ function createWindow() {
   if (typeof mainWindow.setMenuBarVisibility === "function") {
     mainWindow.setMenuBarVisibility(false);
   }
+  const windowContents = mainWindow.webContents;
+  windowContents.on("did-finish-load", () => {
+    appendAppLog("window", "主界面加载完成");
+  });
+  windowContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+    appendAppLog(
+      "window",
+      `界面加载失败 code=${code} ${String(description || "").slice(0, 80)} main=${Boolean(isMainFrame)} url=${String(url || "").slice(0, 160)}`,
+    );
+  });
+  windowContents.on("preload-error", (_event, preloadPath, error) => {
+    appendAppLog(
+      "window",
+      `preload 错误 ${path.basename(String(preloadPath || "?"))}: ${error?.message || error}`,
+    );
+  });
+  windowContents.on("render-process-gone", (_event, details) => {
+    appendAppLog(
+      "window",
+      `渲染进程退出 reason=${details?.reason || "?"} exitCode=${details?.exitCode ?? "?"}`,
+    );
+  });
+  windowContents.on("unresponsive", () => {
+    appendAppLog("window", "窗口无响应");
+  });
 
   // Chromium asks the embedder before granting pointer lock (mouse capture for
   // the game). Only allow pointer lock/fullscreen for this window's wuwa page.
@@ -512,6 +601,7 @@ function createWindow() {
   mainWindow.on("enter-full-screen", () => sendEvent("window:event", { type: "fullscreen", fullscreen: true }));
   mainWindow.on("leave-full-screen", () => sendEvent("window:event", { type: "fullscreen", fullscreen: false }));
   mainWindow.on("closed", () => {
+    appendAppLog("window", "主窗口已关闭");
     if (activeStart) activeStart.controller.abort();
     if (mainWindow) mainWindow = null;
   });
@@ -616,6 +706,7 @@ async function runSmokeTest(win, file) {
       "setFullscreen",
       "onGameEvent",
       "onWindowEvent",
+      "log",
     ];
     const missingApi = requiredApi.filter((name) => !info.apiKeys.includes(name));
     const forbiddenSummaryKeys = info.state?.summaryKeys?.filter((key) =>
@@ -623,6 +714,7 @@ async function runSmokeTest(win, file) {
     ) || [];
     const actualUserData = app.getPath("userData");
     const actualSessionData = app.getPath("sessionData");
+    const webrtc = info.smokeState?.webrtc || null;
     const checks = {
       protocol: info.protocol === "wuwa:",
       ready: info.ready === true,
@@ -638,6 +730,21 @@ async function runSmokeTest(win, file) {
         path.resolve(actualUserData) === path.resolve(DATA_DIR) &&
         path.resolve(actualSessionData) === path.resolve(DATA_DIR) &&
         fs.existsSync(DATA_DIR),
+      logFileOk: fileHasContent(APP_LOG_FILE),
+      webrtc: Boolean(
+        webrtc &&
+          webrtc.hasPc === true &&
+          webrtc.offerH264 === true &&
+          webrtc.offerOpus === true &&
+          webrtc.localApplied === true &&
+          webrtc.mungeRejected === false &&
+          webrtc.fallbackApplied === false &&
+          webrtc.sendH264 === true &&
+          webrtc.sendOpus === true &&
+          webrtc.sendH265 === false &&
+          webrtc.localType === "offer" &&
+          webrtc.dcState === "connecting",
+      ),
     };
     const ok = Object.values(checks).every(Boolean);
     result = {
@@ -646,10 +753,13 @@ async function runSmokeTest(win, file) {
       checks,
       missingApi,
       smokeState: info.smokeState,
+      webrtcProbe: webrtc,
       protocol: info.protocol,
       title: info.title,
       sessionFound: info.state?.found ?? null,
       stateError: info.stateError || null,
+      logFile: APP_LOG_FILE,
+      logFileBytes: fileHasContent(APP_LOG_FILE) ? fs.statSync(APP_LOG_FILE).size : 0,
       dataDir: actualUserData,
       sessionData: actualSessionData,
       expectedDataDir: DATA_DIR,
@@ -676,6 +786,10 @@ async function runSmokeTest(win, file) {
 app.setAppUserModelId(APP_ID);
 
 app.whenReady().then(() => {
+  appendAppLog(
+    "main",
+    `应用启动 v${EXPERIMENT_VERSION} electron=${process.versions.electron || "?"} chrome=${process.versions.chrome || "?"} node=${process.versions.node || "?"} platform=${process.platform}/${process.arch} packaged=${Boolean(app.isPackaged)}`,
+  );
   registerAppProtocol();
   registerIpc();
   const win = createWindow();
@@ -690,7 +804,12 @@ app.whenReady().then(() => {
   }
 });
 
+let quitLogged = false;
 app.on("before-quit", (event) => {
+  if (!quitLogged) {
+    quitLogged = true;
+    appendAppLog("main", "应用正在退出");
+  }
   if (quitInProgress) return;
   if (activeStart) {
     event.preventDefault();

@@ -4,7 +4,6 @@
 
 import { WELINK, HEARTBEAT_BYTES, EXIT_BYTES } from "../src/constants.mjs";
 import {
-  appendCandidatesToFirstMediaBrowser,
   buildBusinessDataConfirmCmdBytes,
   buildPackedDataCmdBytes,
   buildSdpInfoBrowser,
@@ -27,6 +26,11 @@ import {
   resolveKeyCode,
   updateMouseState,
 } from "../src/browser-input.mjs";
+import {
+  formatSdpSummary,
+  formatStatsSummary,
+  summarizeStats,
+} from "../src/diagnostics.mjs";
 
 const $ = (id) => document.getElementById(id);
 const api = window.wuwaDirect;
@@ -87,6 +91,11 @@ const ui = {
   stageTitle: $("stageTitle"),
   stageMessage: $("stageMessage"),
   btnCancelConnect: $("btnCancelConnect"),
+  btnOverlayLog: $("btnOverlayLog"),
+  stageLogPanel: $("stageLogPanel"),
+  stageLogOutput: $("stageLogOutput"),
+  btnStageLog: $("btnStageLog"),
+  btnCloseStageLog: $("btnCloseStageLog"),
   inputHint: $("inputHint"),
   btnStopGame: $("btnStopGame"),
   btnStageLock: $("btnStageLock"),
@@ -108,7 +117,9 @@ let runtime = null;
 let startAttempt = 0;
 let walletRequestId = 0;
 const logLines = [];
-const MAX_LOG_LINES = 240;
+const MAX_LOG_LINES = 400;
+const MAX_LOG_LINE_CHARS = 1000;
+const STREAM_DIAG_DELAYS_MS = [1500, 5000, 12000, 25000];
 
 const WALLET_PAY_LABELS = {
   auto: "自动选择",
@@ -155,14 +166,27 @@ function errorText(err) {
   return err.message || String(err);
 }
 
+function renderLogViews() {
+  const text = logLines.join("\n");
+  for (const el of [ui.logOutput, ui.stageLogOutput]) {
+    if (!el) continue;
+    el.textContent = text;
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
 function logLine(text) {
   const stamp = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-  const line = `[${stamp}] ${String(text ?? "").slice(0, 600)}`;
+  const line = `[${stamp}] ${String(text ?? "").slice(0, MAX_LOG_LINE_CHARS)}`;
   logLines.push(line);
   if (logLines.length > MAX_LOG_LINES) logLines.splice(0, logLines.length - MAX_LOG_LINES);
-  if (ui.logOutput) {
-    ui.logOutput.textContent = logLines.join("\n");
-    ui.logOutput.scrollTop = ui.logOutput.scrollHeight;
+  renderLogViews();
+  if (api && typeof api.log === "function") {
+    try {
+      api.log(line);
+    } catch {
+      // log persistence must never break gameplay
+    }
   }
 }
 
@@ -635,6 +659,14 @@ function hideStageOverlay() {
   ui.stageOverlay.classList.add("hidden-for-stream");
 }
 
+function setStageLogOpen(open) {
+  if (!ui.stageLogPanel) return;
+  const next = Boolean(open);
+  ui.stageLogPanel.hidden = !next;
+  if (ui.btnStageLog) ui.btnStageLog.textContent = next ? "收起日志" : "运行日志";
+  if (next) renderLogViews();
+}
+
 function updateStreamingWaitingOverlay(title, message) {
   if (!runtime || state.gamePhase !== "streaming" || runtime.videoPlaying) return;
   showStageOverlay(title, message, { spinner: true, cancelLabel: null });
@@ -644,7 +676,9 @@ function refreshStageStatus(rt) {
   if (!rt || rt.closed) return;
   const locked = document.pointerLockElement === ui.gameVideo;
   const parts = [`${rt.target.ip}:${rt.target.port}`];
-  parts.push(rt.videoPlaying ? "画面已连接" : "等待画面");
+  if (rt.videoPlaying) parts.push("画面已连接");
+  else if (rt.videoTrack) parts.push("已收到视频轨道，等待画面");
+  else parts.push("等待画面");
   if (!rt.dcOpen) parts.push("等待数据通道");
   else if (locked) parts.push("键鼠已锁定");
   else parts.push("点击画面启用键鼠");
@@ -679,6 +713,7 @@ function cleanupStageUi() {
   }
   ui.inputHint.hidden = true;
   ui.stageStatus.textContent = "";
+  setStageLogOpen(false);
   hideStageOverlay();
 }
 
@@ -709,17 +744,22 @@ function createRuntime(options, sdkData, target) {
     readyLogged: false,
     keepLiveLogged: false,
     rejectSignal: null,
-    finishIceWait: null,
     mouseState: createMouseState(options.width, options.height),
     pressedKeys: new Map(),
     pressedButtons: new Set(),
     mouseRaf: 0,
     pendingMouse: null,
-    videoStream: new MediaStream(),
-    audioStream: new MediaStream(),
+    videoTrack: null,
+    audioTrack: null,
     videoPlaying: false,
     lastHeartbeatAckAt: 0,
     progressLabel: "",
+    localCandidateCount: 0,
+    diagTimers: [],
+    mediaNotes: new Set(),
+    lastStats: null,
+    lastStatsAt: 0,
+    playingStatsLogged: false,
   };
 }
 
@@ -803,14 +843,9 @@ function closeRuntime(rt, { sendExit = true } = {}) {
       // ignore
     }
   }
-  if (rt.finishIceWait) {
-    const finish = rt.finishIceWait;
-    rt.finishIceWait = null;
-    try {
-      finish();
-    } catch {
-      // ignore
-    }
+  if (Array.isArray(rt.diagTimers)) {
+    for (const timer of rt.diagTimers) clearTimeout(timer);
+    rt.diagTimers = [];
   }
   if (rt.readyTimer) {
     clearInterval(rt.readyTimer);
@@ -833,6 +868,9 @@ function closeRuntime(rt, { sendExit = true } = {}) {
   rt.ws = null;
   rt.pc = null;
   rt.dcOpen = false;
+  rt.videoTrack = null;
+  rt.audioTrack = null;
+  rt.lastStats = null;
   let sentExit = false;
   try {
     if (sendExit && dc && dc.readyState === "open") {
@@ -867,6 +905,10 @@ function closeRuntime(rt, { sendExit = true } = {}) {
       pc.ontrack = null;
       pc.onconnectionstatechange = null;
       pc.oniceconnectionstatechange = null;
+      pc.onicecandidate = null;
+      pc.onicecandidateerror = null;
+      pc.onicegatheringstatechange = null;
+      pc.onsignalingstatechange = null;
     }
   } catch {
     // ignore
@@ -1130,39 +1172,136 @@ function detectFecSupport() {
   }
 }
 
-function extractCandidateLines(sdp) {
-  return String(sdp || "")
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("a=candidate:"))
-    .map((line) => line.slice(2));
+function mediaNote(rt, key, text) {
+  if (!rt) return;
+  if (!(rt.mediaNotes instanceof Set)) rt.mediaNotes = new Set();
+  if (rt.mediaNotes.has(key)) return;
+  rt.mediaNotes.add(key);
+  logLine(text);
 }
 
-function waitForIceGathering(rt, pc, timeoutMs) {
-  return new Promise((resolve) => {
-    if (pc.iceGatheringState === "complete") {
-      resolve();
-      return;
+function rtcStatusPlain(rt) {
+  if (!rt || !rt.pc) return "pc=unavailable";
+  const pc = rt.pc;
+  return (
+    `conn=${pc.connectionState || "?"} ice=${pc.iceConnectionState || "?"} ` +
+    `gather=${pc.iceGatheringState || "?"} sig=${pc.signalingState || "?"} ` +
+    `dc=${rt.dc?.readyState || "none"} localCand=${rt.localCandidateCount || 0}`
+  );
+}
+
+function describeReceiverCodecs(kind) {
+  try {
+    const caps = window.RTCRtpReceiver?.getCapabilities?.(kind);
+    const codecs = Array.isArray(caps?.codecs) ? caps.codecs : [];
+    const names = [];
+    for (const codec of codecs) {
+      const mime = String(codec.mimeType || "")
+        .replace(/^(video|audio)\//i, "")
+        .toLowerCase();
+      if (!mime) continue;
+      let label = mime;
+      if (mime === "h264") label = "H264";
+      else if (mime === "h265" || mime === "hevc") label = "H265";
+      else if (mime === "opus") label = "opus";
+      else if (mime === "vp8") label = "VP8";
+      else if (mime === "vp9") label = "VP9";
+      else if (mime === "av1") label = "AV1";
+      if (!names.includes(label)) names.push(label);
     }
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
+    return names.slice(0, 12).join("/") || "none";
+  } catch {
+    return "unknown";
+  }
+}
+
+function logRtcSnapshot(rt, label) {
+  if (!isRuntimeActive(rt)) return;
+  const trackText =
+    `videoTrack=${rt.videoTrack ? `${rt.videoTrack.readyState || "?"}/${rt.videoTrack.muted ? "muted" : "unmuted"}` : "none"} ` +
+    `audioTrack=${rt.audioTrack ? `${rt.audioTrack.readyState || "?"}/${rt.audioTrack.muted ? "muted" : "unmuted"}` : "none"}`;
+  logLine(`${label}：${rtcStatusPlain(rt)} ${trackText}`);
+}
+
+function logRtcStats(rt, label) {
+  if (!isRuntimeActive(rt) || !rt.pc) return Promise.resolve(null);
+  let request;
+  try {
+    request = rt.pc.getStats();
+  } catch (err) {
+    logLine(`${label} 获取失败：${err?.message || err}`);
+    return Promise.resolve(null);
+  }
+  return Promise.resolve(request)
+    .then((report) => {
+      if (!isRuntimeActive(rt)) return null;
+      let summary;
       try {
-        pc.removeEventListener("icegatheringstatechange", onChange);
-      } catch {
-        // ignore
+        summary = summarizeStats(report);
+        rt.lastStats = summary;
+        rt.lastStatsAt = Date.now();
+        logLine(`${label}：${formatStatsSummary(summary)}`);
+      } catch (err) {
+        logLine(`${label} 解析失败：${err?.message || err}`);
+        return null;
       }
-      if (rt.finishIceWait === finish) rt.finishIceWait = null;
-      resolve();
-    };
-    const onChange = () => {
-      if (pc.iceGatheringState === "complete") finish();
-    };
-    const timer = setTimeout(finish, timeoutMs);
-    rt.finishIceWait = finish;
-    pc.addEventListener("icegatheringstatechange", onChange);
-  });
+      return summary;
+    })
+    .catch((err) => {
+      if (isRuntimeActive(rt)) logLine(`${label} 获取失败：${err?.message || err}`);
+      return null;
+    });
+}
+
+function streamStallHint(rt) {
+  if (!rt) return "连接状态未知";
+  if (!rt.videoTrack) {
+    return "尚未收到远端视频轨道（answer 可能未接受 video m-line、编码不兼容，或远端协商未完成）";
+  }
+  const stats = rt.lastStats;
+  const video = stats?.inbound?.video;
+  const pairs = stats?.candidatePairs;
+  if (pairs && pairs.total > 0 && pairs.succeeded === 0) {
+    return "ICE 尚无成功的候选对（本机到 GS 的 UDP 可能被网络/防火墙阻断，或 GS 未返回可用候选）";
+  }
+  if (!video) {
+    return "已收到视频轨道，但尚未读到视频 RTP 统计（ICE/DTLS 可能未完成或统计尚未生成）";
+  }
+  if (video.packetsReceived === 0) {
+    return "视频轨道已建立但尚未收到 RTP 包（DTLS/SRTP 未完成或云端未下发视频）";
+  }
+  if (video.framesDecoded === 0) {
+    return "已收到视频 RTP 包但没有解码出帧（H264 profile/解码器或 SRTP 密钥可能不匹配）";
+  }
+  if (!rt.videoPlaying) {
+    return "已解码出视频帧但 <video> 元素未进入播放状态（可能自动播放被拦截或媒体元素错误）";
+  }
+  return `当前视频尚未显示（${rtcStatusPlain(rt)}）`;
+}
+
+function scheduleStreamDiagnostics(rt) {
+  if (!rt || (Array.isArray(rt.diagTimers) && rt.diagTimers.length > 0)) return;
+  rt.diagTimers = [];
+  for (const delay of STREAM_DIAG_DELAYS_MS) {
+    const seconds = Math.round(delay / 1000);
+    const timer = setTimeout(() => {
+      if (!isRuntimeActive(rt)) return;
+      rt.diagTimers = rt.diagTimers.filter((t) => t !== timer);
+      logRtcStats(rt, `等待统计 +${seconds}s`).then(() => {
+        if (!isRuntimeActive(rt) || rt.videoPlaying || state.gamePhase !== "streaming") return;
+        logRtcSnapshot(rt, `等待状态 +${seconds}s`);
+        const hint = streamStallHint(rt);
+        if (delay >= 12000) {
+          logLine(`等待游戏画面超过 ${seconds} 秒：${hint}`);
+          updateStreamingWaitingOverlay(
+            "仍在等待游戏画面",
+            `${hint}\n已等待 ${seconds} 秒；可点「查看运行日志」，日志同时保存在 data\\logs\\app.log`,
+          );
+        }
+      });
+    }, delay);
+    rt.diagTimers.push(timer);
+  }
 }
 
 function exchangeSignaling(rt, sendSdp, target) {
@@ -1230,7 +1369,7 @@ function exchangeSignaling(rt, sendSdp, target) {
           finish(reject, new Error(`发送 offer 失败：${err?.message || err}`));
           return;
         }
-        logLine("信令已连接 GS，已发送 offer");
+        logLine(`信令已连接 GS，已发送 offer（${rtcStatusPlain(rt)}）`);
         showStageOverlay("正在等待服务器应答", "已发送 WebRTC offer，等待服务器返回 answer...", {
           spinner: true,
           cancelLabel: "取消连接",
@@ -1238,31 +1377,56 @@ function exchangeSignaling(rt, sendSdp, target) {
         return;
       }
       if (msg.answer && msg.answer.sdp) {
+        const rawAnswer = String(msg.answer.sdp);
+        logLine(`收到服务器 answer（${rawAnswer.length} bytes）`);
         let answerSdp;
         try {
-          answerSdp = rewriteAnswerCandidatesBrowser(String(msg.answer.sdp), target.ip, target.port);
+          logLine(`answer(原始)：${formatSdpSummary(rawAnswer, { role: "answer(raw)" })}`);
+          answerSdp = rewriteAnswerCandidatesBrowser(rawAnswer, target.ip, target.port);
+          logLine(`answer(改写后)：${formatSdpSummary(answerSdp, { role: "answer" })}`);
         } catch (err) {
+          logLine(`处理服务器 answer 失败：${String(err?.message || err).slice(0, 200)}`);
           finish(reject, new Error(`处理服务器 answer 失败：${err?.message || err}`));
           return;
         }
         finish(resolve, { type: msg.answer.type || "answer", sdp: answerSdp });
         return;
       }
-      logLine(`收到信令消息：${JSON.stringify(msg).slice(0, 160)}`);
+      logLine(
+        `收到信令消息：code=${String(msg.code ?? "?")} type=${String(msg.type || "").slice(0, 32)} keys=${Object.keys(msg).slice(0, 8).join(",")}`,
+      );
     };
   });
 }
 
-function playMediaElement(el, kind) {
+function playMediaElement(el, kind, rt) {
+  const active = rt || runtime;
   try {
     const promise = el.play();
     if (promise && typeof promise.catch === "function") {
       promise.catch((err) => {
-        if (runtime) logLine(`${kind}自动播放失败：${err?.message || err}`);
+        if (!active || active.closed) return;
+        const reason = String(err?.name || err?.message || err).slice(0, 80);
+        mediaNote(
+          active,
+          `play-error:${kind}:${reason}`,
+          `${kind}自动播放失败（${reason}）：${String(err?.message || err).slice(0, 180)}`,
+        );
+        if (kind === "视频" && !el.muted) {
+          el.muted = true;
+          try {
+            const retry = el.play();
+            if (retry && typeof retry.catch === "function") retry.catch(() => {});
+          } catch {
+            // ignore retry failure; error already logged
+          }
+        }
       });
     }
   } catch (err) {
-    if (runtime) logLine(`${kind}播放异常：${err?.message || err}`);
+    if (active && !active.closed) {
+      mediaNote(active, `play-throw:${kind}`, `${kind}播放异常：${err?.message || err}`);
+    }
   }
 }
 
@@ -1282,7 +1446,10 @@ async function connectBrowserStream(startResult, options) {
     { spinner: true, cancelLabel: "取消连接" },
   );
   refreshStageStatus(rt);
-  logLine(`云端已下发，目标服务器 ${target.ip}:${target.port} (${target.source || "unknown"})`);
+  logLine(
+    `云端已下发，目标服务器 ${target.ip}:${target.port} (${target.source || "unknown"})；` +
+      `接收能力 video=${describeReceiverCodecs("video")} audio=${describeReceiverCodecs("audio")}`,
+  );
   setStatus("正在连接游戏服务器...", "busy");
 
   const pc = new RTCPeerConnection();
@@ -1291,24 +1458,55 @@ async function connectBrowserStream(startResult, options) {
   pc.ontrack = (event) => {
     if (!isRuntimeActive(rt)) return;
     const track = event.track;
-    logLine(`收到远端${track.kind === "video" ? "视频" : "音频"}轨道`);
-    if (track.kind === "video") {
-      rt.videoStream.addTrack(track);
-      ui.gameVideo.srcObject = rt.videoStream;
-      playMediaElement(ui.gameVideo, "视频");
-    } else if (track.kind === "audio") {
-      rt.audioStream.addTrack(track);
-      ui.gameAudio.srcObject = rt.audioStream;
-      playMediaElement(ui.gameAudio, "音频");
+    const name =
+      track.kind === "video" ? "视频" : track.kind === "audio" ? "音频" : String(track.kind || "未知");
+    logLine(`收到远端${name}轨道（muted=${Boolean(track.muted)}，readyState=${track.readyState || "?"}）`);
+    try {
+      track.addEventListener("mute", () => {
+        if (isRuntimeActive(rt)) {
+          mediaNote(rt, `track-mute-${track.kind}`, `远端${name}轨道暂无数据/静音 (mute)`);
+        }
+      });
+      track.addEventListener("unmute", () => {
+        if (isRuntimeActive(rt)) {
+          mediaNote(rt, `track-unmute-${track.kind}`, `远端${name}轨道恢复 (unmute)`);
+        }
+      });
+      track.addEventListener("ended", () => {
+        if (isRuntimeActive(rt)) {
+          mediaNote(rt, `track-ended-${track.kind}`, `远端${name}轨道已结束 (ended)`);
+          refreshStageStatus(rt);
+        }
+      });
+    } catch {
+      // ignore track event listener errors
     }
+    if (track.kind === "video") {
+      rt.videoTrack = track;
+      // Fresh stream per track and muted video so autoplay is not blocked;
+      // game sound comes from the separate <audio> element.
+      const stream = new MediaStream([track]);
+      ui.gameVideo.muted = true;
+      ui.gameVideo.srcObject = stream;
+      playMediaElement(ui.gameVideo, "视频", rt);
+    } else if (track.kind === "audio") {
+      rt.audioTrack = track;
+      const stream = new MediaStream([track]);
+      ui.gameAudio.srcObject = stream;
+      playMediaElement(ui.gameAudio, "音频", rt);
+    }
+    logRtcSnapshot(rt, `收到${name}轨道后状态`);
+    refreshStageStatus(rt);
   };
 
   pc.onconnectionstatechange = () => {
     if (!isRuntimeActive(rt)) return;
     const value = pc.connectionState;
-    logLine(`WebRTC 连接状态：${value}`);
+    logLine(`WebRTC 连接状态：${value}（${rtcStatusPlain(rt)}）`);
     if (value === "failed") {
-      handleRuntimeLost(rt, "WebRTC 连接失败，游戏连接中断");
+      logRtcStats(rt, "连接失败前统计").finally(() => {
+        if (isRuntimeActive(rt)) handleRuntimeLost(rt, "WebRTC 连接失败，游戏连接中断");
+      });
     } else if (value === "disconnected") {
       updateStreamingWaitingOverlay("连接暂时中断", "WebRTC 连接暂时中断，正在等待恢复...");
     }
@@ -1317,9 +1515,47 @@ async function connectBrowserStream(startResult, options) {
 
   pc.oniceconnectionstatechange = () => {
     if (!isRuntimeActive(rt)) return;
-    if (pc.iceConnectionState === "failed") {
-      handleRuntimeLost(rt, "ICE 连接失败，游戏连接中断");
+    const value = pc.iceConnectionState;
+    logLine(`ICE 连接状态：${value}（${rtcStatusPlain(rt)}）`);
+    if (value === "failed") {
+      logRtcStats(rt, "ICE 失败前统计").finally(() => {
+        if (isRuntimeActive(rt)) handleRuntimeLost(rt, "ICE 连接失败，游戏连接中断");
+      });
     }
+    refreshStageStatus(rt);
+  };
+
+  pc.onicecandidate = (event) => {
+    if (!isRuntimeActive(rt)) return;
+    if (event.candidate) {
+      rt.localCandidateCount += 1;
+      if (rt.localCandidateCount <= 6) {
+        logLine(
+          `本机 ICE 候选 #${rt.localCandidateCount}：${event.candidate.type || "?"}/${event.candidate.protocol || "?"}（按官方流程不写入 offer）`,
+        );
+      }
+      return;
+    }
+    logLine(`本机 ICE 候选收集完成（共 ${rt.localCandidateCount} 个，按官方流程不追加到 offer）`);
+  };
+
+  pc.onicecandidateerror = (event) => {
+    if (!isRuntimeActive(rt)) return;
+    mediaNote(
+      rt,
+      `ice-cand-error-${event?.errorCode ?? "?"}`,
+      `ICE 候选收集错误 code=${event?.errorCode ?? "?"}（地址信息已省略）`,
+    );
+  };
+
+  pc.onicegatheringstatechange = () => {
+    if (!isRuntimeActive(rt)) return;
+    logLine(`ICE 收集状态：${pc.iceGatheringState || "?"}`);
+  };
+
+  pc.onsignalingstatechange = () => {
+    if (!isRuntimeActive(rt)) return;
+    logLine(`信令状态：${pc.signalingState || "?"}`);
   };
 
   const dc = pc.createDataChannel("welink");
@@ -1340,11 +1576,17 @@ async function connectBrowserStream(startResult, options) {
 
   const arm = /arm|aarch64/i.test(String(navigator.userAgent || ""));
   const supportsFec = detectFecSupport();
-  const prepared = prepareOfferSdps(offer.sdp, {
-    arm,
-    supportsFec,
-    codecType: options.codecType,
-  });
+  let prepared;
+  try {
+    prepared = prepareOfferSdps(offer.sdp, {
+      arm,
+      supportsFec,
+      codecType: options.codecType,
+    });
+  } catch (err) {
+    throw new Error(`改写 WebRTC offer 失败：${err?.message || err}`);
+  }
+  logLine(`本机原始 offer：${formatSdpSummary(offer.sdp, { role: "offer(raw)" })}`);
 
   let localPrepared = false;
   try {
@@ -1357,22 +1599,17 @@ async function connectBrowserStream(startResult, options) {
   }
   if (!isRuntimeActive(rt)) throw cancelledError();
 
-  let sendSdp = localPrepared ? prepared.sendSdp : String(offer.sdp || "");
+  const sendSdp = localPrepared ? prepared.sendSdp : String(offer.sdp || "");
   if (localPrepared && prepared.stripped) {
     logLine("已从发往信令的 offer 中移除 H265 描述");
   }
-
-  await waitForIceGathering(rt, pc, 1500);
-  if (!isRuntimeActive(rt)) throw cancelledError();
-
-  const localNowSdp = pc.localDescription?.sdp || "";
-  if (!/^a=candidate:/m.test(sendSdp)) {
-    const candidates = extractCandidateLines(localNowSdp || prepared.localSdp);
-    if (candidates.length > 0) {
-      sendSdp = appendCandidatesToFirstMediaBrowser(sendSdp, candidates);
-    }
-  }
-  logLine(`offer 已准备（${sendSdp.length} bytes）`);
+  // Align with the official DISPATCH signaling flow: send the offer right
+  // after setLocalDescription, without waiting for ICE gathering and without
+  // appending local candidates to the SDP.
+  logLine(
+    `offer 已准备（${sendSdp.length} bytes，localApplied=${localPrepared}）：${formatSdpSummary(sendSdp, { role: "offer" })}`,
+  );
+  logRtcSnapshot(rt, "发送 offer 前状态");
 
   const answerDesc = await exchangeSignaling(rt, sendSdp, target);
   if (!isRuntimeActive(rt)) throw cancelledError();
@@ -1385,6 +1622,7 @@ async function connectBrowserStream(startResult, options) {
   try {
     await pc.setRemoteDescription(answerDesc);
   } catch (err) {
+    logLine(`setRemoteDescription 失败：${String(err?.message || err).slice(0, 240)}`);
     throw new Error(`设置远端 SDP 失败：${err?.message || err}`);
   }
   if (!isRuntimeActive(rt)) throw cancelledError();
@@ -1393,13 +1631,19 @@ async function connectBrowserStream(startResult, options) {
   state.gamePhase = "streaming";
   setStatus("已进入游戏会话，等待画面...", "busy");
   renderPanels();
-  showStageOverlay("等待游戏画面", "WebRTC 握手已完成，正在等待视频流到达...", {
-    spinner: true,
-    cancelLabel: null,
-  });
+  if (!rt.videoPlaying) {
+    showStageOverlay("等待游戏画面", "WebRTC 握手已完成，正在等待视频流到达...", {
+      spinner: true,
+      cancelLabel: null,
+    });
+  } else {
+    hideStageOverlay();
+  }
+  logLine(`WebRTC 远端描述已应用：${rtcStatusPlain(rt)}`);
+  logRtcStats(rt, "远端描述应用后统计");
+  scheduleStreamDiagnostics(rt);
   maybeStartReadyLoop(rt);
   refreshStageStatus(rt);
-  logLine("WebRTC 远端描述已应用");
 }
 
 // ---------------------------------------------------------------------------
@@ -1730,11 +1974,14 @@ function bindUiEvents() {
   ui.btnStart.addEventListener("click", handleStartGame);
   ui.btnClearLog.addEventListener("click", () => {
     logLines.length = 0;
-    ui.logOutput.textContent = "";
+    renderLogViews();
   });
   ui.btnFullscreen.addEventListener("click", toggleFullscreen);
   ui.btnStageFullscreen.addEventListener("click", toggleFullscreen);
   ui.btnStageLock.addEventListener("click", requestGamePointerLock);
+  ui.btnStageLog.addEventListener("click", () => setStageLogOpen(ui.stageLogPanel.hidden));
+  ui.btnCloseStageLog.addEventListener("click", () => setStageLogOpen(false));
+  ui.btnOverlayLog.addEventListener("click", () => setStageLogOpen(true));
   ui.btnStopGame.addEventListener("click", () => stopGame("已停止游戏"));
   ui.btnCancelConnect.addEventListener("click", () => {
     if (state.gamePhase === "starting") stopGame("已取消启动");
@@ -1751,6 +1998,7 @@ function bindUiEvents() {
     el.addEventListener("change", saveSettings);
   }
 
+  ui.gameVideo.muted = true;
   ui.gameVideo.addEventListener("click", requestGamePointerLock);
   ui.gameVideo.addEventListener("playing", () => {
     const rt = runtime;
@@ -1759,21 +2007,106 @@ function bindUiEvents() {
     hideStageOverlay();
     clearError();
     setStatus("游戏画面已到达", "ok");
-    logLine("游戏画面已开始播放");
+    logLine(
+      `游戏画面已开始播放（${ui.gameVideo.videoWidth || "?"}×${ui.gameVideo.videoHeight || "?"}，readyState=${ui.gameVideo.readyState}）`,
+    );
+    if (!rt.playingStatsLogged) {
+      rt.playingStatsLogged = true;
+      const timer = setTimeout(() => {
+        rt.diagTimers = rt.diagTimers.filter((t) => t !== timer);
+        if (isRuntimeActive(rt) && rt.videoPlaying) logRtcStats(rt, "画面播放后统计");
+      }, 1500);
+      rt.diagTimers.push(timer);
+    }
     refreshStageStatus(rt);
   });
   ui.gameVideo.addEventListener("loadedmetadata", () => {
-    if (runtime) logLine(`视频尺寸：${ui.gameVideo.videoWidth}×${ui.gameVideo.videoHeight}`);
+    const rt = runtime;
+    if (!rt || rt.closed) return;
+    const w = ui.gameVideo.videoWidth;
+    const h = ui.gameVideo.videoHeight;
+    const duration = Number.isFinite(ui.gameVideo.duration)
+      ? `${ui.gameVideo.duration.toFixed(2)}s`
+      : "?";
+    mediaNote(rt, `video-meta:${w}x${h}`, `视频元数据：${w}×${h}，时长=${duration}`);
+  });
+  ui.gameVideo.addEventListener("loadeddata", () => {
+    const rt = runtime;
+    if (!rt || rt.closed) return;
+    mediaNote(rt, "video-loadeddata", `视频首帧数据已加载（readyState=${ui.gameVideo.readyState}）`);
+  });
+  ui.gameVideo.addEventListener("canplay", () => {
+    const rt = runtime;
+    if (!rt || rt.closed) return;
+    mediaNote(
+      rt,
+      "video-canplay",
+      `视频可播放（readyState=${ui.gameVideo.readyState}，paused=${ui.gameVideo.paused}，muted=${ui.gameVideo.muted}）`,
+    );
+    if (rt.remoteSet && ui.gameVideo.paused) playMediaElement(ui.gameVideo, "视频", rt);
+  });
+  ui.gameVideo.addEventListener("waiting", () => {
+    const rt = runtime;
+    if (!rt || rt.closed) return;
+    mediaNote(
+      rt,
+      `video-waiting-${ui.gameVideo.readyState}`,
+      `视频缓冲等待（readyState=${ui.gameVideo.readyState}，paused=${ui.gameVideo.paused}）`,
+    );
+  });
+  ui.gameVideo.addEventListener("stalled", () => {
+    const rt = runtime;
+    if (!rt || rt.closed) return;
+    mediaNote(rt, "video-stalled", "视频读取停滞 (stalled)");
+  });
+  ui.gameVideo.addEventListener("ended", () => {
+    const rt = runtime;
+    if (!rt || rt.closed) return;
+    mediaNote(rt, "video-ended", "视频播放已结束 (ended)");
   });
   ui.gameVideo.addEventListener("error", () => {
-    if (!runtime) return;
+    const rt = runtime;
+    if (!rt || rt.closed) return;
     const err = ui.gameVideo.error;
-    logLine(`视频元素错误：${err?.message || `code=${err?.code ?? "?"}`}`);
+    const code = err?.code ?? "?";
+    mediaNote(
+      rt,
+      `video-error-${code}`,
+      `视频元素错误：code=${code}${err?.message ? `，${String(err.message).slice(0, 160)}` : ""}`,
+    );
   });
   ui.gameVideo.addEventListener("mousedown", onMouseDown);
   ui.gameVideo.addEventListener("contextmenu", (event) => event.preventDefault());
   ui.gameVideo.addEventListener("dragstart", (event) => event.preventDefault());
   ui.gameVideo.addEventListener("wheel", onMouseWheel, { passive: false });
+
+  ui.gameAudio.addEventListener("playing", () => {
+    const rt = runtime;
+    if (!rt || rt.closed) return;
+    mediaNote(rt, "audio-playing", `游戏音频已开始播放（muted=${ui.gameAudio.muted}）`);
+  });
+  ui.gameAudio.addEventListener("canplay", () => {
+    const rt = runtime;
+    if (!rt || rt.closed) return;
+    mediaNote(rt, "audio-canplay", `音频可播放（readyState=${ui.gameAudio.readyState}）`);
+    if (rt.remoteSet && ui.gameAudio.paused) playMediaElement(ui.gameAudio, "音频", rt);
+  });
+  ui.gameAudio.addEventListener("waiting", () => {
+    const rt = runtime;
+    if (!rt || rt.closed) return;
+    mediaNote(rt, `audio-waiting-${ui.gameAudio.readyState}`, "音频缓冲等待");
+  });
+  ui.gameAudio.addEventListener("error", () => {
+    const rt = runtime;
+    if (!rt || rt.closed) return;
+    const err = ui.gameAudio.error;
+    const code = err?.code ?? "?";
+    mediaNote(
+      rt,
+      `audio-error-${code}`,
+      `音频元素错误：code=${code}${err?.message ? `，${String(err.message).slice(0, 160)}` : ""}`,
+    );
+  });
 
   ui.videoStage.addEventListener("contextmenu", (event) => event.preventDefault());
   ui.videoStage.addEventListener("auxclick", (event) => event.preventDefault());
@@ -1792,7 +2125,111 @@ function bindUiEvents() {
   });
 }
 
-function finishBoot() {
+async function smokeWebrtcProbe() {
+  const result = {
+    hasPc: false,
+    dcInitialState: "",
+    dcState: "",
+    offerH264: false,
+    offerOpus: false,
+    sendH264: false,
+    sendOpus: false,
+    sendH265: false,
+    stereo: false,
+    munged: false,
+    stripped: false,
+    fecSupported: false,
+    receiverVideoHasH264: false,
+    receiverAudioHasOpus: false,
+    localApplied: false,
+    localType: "",
+    mungeRejected: false,
+    fallbackApplied: false,
+    signalingState: "",
+    error: null,
+  };
+  if (typeof RTCPeerConnection !== "function") {
+    result.error = "RTCPeerConnection unavailable";
+    return result;
+  }
+  const withTimeout = (promise, ms, label) =>
+    Promise.race([
+      Promise.resolve(promise),
+      new Promise((_, reject) => {
+        setTimeout(() => reject(new Error(`${label} timeout`)), ms);
+      }),
+    ]);
+  const receiverHasMime = (kind, pattern) => {
+    try {
+      const codecs = window.RTCRtpReceiver?.getCapabilities?.(kind)?.codecs;
+      return Array.isArray(codecs) && codecs.some((c) => pattern.test(String(c.mimeType || "")));
+    } catch {
+      return false;
+    }
+  };
+  let pc = null;
+  let dc = null;
+  try {
+    result.hasPc = true;
+    result.receiverVideoHasH264 = receiverHasMime("video", /^video\/h264$/i);
+    result.receiverAudioHasOpus = receiverHasMime("audio", /^audio\/opus$/i);
+    pc = new RTCPeerConnection();
+    dc = pc.createDataChannel("welink");
+    result.dcInitialState = String(dc.readyState || "");
+    pc.addTransceiver("video", { direction: "sendrecv" });
+    pc.addTransceiver("audio", { direction: "sendrecv" });
+    const offer = await withTimeout(pc.createOffer({ iceRestart: true }), 6000, "createOffer");
+    const raw = String(offer?.sdp || "");
+    result.offerH264 = /a=rtpmap:\d+\s+H264\//i.test(raw);
+    result.offerOpus = /a=rtpmap:\d+\s+opus\//i.test(raw);
+    const arm = /arm|aarch64/i.test(String(navigator.userAgent || ""));
+    result.fecSupported = detectFecSupport();
+    const prepared = prepareOfferSdps(raw, {
+      arm,
+      supportsFec: result.fecSupported,
+      codecType: WELINK.launch.codecType,
+    });
+    result.munged = Boolean(prepared.munged);
+    result.stripped = Boolean(prepared.stripped);
+    const local = String(prepared.localSdp || "");
+    const send = String(prepared.sendSdp || "");
+    result.sendH264 = /a=rtpmap:\d+\s+H264\//i.test(send);
+    result.sendOpus = /a=rtpmap:\d+\s+opus\//i.test(send);
+    result.sendH265 = /a=rtpmap:\d+\s+H265\//i.test(send);
+    result.stereo = /a=fmtp:\d+[^\r\n]*stereo=1/i.test(local);
+    try {
+      await withTimeout(
+        pc.setLocalDescription({ type: offer?.type || "offer", sdp: local }),
+        6000,
+        "setLocalDescription",
+      );
+      result.localApplied = true;
+    } catch {
+      result.mungeRejected = true;
+      await withTimeout(pc.setLocalDescription(offer), 6000, "setLocalDescription fallback");
+      result.fallbackApplied = true;
+    }
+    result.localType = String(pc.localDescription?.type || "");
+    result.signalingState = String(pc.signalingState || "");
+  } catch (err) {
+    result.error = String(err?.message || err);
+  } finally {
+    result.dcState = String(dc?.readyState || "");
+    try {
+      if (dc) dc.close();
+    } catch {
+      // ignore probe cleanup
+    }
+    try {
+      if (pc) pc.close();
+    } catch {
+      // ignore probe cleanup
+    }
+  }
+  return result;
+}
+
+function finishBoot(webrtcProbe = null) {
   window.__wuwaSmokeState = {
     uiReady: Boolean(
       ui.loginPanel &&
@@ -1800,13 +2237,30 @@ function finishBoot() {
         ui.stagePanel &&
         ui.phoneInput &&
         ui.btnStart &&
-        ui.gameVideo,
+        ui.gameVideo &&
+        ui.stageLogPanel &&
+        ui.stageLogOutput &&
+        ui.btnStageLog &&
+        ui.btnOverlayLog,
     ),
     smoke: isSmoke,
     sessionFound: Boolean(state.session?.found),
     apiAvailable: Boolean(api),
+    webrtc: webrtcProbe || null,
   };
   window.__wuwaReady = true;
+}
+
+async function completeBoot() {
+  let webrtcProbe = null;
+  if (isSmoke) {
+    try {
+      webrtcProbe = await smokeWebrtcProbe();
+    } catch (err) {
+      webrtcProbe = { hasPc: false, error: String(err?.message || err) };
+    }
+  }
+  finishBoot(webrtcProbe);
 }
 
 async function boot() {
@@ -1818,7 +2272,7 @@ async function boot() {
   if (!api || typeof api.getState !== "function") {
     showError("预加载接口不可用：window.wuwaDirect 未注入");
     setStatus("初始化失败", "error");
-    finishBoot();
+    await completeBoot();
     return;
   }
 
@@ -1850,11 +2304,11 @@ async function boot() {
   } else {
     setStatus("等待登录", "");
   }
-  finishBoot();
+  await completeBoot();
 }
 
-boot().catch((err) => {
+boot().catch(async (err) => {
   showError(`界面初始化失败：${err?.message || err}`);
   setStatus("初始化失败", "error");
-  finishBoot();
+  await completeBoot();
 });

@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("wuwaDirect", {
   startGame: (payload) => invoke("game:start", payload),
   cancelStart: () => invoke("game:cancel-start"),
   setFullscreen: (flag) => invoke("window:set-fullscreen", { flag: Boolean(flag) }),
+  log: (line) => ipcRenderer.send("app:log", String(line ?? "")),
   onGameEvent: (callback) => {
     if (typeof callback !== "function") return;
     ipcRenderer.on("game:event", (_event, payload) => {
