@@ -735,6 +735,7 @@ function createRuntime(options, sdkData, target) {
     closed: false,
     pc: null,
     dc: null,
+    remoteDc: null,
     ws: null,
     dcOpen: false,
     remoteSet: false,
@@ -743,6 +744,7 @@ function createRuntime(options, sdkData, target) {
     heartbeatTimer: null,
     readyLogged: false,
     keepLiveLogged: false,
+    heartbeatAckLogged: false,
     rejectSignal: null,
     mouseState: createMouseState(options.width, options.height),
     pressedKeys: new Map(),
@@ -862,9 +864,11 @@ function closeRuntime(rt, { sendExit = true } = {}) {
   rt.pendingMouse = null;
 
   const dc = rt.dc;
+  const remoteDc = rt.remoteDc;
   const ws = rt.ws;
   const pc = rt.pc;
   rt.dc = null;
+  rt.remoteDc = null;
   rt.ws = null;
   rt.pc = null;
   rt.dcOpen = false;
@@ -887,6 +891,12 @@ function closeRuntime(rt, { sendExit = true } = {}) {
       dc.onerror = null;
       dc.onmessage = null;
     }
+    if (remoteDc) {
+      remoteDc.onopen = null;
+      remoteDc.onclose = null;
+      remoteDc.onerror = null;
+      remoteDc.onmessage = null;
+    }
   } catch {
     // ignore
   }
@@ -903,6 +913,7 @@ function closeRuntime(rt, { sendExit = true } = {}) {
   try {
     if (pc) {
       pc.ontrack = null;
+      pc.ondatachannel = null;
       pc.onconnectionstatechange = null;
       pc.oniceconnectionstatechange = null;
       pc.onicecandidate = null;
@@ -1045,6 +1056,16 @@ function sendPackedDataResponse(rt) {
 }
 
 function handleServerData(rt, data) {
+  if (typeof Blob !== "undefined" && data instanceof Blob) {
+    data.arrayBuffer()
+      .then((buffer) => {
+        if (isRuntimeActive(rt)) handleServerData(rt, buffer);
+      })
+      .catch((err) => {
+        if (isRuntimeActive(rt)) logLine(`读取服务器消息失败：${err?.message || err}`);
+      });
+    return;
+  }
   if (typeof data === "string") {
     const text = data.slice(0, 200);
     if (text) logLine(`[服务器文本] ${text}`);
@@ -1065,6 +1086,8 @@ function handleServerData(rt, data) {
   const result = interpretServerCommand(msg);
   switch (result.action) {
     case "packedData":
+      if (rt.packedDataSent) break;
+      logLine("收到云端 protoVersion，正在按官方流程发送 PackedData（SDPInfo）");
       sendPackedDataResponse(rt);
       break;
     case "confirm": {
@@ -1095,6 +1118,10 @@ function handleServerData(rt, data) {
     }
     case "heartbeat_ack":
       rt.lastHeartbeatAckAt = Date.now();
+      if (!rt.heartbeatAckLogged) {
+        rt.heartbeatAckLogged = true;
+        logLine("已收到云端心跳响应（回测延时）");
+      }
       break;
     case "keepLive":
       if (!rt.keepLiveLogged) {
@@ -1136,7 +1163,7 @@ function setupDataChannel(rt, dc) {
   dc.onopen = () => {
     if (!isRuntimeActive(rt)) return;
     rt.dcOpen = true;
-    logLine("数据通道 welink 已打开");
+    logLine("本机数据通道 welink 已打开");
     startHeartbeatLoop(rt);
     maybeStartReadyLoop(rt);
     refreshStageStatus(rt);
@@ -1151,6 +1178,41 @@ function setupDataChannel(rt, dc) {
     logLine(`数据通道错误：${String(event?.error?.message || event?.message || "未知错误").slice(0, 180)}`);
   };
   dc.onmessage = (event) => {
+    if (!isRuntimeActive(rt)) return;
+    handleServerData(rt, event.data);
+  };
+}
+
+// Official browser flow (a.$T === false) sends READY/heartbeats/inputs on its
+// own "welink" DataChannel, but receives cloud commands (protoVersion, progress,
+// game data) on the DataChannel created by the GS via pc.ondatachannel.
+// Missing this remote channel meant protoVersion/PackedData never ran and the
+// cloud never started sending media. Bind and decode it here.
+function setupRemoteDataChannel(rt, channel) {
+  if (!channel) return;
+  rt.remoteDc = channel;
+  try {
+    channel.binaryType = "arraybuffer";
+  } catch {
+    // Blob fallback is handled in handleServerData
+  }
+  const label = String(channel.label || "welink").slice(0, 40);
+  channel.onopen = () => {
+    if (!isRuntimeActive(rt)) return;
+    logLine(`云端数据通道 ${label} 已打开（接收云端指令）`);
+    refreshStageStatus(rt);
+  };
+  channel.onclose = () => {
+    if (!isRuntimeActive(rt) || rt.remoteDc !== channel) return;
+    logLine(`云端数据通道 ${label} 已关闭`);
+  };
+  channel.onerror = (event) => {
+    if (!isRuntimeActive(rt)) return;
+    logLine(
+      `云端数据通道错误：${String(event?.error?.message || event?.message || "未知错误").slice(0, 180)}`,
+    );
+  };
+  channel.onmessage = (event) => {
     if (!isRuntimeActive(rt)) return;
     handleServerData(rt, event.data);
   };
@@ -1186,7 +1248,7 @@ function rtcStatusPlain(rt) {
   return (
     `conn=${pc.connectionState || "?"} ice=${pc.iceConnectionState || "?"} ` +
     `gather=${pc.iceGatheringState || "?"} sig=${pc.signalingState || "?"} ` +
-    `dc=${rt.dc?.readyState || "none"} localCand=${rt.localCandidateCount || 0}`
+    `dc=${rt.dc?.readyState || "none"} remoteDc=${rt.remoteDc?.readyState || "none"} localCand=${rt.localCandidateCount || 0}`
   );
 }
 
@@ -1253,6 +1315,11 @@ function logRtcStats(rt, label) {
     });
 }
 
+function transportConnectedFromStats(stats) {
+  const transports = Array.isArray(stats?.transports) ? stats.transports : [];
+  return transports.some((t) => t.iceState === "connected" && t.dtlsState === "connected");
+}
+
 function streamStallHint(rt) {
   if (!rt) return "连接状态未知";
   if (!rt.videoTrack) {
@@ -1265,6 +1332,12 @@ function streamStallHint(rt) {
     return "ICE 尚无成功的候选对（本机到 GS 的 UDP 可能被网络/防火墙阻断，或 GS 未返回可用候选）";
   }
   if (!video) {
+    if (transportConnectedFromStats(stats)) {
+      if (!rt.packedDataSent) {
+        return "ICE/DTLS/数据通道已连接，但尚未完成 protoVersion → PackedData 握手（云端可能未下发 protoVersion 或未在云端数据通道收到）";
+      }
+      return "ICE/DTLS/数据通道已连接且已发送 PackedData，但云端尚未下发视频/音频 RTP（云端可能仍在准备游戏或未接受 SDPInfo）";
+    }
     return "已收到视频轨道，但尚未读到视频 RTP 统计（ICE/DTLS 可能未完成或统计尚未生成）";
   }
   if (video.packetsReceived === 0) {
@@ -1562,6 +1635,11 @@ async function connectBrowserStream(startResult, options) {
   rt.dc = dc;
   dc.binaryType = "arraybuffer";
   setupDataChannel(rt, dc);
+  // GS creates its own "welink" DataChannel for cloud -> client commands.
+  pc.ondatachannel = (event) => {
+    if (!isRuntimeActive(rt)) return;
+    setupRemoteDataChannel(rt, event.channel);
+  };
 
   pc.addTransceiver("video", { direction: "sendrecv" });
   pc.addTransceiver("audio", { direction: "sendrecv" });

@@ -1,7 +1,7 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
 实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**（当前版本 0.3.2）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+桌面窗口程序**（当前版本 0.3.3）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
 查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
 直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
 仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
@@ -16,7 +16,7 @@
 > - 本原型不包含验证码绕过、外挂、注入或任何绕过风控的逻辑；需要 GeeTest v4 验证码时，
 >   必须由你在官方页面正常完成后把结果参数填入界面或命令行。
 > - 整套“真实账号 + 真机直播 + 键鼠输入”的链路**尚未实测验证**（见文末“未验证项”），
->   0.3.2 只保证了离线单元测试和 Electron 界面离线冒烟（含 WebRTC 本机协商探针）；请以实验心态使用。
+>   0.3.3 只保证了离线单元测试和 Electron 界面离线冒烟（含 WebRTC 本机协商探针）；请以实验心态使用。
 
 ## 它做什么
 
@@ -30,10 +30,11 @@
   └─ IPC 只把脱敏会话摘要、时长摘要、启动结果 sdkData 发给界面
 
 [Electron 渲染进程 gui/renderer.mjs]  ← 沙箱内，无 Node 权限，CSP 限制
-  ├─ 原生 RTCPeerConnection + DataChannel("welink") + WebSocket 信令
+  ├─ 原生 RTCPeerConnection + 本机 DataChannel("welink") + 云端 DataChannel(ondatachannel) + WebSocket 信令
   │    按官方 DISPATCH 流程：setLocalDescription 后立即提交 offer，不等待 ICE 收集、
   │    不把本机候选追加进 offer；gsUrl -> "connected to gs" -> offer -> answer(改写候选)
-  │    -> READY(1s) / 心跳(2s) / protoVersion -> PackedData(SDPInfo) / 业务确认 / 退出处理
+  │    -> READY(1s) / 心跳(2s) 走本机通道；云端指令(protoVersion/进度/业务数据)走云端创建的通道
+  │    -> protoVersion -> 本机通道发 PackedData(SDPInfo) / 业务确认 / 退出处理
   ├─ <video>/<audio> 原生播放 H264 + Opus（视频静音自动播放，声音走独立 <audio>）
   ├─ 运行诊断：脱敏 SDP/候选/ICE/DataChannel/轨道/媒体事件/WebRTC 统计快照，
   │    显示在舞台日志抽屉并落盘到 data\logs\app.log
@@ -44,7 +45,7 @@
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.2，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.3，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/IPC/菜单/自定义协议/冒烟
@@ -78,7 +79,7 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.2-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.3-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
@@ -89,7 +90,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   或工具栏的「运行日志」，也可以把 `data\logs\app.log` 发给开发者排查（不要发送
   `data\session.json`、短信验证码或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.2-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.3-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -209,6 +210,18 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 
 ## 修复与版本记录
 
+- **0.3.3**：根据 0.3.2 真实日志定位“WebRTC/数据通道已连上但云端不下发视频”的原因：
+  - 0.3.2 日志里实际有 **两个** `welink` DataChannel：本机 `createDataChannel` 的通道只有
+    发送（READY/心跳），云端创建的另一个通道持续收到 6 条/216B 指令，但渲染进程没有监听
+    `pc.ondatachannel`，因此从未解析到 `protoVersion`，也就没有发送 `PackedData(SDPInfo)`。
+  - 对照官方 SDK 5.15.2 的普通浏览器流程确认：本机通道用于发送 READY/心跳/输入，云端创建的
+    通道用于接收云端指令。0.3.3 新增 `pc.ondatachannel` → `setupRemoteDataChannel`，设置
+    `binaryType = "arraybuffer"`（并兼容 Blob），把远端通道消息交给 `handleServerData`；
+    收到 `protoVersion` 后经本机通道发送 `PackedData`。日志会显示云端数据通道打开、收到
+    protoVersion、心跳响应以及修正后的卡点提示（区分未完成 protoVersion 握手与已发送
+    PackedData 但云端未推流）。
+  - 真实账号是否因此开始收到音视频 RTP 与正常显示仍**未实测**；若仍卡住，请把 0.3.3 的
+    `data\logs\app.log` 发给开发者。离线单测与 Windows Electron 冒烟在 GitHub Actions 上验证。
 - **0.3.2**：针对“握手已完成但一直卡在等待视频流、且看不到客户端日志”的反馈：
   - 舞台覆盖层和底部工具栏新增「查看运行日志 / 运行日志」抽屉，实时显示流程日志；主进程新增
     `app:log` IPC，把渲染进程与主进程/窗口事件（启动、页面加载失败、preload 错误、渲染进程
@@ -227,6 +240,7 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
     `setLocalDescription` 接受改写 SDP、DataChannel 初始状态）检查。
   - 真实账号直播与输入仍未实测；0.3.2 只通过离线单测、Linux 语法检查与 Windows Electron
     离线冒烟。若仍卡住，请把 `data\logs\app.log` 脱敏后发给开发者定位。
+  - 该版本的日志显示本机/云端双 DataChannel 中云端通道未被监听，已在 0.3.3 修复。
 - **0.3.1**：所有本机数据改存到主程序目录下的 `data` 文件夹：`data\session.json` 保存登录会话，
   Electron 的 `userData`/`sessionData`（localStorage 设置与缓存）、`logs`、`crash-dumps`
   也重定向到 `data` 下；CLI 的默认会话和临时 SDP 同样放在主程序 `data` 下，不再默认使用
@@ -256,10 +270,11 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 3. **浏览器 WebRTC 兼容性**：渲染进程使用 Chromium 原生 `RTCPeerConnection`（H264 + Opus，
    发送 SDP 在 `codecType=18` 时移除 H265 描述，并尝试添加 FEC/extmap/FEC-FR）。0.3.2 起已按官方
    DISPATCH 流程在 `setLocalDescription` 后立即发送 offer（不等待 ICE 收集、不追加本机候选），
-   并以离线冒烟探针确认 Chromium 接受改写后的 offer；但真实 offer/answer、候选改写、GS 侧是否
-   接受 Electron 的 SDP、实际 ICE 能否连通**仍未实测**；ARM 判断、无 FEC 降级路径仅由离线单测
-   覆盖。0.3.1 用户反馈卡在“等待游戏画面”，本次日志将用于定位：若仍出现，请查看
-   `data\logs\app.log` 里的 SDP 摘要、ICE 状态与统计提示。
+   并以离线冒烟探针确认 Chromium 接受改写后的 offer；0.3.3 补齐官方流程中监听 GS 创建的远端
+   DataChannel（`pc.ondatachannel`）以接收 `protoVersion` 等云端指令。但真实 offer/answer、候选
+   改写、GS 侧是否接受 Electron 的 SDP、实际 ICE 能否连通、修复后云端是否开始推送 RTP
+   **仍未实测**；ARM 判断、无 FEC 降级路径仅由离线单测覆盖。若仍卡在“等待游戏画面”，请查看
+   `data\logs\app.log` 里的 SDP 摘要、ICE 状态、云端数据通道与统计提示。
 4. **网络连通**：只使用 host candidate（无 STUN/TURN）；answer 中的候选 IP/端口按官方 `BH()`
    逻辑改写为解析出的 GS 地址，能否直连取决于本机到 GS 的 UDP 可达性。
 5. **流媒体链路**：DataChannel 的 `READY`（1 秒）、心跳（2 秒）、`protoVersion -> PackedData`

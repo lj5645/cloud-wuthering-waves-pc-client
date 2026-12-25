@@ -152,6 +152,11 @@ test("renderer uses browser WebRTC/signaling modules without Node globals", () =
   const renderer = read("gui/renderer.mjs");
   assert.match(renderer, /new RTCPeerConnection\(\)/);
   assert.match(renderer, /createDataChannel\("welink"\)/);
+  assert.match(renderer, /pc\.ondatachannel\s*=\s*\(event\)\s*=>/);
+  assert.match(renderer, /setupRemoteDataChannel\(rt,\s*event\.channel\)/);
+  assert.match(renderer, /channel\.binaryType\s*=\s*"arraybuffer"/);
+  assert.match(renderer, /data instanceof Blob/);
+  assert.match(renderer, /收到云端 protoVersion/);
   assert.match(renderer, /addTransceiver\("video",\s*\{\s*direction:\s*"sendrecv"\s*\}\)/);
   assert.match(renderer, /addTransceiver\("audio",\s*\{\s*direction:\s*"sendrecv"\s*\}\)/);
   assert.match(renderer, /new WebSocket\(WELINK\.signalDomain \+ WELINK\.signalingPath\)/);
