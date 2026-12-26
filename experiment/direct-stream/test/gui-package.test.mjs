@@ -297,7 +297,7 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   const hintIndex = html.indexOf('id="inputHint"');
   assert.ok(hintIndex > toolbarStart, "input hint must live in the bottom toolbar, not the video overlay");
   assert.ok(!html.slice(html.indexOf('id="videoStage"'), toolbarStart).includes('id="inputHint"'));
-  assert.match(html, /id="inputHint"[\s\S]*?鼠标已居中锁定在画面内（Win\+Shift\+Alt 释放\/重新锁定）[\s\S]*?Esc\/Alt 原样发送给游戏[\s\S]*?F11 全屏/);
+  assert.match(html, /id="inputHint"[\s\S]*?鼠标已居中锁定在画面内（Win\+Shift 释放\/重新锁定）[\s\S]*?Esc\/Alt 原样发送给游戏[\s\S]*?F11 全屏/);
   assert.match(css, /\.stage-toolbar\s*\{[\s\S]*?flex:\s*0 0 48px;[\s\S]*?height:\s*48px;/);
   assert.match(css, /\.input-hint\s*\{[\s\S]*?flex:\s*0 1 auto;/);
 });
@@ -702,7 +702,8 @@ test("in-game floating quality button switches official 超清/均衡 tiers live
   assert.match(videoStageHtml, /id="stageQualityPanel"[^>]*hidden>/);
   assert.match(videoStageHtml, /id="btnQualityGear1"[^>]*data-quality-gear="1"[\s\S]*?超清[\s\S]*?40MB\/分钟/);
   assert.match(videoStageHtml, /id="btnQualityGear2"[^>]*data-quality-gear="2"[\s\S]*?均衡[\s\S]*?24MB\/分钟/);
-  assert.match(videoStageHtml, /Win\+Shift\+Alt/);
+  assert.match(videoStageHtml, /Win\+Shift/);
+  assert.doesNotMatch(videoStageHtml, /Win\+Shift\+Alt/);
   assert.ok(!html.slice(toolbarStart).includes('id="stageQuality"'));
 
   assert.match(css, /\.stage-quality\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?top:\s*10px;[\s\S]*?right:\s*10px;[\s\S]*?z-index:\s*6;/);
