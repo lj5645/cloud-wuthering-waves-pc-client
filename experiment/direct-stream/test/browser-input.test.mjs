@@ -338,13 +338,19 @@ test("mouse-lock chord is Win+Shift and leaves Ctrl and Alt to the game", () => 
 });
 
 test("normalizeWheelValue collapses every gesture to +/-120", () => {
+  assert.equal(normalizeWheelValue({ deltaY: -100 }), 120);
+  assert.equal(normalizeWheelValue({ deltaY: 50 }), -120);
+  // Standard deltaY wins when legacy wheelDelta/detail disagree.
+  assert.equal(normalizeWheelValue({ deltaY: 100, wheelDelta: 120 }), -120);
+  assert.equal(normalizeWheelValue({ deltaY: -100, detail: 3 }), 120);
   assert.equal(normalizeWheelValue({ wheelDelta: 120 }), 120);
   assert.equal(normalizeWheelValue({ wheelDelta: -360 }), -120);
   assert.equal(normalizeWheelValue({ detail: 3 }), -120);
   assert.equal(normalizeWheelValue({ detail: -3 }), 120);
-  assert.equal(normalizeWheelValue({ deltaY: -100 }), 120);
-  assert.equal(normalizeWheelValue({ deltaY: 50 }), -120);
   assert.equal(normalizeWheelValue({ deltaY: 0, wheelDelta: 0, detail: 0 }), 0);
+  assert.equal(normalizeWheelValue({ deltaY: Number.NaN, wheelDelta: 120 }), 120);
+  assert.equal(normalizeWheelValue({ deltaY: Number.POSITIVE_INFINITY, detail: -3 }), 120);
+  assert.equal(normalizeWheelValue({ deltaY: Number.NaN }), 0);
   assert.equal(normalizeWheelValue(null), 0);
   assert.equal(normalizeWheelDelta, normalizeWheelValue);
 });

@@ -2,15 +2,19 @@
 // The renderer cannot use browser Pointer Lock for this prototype (Esc is the
 // in-game menu key and Alt is the in-game show-cursor key), so the Electron
 // main process spawns this tiny helper and feeds it line commands on stdin:
-//   lock <hwnd-hex> [left top right bottom]
+//   lock <hwnd-hex> [left top right bottom [relative|absolute]]
 //       confine the cursor to the game video content rect (normalized client
-//       fractions, excluding the 48px toolbar and any letterbox), center the
-//       cursor, and stream raw relative mouse deltas on stdout
+//       fractions, excluding the 48px toolbar and any letterbox)
+//       relative (default): keep the cursor centered in the rect and stream
+//         raw relative mouse deltas on stdout for camera look
+//       absolute: confine the cursor without recentering or raw capture so the
+//         cloud-rendered cursor (OnCursorData show) can move normally
 //   release           release clip/capture (Win+Shift toggle / window close)
 //   quit              release and exit
-// Raw Input (WM_INPUT) keeps reporting relative lLastX/lLastY even when the
-// clipped OS cursor reaches a video-rect edge, so camera movement never stops
-// at the window/screen border. stdout lines are: delta <dx> <dy>
+// Raw Input (WM_INPUT) keeps reporting relative lLastX/lLastY in relative mode
+// while the cursor is continuously recentered, so camera movement never stops
+// at the window/screen border and releasing the lock leaves the cursor at the
+// center of the picture. stdout lines are: delta <dx> <dy>
 // The helper also releases automatically when the window is hidden,
 // minimized, not foreground, closed, or stdin reaches EOF.
 // Built by CI with csc.exe /target:winexe (Windows 10+, .NET Framework 4.x).
@@ -198,7 +202,7 @@ static class MouseLock
     static bool lockWanted = false;
     static bool quitRequested = false;
     static bool captureActive = false;
-    static bool centerRequested = false;
+    static bool relativeMode = true;
     static double rectLeft = 0.0;
     static double rectTop = 0.0;
     static double rectRight = 1.0;
@@ -235,7 +239,7 @@ static class MouseLock
             if (args[0] == "--self-test") return 0;
             if (args[0] == "--help" || args[0] == "-h")
             {
-                Console.WriteLine("CloudWuwaMouseLock: stdin commands lock <hwnd-hex> [left top right bottom] | release | quit; stdout delta <dx> <dy>");
+                Console.WriteLine("CloudWuwaMouseLock: stdin commands lock <hwnd-hex> [left top right bottom [relative|absolute]] | release | quit; stdout delta <dx> <dy>");
                 return 0;
             }
         }
@@ -381,7 +385,7 @@ static class MouseLock
         IntPtr hwnd;
         bool want;
         bool quit;
-        bool recenter;
+        bool relative;
         double left;
         double top;
         double right;
@@ -391,8 +395,7 @@ static class MouseLock
             hwnd = targetHwnd;
             want = lockWanted;
             quit = quitRequested;
-            recenter = centerRequested;
-            centerRequested = false;
+            relative = relativeMode;
             left = rectLeft;
             top = rectTop;
             right = rectRight;
@@ -420,22 +423,41 @@ static class MouseLock
                 applied = true;
                 lastRect = rect;
                 hadRect = true;
+                appliedRelative = relative;
+                if (relative) CenterCursor(rect);
+            }
+            else if (relative)
+            {
+                // Relative camera mode: keep the physical cursor pinned to the
+                // picture center instead of letting it drift to the clip edge.
+                appliedRelative = true;
                 CenterCursor(rect);
             }
-            else if (recenter)
+            else
             {
-                CenterCursor(rect);
+                // Absolute cloud-cursor mode (OnCursorData show): only confine
+                // the cursor; never recenter or capture raw deltas.
+                appliedRelative = false;
             }
 
             long dx = 0;
             long dy = 0;
             lock (Gate)
             {
-                captureActive = true;
-                dx = pendingDx;
-                dy = pendingDy;
-                pendingDx = 0;
-                pendingDy = 0;
+                if (relative)
+                {
+                    captureActive = true;
+                    dx = pendingDx;
+                    dy = pendingDy;
+                    pendingDx = 0;
+                    pendingDy = 0;
+                }
+                else
+                {
+                    captureActive = false;
+                    pendingDx = 0;
+                    pendingDy = 0;
+                }
             }
             if (dx != 0 || dy != 0)
             {
@@ -453,20 +475,26 @@ static class MouseLock
             lock (Gate)
             {
                 captureActive = false;
-                centerRequested = false;
                 pendingDx = 0;
                 pendingDy = 0;
             }
             if (applied)
             {
+                // Explicit release after relative capture: put the cursor back
+                // at the center before unclipping so Win+Shift does not reveal
+                // it at the picture/screen edge. Auto-release on focus loss
+                // (want still true) leaves the cursor untouched for the other app.
+                if (!want && appliedRelative) CenterCursor(lastRect);
                 ClipCursor(IntPtr.Zero);
                 applied = false;
                 hadRect = false;
+                appliedRelative = false;
             }
         }
     }
 
     static bool applied = false;
+    static bool appliedRelative = false;
     static bool hadRect = false;
     static RECT lastRect = new RECT();
 
@@ -524,7 +552,6 @@ static class MouseLock
                 lockWanted = false;
                 targetHwnd = IntPtr.Zero;
                 captureActive = false;
-                centerRequested = false;
                 pendingDx = 0;
                 pendingDy = 0;
             }
@@ -566,16 +593,23 @@ static class MouseLock
                 }
             }
 
+            bool relative = true;
+            if (parts.Length >= 7)
+            {
+                string mode = parts[6].ToLowerInvariant();
+                if (mode == "absolute") relative = false;
+            }
+
             lock (Gate)
             {
-                if (targetHwnd != hwnd) captureActive = false;
+                if (targetHwnd != hwnd || !relative) captureActive = false;
                 targetHwnd = hwnd;
                 lockWanted = true;
                 rectLeft = left;
                 rectTop = top;
                 rectRight = right;
                 rectBottom = bottom;
-                centerRequested = true;
+                relativeMode = relative;
                 pendingDx = 0;
                 pendingDy = 0;
             }

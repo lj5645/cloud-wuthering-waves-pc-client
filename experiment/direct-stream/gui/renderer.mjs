@@ -1011,6 +1011,7 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
   }
   const seq = ++mouseLockRequestSeq;
   const previous = state.mouseLocked;
+  const lockMode = targetLocked ? currentMouseLockMode(runtime) : "relative";
   state.mouseLocked = targetLocked;
   if (runtime) applyGameCursorStyle(runtime);
   const lockRect = targetLocked ? currentMouseLockRectPayload() : null;
@@ -1021,7 +1022,7 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
   if (runtime) refreshStageStatus(runtime);
   let res;
   try {
-    res = await api.setMouseLock({ locked: targetLocked, rect: lockRect });
+    res = await api.setMouseLock({ locked: targetLocked, rect: lockRect, mode: lockMode });
   } catch (err) {
     res = {
       ok: false,
@@ -1038,7 +1039,7 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
     state.mouseLockSupported = res.supported !== false;
     state.mouseLockErrorLogged = false;
     if (actual) {
-      lastMouseLockRectSent = lockRect ? mouseLockRectKey(lockRect) : "";
+      lastMouseLockRectSent = lockRect ? mouseLockRectKey(lockRect, lockMode) : "";
       scheduleMouseLockRectSync();
     } else {
       lastMouseLockRectSent = "";
@@ -1049,7 +1050,7 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
       if (actual) {
         logLine("鼠标已居中锁定在游戏画面内（按 Win+Shift 可释放鼠标，再按一次重新锁定）");
       } else {
-        logLine("鼠标锁定已释放（按 Win+Shift 可重新锁定在游戏画面内）");
+        logLine("鼠标锁定已释放（按 Win+Shift 可重新锁定在游戏画面内，或直接点击游戏画面自动锁定）");
       }
     }
   } else {
@@ -1115,7 +1116,7 @@ function refreshStageStatus(rt) {
       ? "鼠标锁定不可用"
       : state.mouseLocked
         ? "鼠标已居中锁定在画面内（Win+Shift 释放）"
-        : "鼠标已释放（Win+Shift 重新锁定）";
+        : "鼠标已释放（Win+Shift 或点击画面重新锁定）";
     ui.inputHint.textContent = `${lockText} · Esc/Alt 原样发送给游戏 · F11 全屏`;
   }
   updateQualityUi(rt);
@@ -1801,6 +1802,48 @@ function clampFraction(value) {
   return Math.min(1, Math.max(0, n));
 }
 
+function isPointInGameVideoContent(event) {
+  const content = getGameVideoContentRect();
+  if (!(content.width > 1 && content.height > 1)) return false;
+  const x = Number(event?.clientX);
+  const y = Number(event?.clientY);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+  return (
+    x >= content.left &&
+    x <= content.left + content.width &&
+    y >= content.top &&
+    y <= content.top + content.height
+  );
+}
+
+function isGameWindowFocused() {
+  try {
+    if (typeof document === "undefined") return false;
+    if (document.hidden) return false;
+    if (typeof document.hasFocus === "function") return document.hasFocus();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearPendingMouse(rt) {
+  if (!rt) return;
+  rt.pendingMouse = null;
+  if (rt.mouseRaf) {
+    try {
+      cancelAnimationFrame(rt.mouseRaf);
+    } catch {
+      // ignore cancel errors
+    }
+    rt.mouseRaf = 0;
+  }
+}
+
+function currentMouseLockMode(rt = runtime) {
+  return rt && rt.cursorStatus === "show" ? "absolute" : "relative";
+}
+
 function currentMouseLockRectPayload() {
   const content = getGameVideoContentRect();
   const windowWidth = Number(window.innerWidth) || 0;
@@ -1821,11 +1864,12 @@ function currentMouseLockRectPayload() {
   return { left, top, right, bottom };
 }
 
-function mouseLockRectKey(rect) {
+function mouseLockRectKey(rect, mode = "relative") {
   if (!rect) return "";
-  return [rect.left, rect.top, rect.right, rect.bottom]
+  const rectKey = [rect.left, rect.top, rect.right, rect.bottom]
     .map((value) => Number(value).toFixed(6))
     .join(",");
+  return `${rectKey}|${mode === "absolute" ? "absolute" : "relative"}`;
 }
 
 function clearMouseLockRectSync() {
@@ -1854,11 +1898,12 @@ async function syncMouseLockRect() {
   }
   const rect = currentMouseLockRectPayload();
   if (!rect) return;
-  const key = mouseLockRectKey(rect);
+  const mode = currentMouseLockMode(runtime);
+  const key = mouseLockRectKey(rect, mode);
   if (key === lastMouseLockRectSent) return;
   lastMouseLockRectSent = key;
   try {
-    const res = await api.updateMouseLockRect({ rect });
+    const res = await api.updateMouseLockRect({ rect, mode });
     if (!res?.ok || res.active === false) lastMouseLockRectSent = "";
   } catch {
     lastMouseLockRectSent = "";
@@ -1995,6 +2040,7 @@ function startFeStatsReport(rt) {
 
 function releaseAllInputs(rt) {
   if (!rt) return;
+  clearPendingMouse(rt);
   const entries = [];
   for (const action of rt.pressedKeys.values()) {
     entries.push(keyboardEntry(action, INPUT_STATE.UP));
@@ -4242,7 +4288,10 @@ function handleCursorCommand(rt, result) {
     rt.cursorYHotspot = Number(result.yHotspot) || 0;
   }
   applyGameCursorStyle(rt);
-  if (prev !== status) rt.pendingMouse = null;
+  if (prev !== status) {
+    clearPendingMouse(rt);
+    if (state.mouseLocked) void syncMouseLockRect();
+  }
   if (prev !== status || iconChanged) {
     if (status === "show") {
       logLine(
@@ -5587,7 +5636,7 @@ function schedulePendingMouseMove(rt) {
     rt.mouseRaf = 0;
     const pending = rt.pendingMouse;
     rt.pendingMouse = null;
-    if (!pending || !isRuntimeActive(rt) || !canSendGameInput(rt)) return;
+    if (!pending || !isGameWindowFocused() || !isRuntimeActive(rt) || !canSendGameInput(rt)) return;
     sendInputEntries(
       rt,
       [
@@ -5605,7 +5654,15 @@ function schedulePendingMouseMove(rt) {
 
 function handleRawMouseDelta(payload) {
   const rt = runtime;
-  if (!rt || rt.closed || !isRelativeMouseMode(rt) || !canSendGameInput(rt)) return;
+  if (
+    !rt ||
+    rt.closed ||
+    !isGameWindowFocused() ||
+    !isRelativeMouseMode(rt) ||
+    !canSendGameInput(rt)
+  ) {
+    return;
+  }
   const dx = Math.trunc(Number(payload?.dx) || 0);
   const dy = Math.trunc(Number(payload?.dy) || 0);
   if (dx === 0 && dy === 0) return;
@@ -5627,6 +5684,7 @@ function handleRawMouseDelta(payload) {
 function onMouseMove(event) {
   const rt = runtime;
   if (!rt || rt.closed || !canSendGameInput(rt)) return;
+  if (!isGameWindowFocused()) return;
   if (event.target !== ui.gameVideo) return;
   if (isRelativeMouseMode(rt)) return;
   const next = updateMouseFromEvent(rt, event);
@@ -5648,7 +5706,16 @@ function onMouseDown(event) {
       // ignore
     }
   }
+  const shouldAutoLock =
+    event.button === 0 &&
+    !state.mouseLocked &&
+    state.mouseLockSupported &&
+    event.target === ui.gameVideo &&
+    isPointInGameVideoContent(event);
   if (sendInputEntries(rt, [entry], "mouseDown")) rt.pressedButtons.add(event.button);
+  if (shouldAutoLock) {
+    void setMouseLockState(true, { reason: "点击游戏画面自动锁定" });
+  }
 }
 
 function onMouseUp(event) {
@@ -5669,7 +5736,11 @@ function onMouseUp(event) {
 function onMouseWheel(event) {
   const rt = runtime;
   if (!rt || rt.closed || !canSendGameInput(rt)) return;
-  if (!isRelativeMouseMode(rt)) updateMouseFromEvent(rt, event);
+  if (!isGameWindowFocused()) return;
+  if (!isRelativeMouseMode(rt)) {
+    if (event.target !== ui.gameVideo) return;
+    updateMouseFromEvent(rt, event);
+  }
   event.preventDefault();
   const value = normalizeWheelValue(event);
   if (!value) return;
@@ -5919,7 +5990,7 @@ function bindUiEvents() {
   });
   ui.gameVideo.addEventListener("contextmenu", (event) => event.preventDefault());
   ui.gameVideo.addEventListener("dragstart", (event) => event.preventDefault());
-  ui.gameVideo.addEventListener("wheel", onMouseWheel, { passive: false });
+  window.addEventListener("wheel", onMouseWheel, { passive: false });
 
   ui.gameAudio.addEventListener("playing", () => {
     const rt = runtime;
@@ -5959,12 +6030,18 @@ function bindUiEvents() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       resetMouseLockChord();
-      if (runtime) releaseAllInputs(runtime);
+      if (runtime) {
+        clearPendingMouse(runtime);
+        releaseAllInputs(runtime);
+      }
     }
   });
   window.addEventListener("blur", () => {
     resetMouseLockChord();
-    if (runtime) releaseAllInputs(runtime);
+    if (runtime) {
+      clearPendingMouse(runtime);
+      releaseAllInputs(runtime);
+    }
   });
   window.addEventListener("beforeunload", () => {
     if (!isGameRole || gameExiting) return;

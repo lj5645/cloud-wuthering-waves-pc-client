@@ -1,7 +1,7 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
 实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**（当前版本 0.3.15）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+桌面窗口程序**（当前版本 0.3.16）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
 查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
 直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
 仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
@@ -12,6 +12,26 @@
 0.3.6 拆分为启动器窗口与独立游戏窗口，移除 Pointer Lock，Esc/Alt 原样发送给游戏，登录改为官方
 H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按启动器设置的分辨率贯穿全部游戏协议、
 隐藏服务器 IP/端口且仅显示区服/线路标签。
+
+0.3.16 根据实机反馈继续修复鼠标锁定、点击与滚轮输入：
+- **非焦点不发送视角移动**：新增 `isGameWindowFocused()`（`document.hasFocus()` 且页面未隐藏），对 DOM
+  `mousemove`、主进程转发的 Raw Input `mouse-delta`、`requestAnimationFrame` 待发鼠标移动与滚轮全部加焦点
+  门禁；窗口失焦/隐藏时清空待发鼠标移动并释放已按住的键鼠状态。鼠标经过非焦点游戏窗口不再转动视角。
+- **点击游戏画面自动锁定**：未锁定且鼠标锁定可用时，左键点击 `<video>` 的实际画面区域（扣除黑边与底部工具栏，
+  `isPointInGameVideoContent`）会先发送这次点击，再自动 `setMouseLockState(true)` 重新锁定；点击工具栏/
+  面板不触发，Win+Shift 切换仍可用。
+- **光标持续居中、解锁在画面中心**：原生辅助程序在相对模式下每个 8ms tick 都重新居中系统光标（`SetCursorPos`），
+  不再让光标漂到限位边缘；显式 `release` 时先在原矩形中心居中再 `ClipCursor(NULL)`，因此 Win+Shift 释放瞬间
+  光标出现在游戏画面中心。辅助程序 `lock` 增加 `relative|absolute` 模式：云端 `OnCursorData show`（菜单/光标）
+  时使用 absolute 只限位、不居中、不采集 Raw Input，渲染进程在主进程/辅助程序间同步模式。
+- **滚轮**：`normalizeWheelValue` 优先使用标准 `WheelEvent.deltaY`（负值上滚 → +120、正值下滚 → -120），
+  旧 `wheelDelta`/`detail` 仅回退；滚轮监听从 `<video>` 改为聚焦的 `window`（`passive:false`），锁定相对模式
+  下窗口内任意位置都发送 MOUSE_WHEEL 515；非相对模式仍要求事件目标是游戏画面并更新绝对坐标；失焦时忽略。
+- **测试与文档**：`browser-input.test.mjs` 增补 `deltaY` 优先/回退用例；`gui-package.test.mjs` 增补辅助程序
+  相对/绝对模式、持续居中、释放居中、焦点门禁、点击自动锁定、window 滚轮监听的静态断言；版本与发布说明
+  更新到 0.3.16。
+- **未验证**：上述修复仅经离线单测/静态断言与 Electron 离线冒烟，真实 Windows 桌面运行下的焦点切换、点击自动
+  锁定、连续居中/解锁位置与滚轮翻页效果**仍待实机确认**。
 
 0.3.15 加入官方「画质增强 Beta」入口及本地 WebGL2 超分实现：
 - **官方开关条件**：按静态核对结果，只有云端 `sdkData.qualityEnhancement === 1`（严格数值 1）、且当前环境可用
@@ -183,7 +203,8 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 >   30/60 帧率实时切换/启动器同步**，以及 **0.3.13 的断线自动重连/线路轮换/`authV2`+`auth`、
 >   `GameRestart` 重启等待、`NoInputNotify` 保活、Fe `6125` 日志和实体手柄/震动**，以及
 >   **0.3.14 的 `ClipBoardCopy` 剪贴板写入、`ExitGame` 退出确认与 `ServerMessage` 结构化日志**，
->   以及 **0.3.15 的画质增强 Beta（本地 WebGL2 超分，需云端 `qualityEnhancement=1` 且支持 WebGL2）**
+>   以及 **0.3.15 的画质增强 Beta（本地 WebGL2 超分，需云端 `qualityEnhancement=1` 且支持 WebGL2）**、
+>   **0.3.16 的未聚焦忽略鼠标、点击画面自动锁定、光标持续居中/解锁居中与滚轮修复**
 >   仍待真实账号实机确认。
 >   离线单元测试和 Electron 界面离线冒烟（含原生鼠标锁定辅助程序 `--self-test` 与 WebRTC
 >   本机协商探针）不能代替真机验证；请以实验心态使用。
@@ -207,9 +228,11 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   ├─ 原生鼠标锁定辅助程序（Windows，resources/native/CloudWuwaMouseLock.exe）：
   │    隐藏窗口注册 Raw Input（WM_INPUT/RIDEV_INPUTSINK）按 8ms 聚合相对位移，向 stdout 写
   │    `delta <dx> <dy>`；主进程解析后以 window:event {type:"mouse-delta"} 转给游戏窗口。
-  │    stdin 接收 `lock <hwnd> <left> <top> <right> <bottom>` / `release` / `quit`：锁定与区域
-  │    变化时按归一化视频内容区换算屏幕像素并 ClipCursor + 居中系统光标；仅当前台、可见、
-  │    未最小化且锁定有效时输出位移；失焦/最小化/隐藏/窗口关闭/退出自动释放
+  │    stdin 接收 `lock <hwnd> <left> <top> <right> <bottom> <relative|absolute>` / `release` / `quit`：
+  │    锁定与区域变化时按归一化视频内容区换算屏幕像素并 ClipCursor；relative（默认）模式每个 8ms tick
+  │    持续把系统光标居中在内容区中心并采集相对位移，显式 release 时先居中再解除 ClipCursor；absolute
+  │    （云端光标 show）只限位、不居中、不采集；仅当前台、可见、未最小化且锁定有效时输出位移；
+  │    失焦/最小化/隐藏/窗口关闭/退出自动释放限制并停止采集（不挪动光标）
   └─ IPC 按窗口角色鉴权：game:get-bootstrap 只返回给游戏窗口；game:get-login-bridge
        只返回给已成功启动的游戏窗口；game:set-mouse-lock / game:update-mouse-lock-rect /
        game:report-quality / game:report-fps / game:report-super-resolution / game:write-clipboard
@@ -255,10 +278,13 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   ├─ 键鼠/手柄输入：CtrlMsg SimpleCmd + InputOPData（手柄 V2 用 CtrlMsgV2/InputOPDataV2），
   │    画面播放后即可发送；无 Pointer Lock；
   │    Win+Shift 按下即切换原生鼠标画面内锁定（默认锁定/居中在视频内容区；释放时立即解除
-  │    限位并在视频画面内显示系统光标，不依赖云端光标 show；再按重新锁定并隐藏；Ctrl 原样透传）。
+  │    限位并在视频画面中心显示系统光标，不依赖云端光标 show；再按重新锁定并隐藏；Ctrl 原样透传）。
+  │    未锁定时左键点击 `<video>` 实际画面区域会先发送点击并自动重新锁定；点击工具栏/面板不触发。
   │    锁定且云端光标非 show 时进入相对模式：忽略 DOM 绝对坐标，改由 mouse-delta 批量相对位移经
   │    updateLockedMouseState 拆成 ±127 步持续累加 mouseX/mouseY；未锁定或光标 show 时按 DOM
-  │    实际画面坐标映射。Esc（游戏菜单）与 Alt（显示光标）原样发往游戏，仅 F11 为本地全屏快捷键；
+  │    实际画面坐标映射。窗口失焦时忽略 DOM 鼠标移动、Raw Input 转发、待发 rAF 移动与滚轮，避免
+  │    非焦点悬停转动视角；滚轮监听在聚焦的 window 上并优先使用标准 deltaY 归一到 ±120。
+  │    Esc（游戏菜单）与 Alt（显示光标）原样发往游戏，仅 F11 为本地全屏快捷键；
   │    界面/日志只显示服务器线路标签，不显示 IP/端口
   └─ 窗口底部固定 48px 工具栏：停止并关闭 / 全屏 (F11) / 画质（超清/均衡）/ 帧率（30帧/60帧）/
      提示与状态；面板向上弹出；画面提示不叠在视频区域，工具栏高度不参与目标分辨率计算；
@@ -269,7 +295,7 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.15，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.16，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/角色窗口/IPC/菜单/自定义协议/冒烟，
@@ -278,9 +304,10 @@ experiment/direct-stream/
     preload.cjs           contextBridge 暴露最小 API（wuwaDirect，含 setMouseLock / updateMouseLockRect /
                           reportGameQuality / reportGameFps / reportGameSuperResolution / writeClipboardText）
     renderer.mjs          界面逻辑 + 浏览器原生 WebRTC/信令/DataChannel/键鼠与手柄输入（按窗口角色），
-                          相对鼠标模式、视频内容区锁定矩形、底部工具栏画质/帧率实时切换、
-                          断线自动重连/线路轮换、GameRestart 等待、NoInputNotify 保活、Fe 6125 日志、
-                          ExitGame 退出确认、剪贴板写入、ServerMessage 结构化日志与画质增强 Beta 开关
+                          相对/绝对鼠标模式、视频内容区锁定矩形、点击画面自动锁定与焦点门禁、
+                          底部工具栏画质/帧率实时切换、断线自动重连/线路轮换、GameRestart 等待、
+                          NoInputNotify 保活、Fe 6125 日志、ExitGame 退出确认、剪贴板写入、
+                          ServerMessage 结构化日志与画质增强 Beta 开关
     index.html            官方风格登录卡片、导入、启动器（含画质/帧率/画质增强 Beta 选项）、独立游戏舞台、
                           底部工具栏画质（含画质增强 Beta）/帧率面板页面
     style.css             深色界面、官方风格登录卡片与舞台样式（固定 48px 工具栏、向上弹出的画质/帧率面板、
@@ -288,7 +315,7 @@ experiment/direct-stream/
     assets/logo-pc.svg    随程序打包的官方 H5 logo 本地 SVG（无外部脚本/引用）
   native/
     MouseLock.cs          Windows 原生鼠标辅助程序源码：Raw Input 相对位移 + 视频内容区
-                          ClipCursor/居中（CI 用 csc 编译为 exe）
+                          ClipCursor/持续居中、relative/absolute 模式与释放前居中（CI 用 csc 编译为 exe）
   build/
     icon.ico / icon.png   应用图标（来自主分支官方 logo）
     native/CloudWuwaMouseLock.exe  CI 编译产物（未入库，打包进 resources/native/）
@@ -301,7 +328,7 @@ experiment/direct-stream/
                           RestartGame、swap_gs_info/OnOthers/NoInputNotify/GameRestart 解析；
                           0.3.14 增补 parseGameMessageJson、ServerMessage/ClipBoard/OnOthers clipboard/
                           ARM_CLIP_DATA0 剪贴板文本解析）
-    browser-input.mjs     浏览器安全的键鼠/手柄输入编码与鼠标状态跟踪（0.3.13 增补 CtrlMsgV2/
+    browser-input.mjs     浏览器安全的键鼠/手柄输入编码与鼠标状态跟踪（0.3.16 滚轮优先 deltaY；0.3.13 增补 CtrlMsgV2/
                           InputOPDataV2 与 Xbox/PS4 手柄连接/状态编码）
     reconnect-policy.mjs  断线重连官方策略常量/退避、60 秒窗口、gsIpList 轮换与清洗（0.3.13）
     gamepad.mjs           手柄设备类型识别、Xbox/PS4 映射/死区/轴换算、V2/旧版状态 diff 与震动解析（0.3.13）
@@ -328,7 +355,7 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.15-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.16-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
@@ -339,7 +366,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   或鼠标/视角异常，请把 `data\logs\app.log` 脱敏后发给开发者排查（**不要**发送
   `data\session.json`、短信验证码、token 或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.15-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.16-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -380,7 +407,8 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
    显示尺寸或浏览器 DPR 改写。
    - **画面开始播放后即可操作**：键盘、鼠标移动/点击/滚轮会通过官方 `CtrlMsg` 协议发往云端；
      未锁定或云端显示光标时，鼠标位置按 `<video>` 实际画面区域（`object-fit: contain` 去掉
-     黑边后）换算到启动器所选游戏分辨率。
+     黑边后）换算到启动器所选游戏分辨率。游戏窗口失焦时不发送鼠标移动/滚轮，避免鼠标经过
+     非焦点窗口时误转视角。未锁定状态下左键点击画面内容区域会先发送这次点击，再自动重新锁定鼠标。
    - **游戏内实时画质与帧率切换（底部工具栏按钮）**：固定 48px 底部工具栏内显示
      「画质：超清 ▾」与「帧率：60帧 ▾」按钮；点击展开向上弹出的选择面板。
      - 画质：`超清`（官方 SD，档位 1，10000/5000 kbps，约 40MB/分钟）与 `均衡`
@@ -397,24 +425,31 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
      - 切换后启动器对应下拉框与保存的设置同步更新。流播放、DataChannel 打开且首帧设置发送后
        才显示；鼠标居中锁定期间按钮变淡、选项禁用并自动收起面板，先按一次 **Win+Shift**
        释放鼠标并在画面内显示光标，再点击选择。
-   - **鼠标锁定（Raw Input 相对位移 + 视频内容区居中限位）**：游戏启动后默认锁定鼠标并隐藏
+   - **鼠标锁定（Raw Input 相对位移 + 视频内容区持续居中限位）**：游戏启动后默认锁定鼠标并隐藏
      系统光标；随包的主进程辅助程序登记 Raw Input，持续读取相对移动 `dx/dy`（不依赖系统光标
-     是否到达边缘），同时把系统光标居中并限制在**视频实际内容矩形**内（不含底部 48px 工具栏
-     与黑边）。锁定状态且云端光标不是 `show` 时，游戏窗口进入相对模式：不再用 DOM 鼠标坐标，
-     而是把辅助程序发来的批量相对位移拆成 ±127 的官方事件步长并持续累加，因此左右上下移动
-     都能持续旋转视角，不会在画面边缘被“限定死”。需要把鼠标移出游戏画面时按一次
-     **Win+Shift**（Win 键 + Shift，两个键按下的瞬间触发，无需长按）：立即解除系统
-     光标限位并在视频实际画面内显示系统光标（即使云端 `OnCursorData` 仍为 `hide`，不必先把鼠标
-     移到画面外才看见）；再按一次 **Win+Shift** 立即重新锁定（重新居中、恢复限制、隐藏
-     光标），不请求浏览器 Pointer Lock。`Ctrl` 与 `Alt` 都不参与锁定组合键，Ctrl 组合键与单按
-     Alt 均按原样发送给游戏，Esc 与 F11 也保持不变。窗口大小变化、视频元数据/开始播放或全屏切换时会重新同步内容矩形。游戏窗口
-     失焦、最小化、隐藏、关闭或程序退出时辅助程序自动停止捕获并释放限制；切换时先释放已按住的
-     键鼠状态，避免按键卡住。
+     是否到达边缘），同时把系统光标限制在**视频实际内容矩形**内（不含底部 48px 工具栏
+     与黑边），并在相对模式下每个 8ms tick 持续把它重新居中到内容区中心，因此锁定期间光标不会
+     漂到画面边缘，Win+Shift 释放瞬间它出现在游戏画面中心。锁定状态且云端光标不是 `show` 时，
+     游戏窗口进入相对模式：不再用 DOM 鼠标坐标，而是把辅助程序发来的批量相对位移拆成 ±127 的
+     官方事件步长并持续累加，因此左右上下移动都能持续旋转视角，不会在画面边缘被“限定死”。
+     未锁定时左键点击 `<video>` 实际画面区域会计入一次普通点击并自动重新锁定（点击工具栏/面板
+     不触发）。需要把鼠标移出游戏画面时按一次 **Win+Shift**（Win 键 + Shift，两个键按下的瞬间
+     触发，无需长按）：先居中再解除系统光标限位，并在视频实际画面内显示系统光标（即使云端
+     `OnCursorData` 仍为 `hide`，不必先把鼠标移到画面外才看见）；再按一次 **Win+Shift** 立即
+     重新锁定（重新居中、恢复限制、隐藏光标），不请求浏览器 Pointer Lock。`Ctrl` 与 `Alt`
+     都不参与锁定组合键，Ctrl 组合键与单按 Alt 均按原样发送给游戏，Esc 与 F11 也保持不变。
+     窗口大小变化、视频元数据/开始播放或全屏切换时会重新同步内容矩形，云端光标模式变化也会
+     同步 relative/absolute 模式。鼠标移动、Raw Input 转发、待发 rAF 移动与滚轮都要求
+     `document.hasFocus()`（页面未隐藏）；游戏窗口失焦/最小化/隐藏时辅助程序自动停止捕获并释放
+     限制（不挪动光标），渲染进程清空待发鼠标移动并释放已按住的键鼠状态；关闭或程序退出彻底
+     释放，切换时先释放已按住的键鼠状态，避免按键卡住。
    - **Esc/Alt/F11**：**Esc** 作为游戏内菜单键、**Alt** 作为游戏内显示光标键均原样发送给游戏
      （支持左右 Alt 164/165 与 Esc 27 的官方键码）；只有游戏窗口的 **F11** 保留为本地全屏
      快捷键（启动器不支持/不响应全屏）。游戏窗口没有 Electron 菜单栏，避免 Alt/Esc 被菜单吞掉。
    - **光标显示**：云端 `OnCursorData` 为 `hide` 时隐藏系统光标并使用相对鼠标模式；`show` 时
-     显示系统光标或官方下发的自定义 `.ico` 光标（含热点），鼠标改为按画面内绝对坐标映射。
+     显示系统光标或官方下发的自定义 `.ico` 光标（含热点），鼠标改为按画面内绝对坐标映射，
+     辅助程序切到 absolute 模式（仅限位，不居中、不采集 Raw Input），退出菜单回到 `hide`
+     后自动切回 relative 模式。
    - **固定底部工具栏**：从左到右为「停止并关闭」、全屏 (F11)、画面操作提示（鼠标居中锁定在
      画面内 / Win+Shift 释放或重新锁定 / Esc、Alt 原样发送 / F11 全屏）与当前连接状态；
      没有运行日志按钮或日志抽屉，提示只在工具栏显示，不叠在视频画面上；启动器面板不再显示
@@ -433,7 +468,8 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
      点击「退出游戏」后按现有停止流程关闭窗口并回到启动器；`ClipBoardCopy` 等剪贴板请求写入
      系统剪贴板但日志只记录结果、不记录内容；`ServerMessage` 的三个字段清洗后去重记日志。
      0.3.15 起画质面板内有「画质增强 Beta」本地 WebGL2 超分开关（需云端 `qualityEnhancement=1`
-     且支持 WebGL2，失败自动回退原画）。
+     且支持 WebGL2，失败自动回退原画）。0.3.16 起未锁定点击画面内容自动重锁、失焦忽略鼠标移动/
+     滚轮、滚轮监听在聚焦的 window 上并优先标准 `deltaY`、锁定期间光标持续居中且解锁时回到画面中心。
    - 等待画面超过 1.5/5/12/25 秒时会记录连接状态、候选对、视频/音频 RTP 与解码统计，并给出
      卡在 ICE、DTLS/RTP、解码还是 `<video>` 自动播放的提示；12 秒后覆盖层也会显示原因摘要。
    - 每 5 秒汇总一次最近发送的键鼠包数/字节数、云端光标/鼠标锁定状态与 Esc/Alt 透传，便于排查
@@ -450,7 +486,8 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
 - 发送时机：`<video>` 已开始播放、本机 `welink` DataChannel 已打开且未处于重连/云端重启等待或
   `ExitGame` 退出确认状态时，键盘、鼠标与手柄事件/状态才会编码发送；退出确认期间同时释放
   已按住的键鼠状态与鼠标锁定，Win+Shift 也不会重新锁定。程序不请求也不依赖 Pointer Lock。
-  焦点在输入框/按钮等界面控件上时不会误发游戏输入。
+  焦点在输入框/按钮等界面控件上时不会误发游戏输入；游戏窗口本身未聚焦（`document.hasFocus()`
+  为 false）时也不发送鼠标移动、Raw Input 位移与滚轮输入。
 - 键盘：按 `event.code` 区分按键，`keyCode` 经官方规则把左右 Ctrl/Shift/Alt 规范成
   162/163、160/161、164/165；重复按键忽略；发 `keydown`/`keyup` 对应的 DOWN/UP。
   **Esc（27，游戏菜单）与单按 Alt（164/165，游戏内显示光标）不绑定任何本地动作，原样发送给游戏**；
@@ -463,10 +500,18 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
     相对位移。每批 `dx/dy` 由 `updateLockedMouseState` 拆分为每步不超过 ±127 的移动，逐步累计
     `mouseX/mouseY`（官方相对位移语义，不因系统光标到达限位边缘而中断），虚拟光标位置保持在
     视频内容矩形内；主进程合并后经 `requestAnimationFrame` 发送 MOUSE_MOV(516)。系统光标实际被
-    居中并 `ClipCursor` 限制在视频内容区（不含 48px 工具栏/黑边）。
+    `ClipCursor` 限制在视频内容区（不含 48px 工具栏/黑边），且每个 8ms tick 都被 `SetCursorPos`
+    重新居中到内容区中心；显式释放（Win+Shift）时先居中再解除限位。
   - **绝对模式（未锁定或云端光标 `show`）**：按 `<video>` 实际画面区域（扣除 letterbox 黑边）
-    的 DOM 坐标换算到启动器设置的游戏分辨率；锁定仍生效时系统光标只能在视频内容区内移动。
-  - 滚轮统一为 ±120（MOUSE_WHEEL 515）。点击/滚轮在相对模式下不重算绝对坐标，避免视角跳变。
+    的 DOM 坐标换算到启动器设置的游戏分辨率；锁定仍生效且云端光标 `show` 时，辅助程序只把系统
+    光标限制在视频内容区内移动（absolute 模式，不居中、不采集 Raw Input）。
+  - 点击：未锁定且锁定可用时，左键点击 `<video>` 实际画面区域会发送这次鼠标 DOWN 后自动
+    `setMouseLockState(true)` 重新锁定；工具栏/面板/黑边区域不触发。
+  - 滚轮：`normalizeWheelValue` 优先使用标准 `WheelEvent.deltaY`（负值上滚 → +120、正值下滚
+    → -120），无 `deltaY` 时回退 `wheelDelta` / `detail`，统一为 ±120（MOUSE_WHEEL 515）。
+    监听挂在聚焦的 `window` 上（`passive:false`）：相对锁定模式在窗口内任意位置都发送滚轮；
+    非相对模式要求 `event.target === ui.gameVideo` 并按该事件更新绝对光标坐标；失焦时忽略。
+    点击/滚轮在相对模式下不重算绝对坐标，避免视角跳变。
 - 光标模式：处理官方 `OnCursorData` 的 `show`/`hide` 状态；`show` 时显示系统光标或官方下发的
   自定义 `.ico` 光标与热点（校验 base64，异常值忽略）并切回绝对坐标；`hide` 时仅在鼠标保持锁定
   状态隐藏系统光标并切回相对鼠标模式，按下 **Win+Shift** 释放锁定后会立即在视频画面内显示
@@ -483,7 +528,8 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   `swap_gs_info` 解析并更新手柄协议配置（ps4/ps5/input_ver/camera）；`PipeState=1` 触发官方预登录
   回复与 `SetGameResolution`，`SendResolutionByClient` 按其分辨率回复预登录；重复 `protoVersion`
   记录一次且暂不重复发送握手数据。
-- 失焦、切到后台、切换鼠标锁定、停止游戏时自动补发 UP（已按下的键/按钮）。
+- 失焦、切到后台、切换鼠标锁定、停止游戏时自动补发 UP（已按下的键/按钮），并清空待发的
+  鼠标移动 rAF；失焦后鼠标移动/Raw Input/滚轮不再发送。
 - **手柄（0.3.13，Gamepad API）**：游戏窗口用 `requestAnimationFrame` 轮询 + `gamepadconnected`/
   `gamepaddisconnected` 事件读取；Xbox（XInput，Y 轴反转）与 PlayStation（DS4 映射，轴中心 128）
   自动识别，按 `gsInfo.input_ver >= 2` 走 `CtrlMsgV2`（连接/状态/断开、`InputOPDataV2`）或旧
@@ -492,8 +538,8 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   连接与状态。实体手柄兼容性、震动与真实游戏内映射**仍待实机验证**。
 - 触摸/移动端输入未实现。所有输入协议为官方 H5 SDK 静态还原；使用者已确认 0.3.8 的 Raw Input
   居中锁定与视角连续转动正常，0.3.11 的 Win+Shift 按下即释放并在画面内立刻显示光标、Ctrl/Alt
-  原样透传、启动器删除大段说明后的界面，以及 0.3.13 的重连/重启等待/保活/手柄**仍待真实游戏
-  实机验证**。
+  原样透传、启动器删除大段说明后的界面，以及 0.3.13 的重连/重启等待/保活/手柄、0.3.16 的未聚焦
+  忽略鼠标、点击画面自动锁定、光标持续居中/解锁居中与滚轮修复**仍待真实游戏实机验证**。
 
 ## 从源码运行 / 开发
 
@@ -530,7 +576,7 @@ CLI 的 `wallet`、`nodes`、`start --dry-run` 只做接口/参数检查；`star
 CLI 的诊断解析器（`src/protocol.mjs`）仍保留较旧的命令集合与流程，**不包含** 0.3.13 的重连、
 `GameRestart` 等待、`NoInputNotify` 保活、手柄、Fe `6125` 本地日志以及 0.3.14 的 `ClipBoardCopy`
 剪贴板写入、`ExitGame` 退出确认、`ServerMessage` 结构化日志和 0.3.15 的画质增强 Beta 本地 WebGL2
-超分等 GUI 新功能；这些行为只在
+超分以及 0.3.16 的鼠标焦点门禁/点击自动锁定/持续居中/滚轮修复等 GUI 新功能；这些行为只在
 桌面 GUI 渲染进程与浏览器安全模块中实现。CLI 的
 默认会话文件是它所在程序目录下的 `data\session.json`（与同一目录的 GUI 共用）；独立解包的 CLI
 zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`。Windows CLI 免安装包
@@ -593,6 +639,31 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 
 ## 修复与版本记录
 
+- **0.3.16**：根据实机反馈修复鼠标锁定、点击自动锁定、光标居中与滚轮输入：
+  - **非焦点不发送视角移动**：`gui/renderer.mjs` 新增 `isGameWindowFocused()`（`document.hasFocus()`
+    且页面未隐藏），在 DOM `mousemove`、主进程转发的 Raw Input `mouse-delta`、待发鼠标移动 rAF 回调与
+    滚轮处理中统一门禁；新增 `clearPendingMouse(rt)` 清空 `pendingMouse` 并取消 `mouseRaf`，用于
+    `visibilitychange` 隐藏、`window.blur`、`releaseAllInputs` 与云端光标模式切换。
+  - **点击游戏画面自动锁定**：新增 `isPointInGameVideoContent(event)` 判断点击是否落在
+    `getGameVideoContentRect()` 实际画面内；`onMouseDown` 在未锁定、锁定可用、左键、目标为 `<video>`
+    且点在内容区时，先发送本次 DOWN，再 `setMouseLockState(true, { reason: "点击游戏画面自动锁定" })`。
+    工具栏/画质/帧率面板/黑边不会触发；Win+Shift 切换仍可用；提示与日志同步说明可直接点击画面。
+  - **光标持续居中与解锁位置**：`native/MouseLock.cs` 相对模式每个 8ms tick 都调用 `CenterCursor(rect)`
+    把系统光标钉在内容区中心，不再随物理鼠标漂到限位边缘；显式 `release` 时（`!want && appliedRelative`）
+    先在 `lastRect` 中心居中再 `ClipCursor(IntPtr.Zero)`，自动释放（失焦等，`want` 仍为 true）不挪动光标。
+    新增 `lock <hwnd> <left> <top> <right> <bottom> <relative|absolute>` 第七段模式：`absolute`
+    仅限位、不居中、不采集 Raw Input；主进程 `mouseLockMode` 贯穿 set/update IPC，渲染进程新增
+    `currentMouseLockMode(rt)` 与带模式的 `mouseLockRectKey`/`syncMouseLockRect`，并在
+    `handleCursorCommand` 的 `show`/`hide` 切换时清待发鼠标并同步模式。
+  - **滚轮输入**：`normalizeWheelValue` 改为优先标准 `deltaY`（负值 → +120、正值 → -120），无 `deltaY`
+    时回退 `wheelDelta`/`detail`；`wheel` 监听从 `ui.gameVideo` 改为聚焦的 `window`（`passive:false`），
+    相对锁定模式不再依赖事件目标；非相对模式仍要求 `event.target === ui.gameVideo` 并更新绝对坐标；
+    所有模式都要求焦点并 `preventDefault`。
+  - **测试与文档**：`test/browser-input.test.mjs` 更新滚轮归一化用例（`deltaY` 优先与冲突回退）；
+    `test/gui-package.test.mjs` 增补相对/绝对模式辅助程序、释放居中、焦点门禁、点击自动锁定、window
+    滚轮监听与 `clearPendingMouse` 静态断言；版本与发布说明更新到 0.3.16。
+  - **未验证**：上述行为仅经离线单元测试、静态断言与 Electron 离线冒烟（辅助程序 `--self-test`）
+    验证，真实 Windows 桌面的焦点切换、点击自动锁定、连续居中/解锁位置与滚轮翻页效果**尚未实机确认**。
 - **0.3.15**：加入官方「画质增强 Beta」入口与本地 WebGL2 超分实现：
   - **支持判定与实现范围**：新增 `src/super-resolution.mjs`：`getSuperResolutionSupport(sdkData, {webgl2})`
     仅在 `sdkData.qualityEnhancement === 1`（严格数值）且 WebGL2 可用时返回可用；`FrameEnhancer` 使用 5-tap
@@ -1029,9 +1100,12 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
    `OnAuthResult`/`ginput_level` 因官方 SDK 当前未定义语义，仍只做安全去重日志。0.3.15 的画质增强 Beta
    本地 WebGL2 超分仅在离线单测/静态断言中覆盖，真实账号 `qualityEnhancement=1` 下发、GPU 渲染效果与
    性能、游戏内切换及重连自动恢复均**未实机验证**；官方远程 shader/colorEnhance 配置不可得，未实现。
+   0.3.16 的未聚焦忽略鼠标、点击画面自动锁定、光标持续居中/释放居中与滚轮 `deltaY`/window 监听修复
+   仅在离线单测/静态断言中覆盖，真实桌面焦点切换、鼠标居中/解锁位置与游戏内滚轮翻页**未实机验证**。
 7. **功能范围**：0.3.13 已实现连接恢复/线路轮换、`authV2`+`auth` 恢复握手、`GameRestart` 等待、
    `NoInputNotify` 自动保活、手柄与本地 Fe `6125` 日志；0.3.14 增加剪贴板写入、`ExitGame` 退出确认
-   与 `ServerMessage` 日志；0.3.15 增加画质增强 Beta 本地 WebGL2 超分。上述均为静态还原与离线测试，
+   与 `ServerMessage` 日志；0.3.15 增加画质增强 Beta 本地 WebGL2 超分；0.3.16 修复鼠标焦点门禁、
+   点击画面自动锁定、光标持续居中/解锁居中与滚轮输入。上述均为静态还原与离线测试，
    **真实账号/真实网络/真实外设下尚未实测**；
    `keepLive` 仍按官方无回包处理（仅去重日志）；剪贴板日志永不记录文本内容，本版也不读取系统
    剪贴板；Fe 统计只在本地 `app.log` 输出，**不上报云端、不做任何外部统计上传**；没有移动端/
@@ -1052,7 +1126,7 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   0.3.4 增补 `computeVideoContentRect` 去黑边；0.3.6 增补 Esc 27/左右 Alt 164/165 归一化断言；
   0.3.8 增补 `updateLockedMouseState` 批量位移拆分、边缘持续累积、渲染矩形缩放与空输入复用
   状态用例；0.3.9 增补 Win+Shift+Alt 组合键识别与 Ctrl 不参与用例；0.3.11 更新为 Win+Shift
-  并断言 Alt 不参与组合键）、`game-flow`（启动流程/排队/取消/摘要脱敏；0.3.7 增补进度与启动摘要只含区服/
+  并断言 Alt 不参与组合键；0.3.16 增补 `normalizeWheelValue` 标准 `deltaY` 优先与旧属性回退用例）、`game-flow`（启动流程/排队/取消/摘要脱敏；0.3.7 增补进度与启动摘要只含区服/
   线路标签、不出现 IP/端口）、`window-layout`（0.3.6 新增：目标分辨率内容区、高 DPI DIP 换算、
   超大分辨率在 workArea 内等比缩小、窗框扣除与默认 1080p 回退；0.3.7 增补固定 48px 工具栏
   位于视频区之外、极大分辨率缩放与极小工作区工具栏压缩用例）、`server-label`（0.3.7 新增：
@@ -1086,7 +1160,9 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   `super-resolution`（支持矩阵、严格布尔、5-tap 高斯核归一化/对称性、shader 自包含与 uniform、
   `FrameEnhancer` 假 WebGL2 绘制/停止/上下文丢失/失败回退），`gui-package` 增补叠加 canvas/CSS、
   启动器复选框与设置读写、本地检测日志不泄漏 sdkData、自动开启/手动切换/锁定禁用/失败回退/重连
-  清理、`game:report-super-resolution` 角色门禁与启动器同步的静态断言。**不访问任何线上接口**。
+  清理、`game:report-super-resolution` 角色门禁与启动器同步的静态断言。0.3.16 在 `gui-package` 增补
+  辅助程序 `relative/absolute` 模式、持续居中/释放居中、`isGameWindowFocused` 焦点门禁、
+  `clearPendingMouse`、点击内容区自动锁定与 window 滚轮监听的静态断言。**不访问任何线上接口**。
 - `.github/workflows/direct-stream.yml`：`ubuntu-latest` + Node 24，安装依赖、`node --check`
   语法检查（含 `src/window-layout.mjs`、`src/server-label.mjs` 与测试）、`npm test`。
 - `.github/workflows/direct-stream-build.yml`：`windows-latest` + Node 24，安装依赖并运行离线测试；

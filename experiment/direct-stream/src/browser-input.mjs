@@ -498,16 +498,18 @@ export function normalizeModifierKeyCode(keyCode, code) {
   return n;
 }
 
-// Official wheel handler normalizes every wheel gesture to +/-120.
+// Official wheel handler normalizes every vertical wheel gesture to +/-120.
+// Prefer the standard WheelEvent deltaY (negative = wheel up = +120), then
+// fall back to legacy wheelDelta/detail for older or synthetic events.
 export function normalizeWheelValue(event) {
   if (!event) return 0;
   let raw = 0;
-  if (typeof event.wheelDelta === "number" && event.wheelDelta !== 0) {
-    raw = event.wheelDelta / 120;
-  } else if (typeof event.detail === "number" && event.detail !== 0) {
-    raw = -event.detail / 3;
-  } else if (typeof event.deltaY === "number" && event.deltaY !== 0) {
+  if (Number.isFinite(event.deltaY) && event.deltaY !== 0) {
     raw = -event.deltaY;
+  } else if (Number.isFinite(event.wheelDelta) && event.wheelDelta !== 0) {
+    raw = event.wheelDelta / 120;
+  } else if (Number.isFinite(event.detail) && event.detail !== 0) {
+    raw = -event.detail / 3;
   }
   if (raw === 0) return 0;
   return raw > 0 ? 120 : -120;

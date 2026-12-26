@@ -178,6 +178,7 @@ let mouseLockHelperStarting = null;
 let mouseLockDesired = false;
 let mouseLockHwndHex = "";
 let mouseLockRect = { left: 0, top: 0, right: 1, bottom: 1 };
+let mouseLockMode = "relative";
 let mouseLockRequestVersion = 0;
 
 // The game window never requests Pointer Lock (Esc is the in-game menu key and
@@ -586,8 +587,12 @@ function formatMouseLockRect(rect) {
   return [safe.left, safe.top, safe.right, safe.bottom].map((value) => value.toFixed(6)).join(" ");
 }
 
-function formatMouseLockRequest(hwndHex, rect) {
-  return `lock ${hwndHex} ${formatMouseLockRect(rect)}`;
+function normalizeMouseLockMode(mode) {
+  return mode === "absolute" ? "absolute" : "relative";
+}
+
+function formatMouseLockRequest(hwndHex, rect, mode) {
+  return `lock ${hwndHex} ${formatMouseLockRect(rect)} ${normalizeMouseLockMode(mode)}`;
 }
 
 function handleMouseLockHelperOutput(child, rawLine) {
@@ -749,7 +754,7 @@ function stopMouseLockHelper() {
   if (typeof timer.unref === "function") timer.unref();
 }
 
-async function applyGameMouseLock(locked, rect) {
+async function applyGameMouseLock(locked, rect, mode) {
   const version = ++mouseLockRequestVersion;
   const supersededResult = () => ({
     ok: true,
@@ -759,6 +764,7 @@ async function applyGameMouseLock(locked, rect) {
   });
   if (!locked) {
     const supported = process.platform === "win32" && Boolean(gameMouseLockHelperPath());
+    mouseLockMode = "relative";
     releaseGameMouseLock();
     return { ok: true, supported, locked: false };
   }
@@ -796,6 +802,7 @@ async function applyGameMouseLock(locked, rect) {
   }
   const requestedRect = normalizeMouseLockRect(rect);
   if (requestedRect) mouseLockRect = requestedRect;
+  mouseLockMode = normalizeMouseLockMode(mode);
   const child = await startMouseLockHelper();
   if (version !== mouseLockRequestVersion) return supersededResult();
   if (!child || gameWindow !== win || win.isDestroyed()) {
@@ -807,8 +814,8 @@ async function applyGameMouseLock(locked, rect) {
       error: { kind: "helper_failed", message: "鼠标锁定辅助程序不可用" },
     };
   }
-  // Prefer the latest rect, including a game:update-mouse-lock-rect update
-  // that arrived while the helper was still starting.
+  // Prefer the latest rect/mode, including a game:update-mouse-lock-rect
+  // update that arrived while the helper was still starting.
   const normalizedRect = normalizeMouseLockRect(mouseLockRect) || {
     left: 0,
     top: 0,
@@ -818,7 +825,10 @@ async function applyGameMouseLock(locked, rect) {
   mouseLockRect = normalizedRect;
   mouseLockDesired = true;
   mouseLockHwndHex = hwnd;
-  const written = await writeMouseLockCommand(child, formatMouseLockRequest(hwnd, normalizedRect));
+  const written = await writeMouseLockCommand(
+    child,
+    formatMouseLockRequest(hwnd, normalizedRect, mouseLockMode),
+  );
   if (version !== mouseLockRequestVersion) return supersededResult();
   if (!written || mouseLockHelper !== child) {
     mouseLockDesired = false;
@@ -932,7 +942,7 @@ function registerIpc() {
   ipcMain.handle("game:set-mouse-lock", async (event, payload) => {
     try {
       if (!isGameAppFrame(event)) return forbiddenError();
-      return await applyGameMouseLock(Boolean(payload?.locked), payload?.rect);
+      return await applyGameMouseLock(Boolean(payload?.locked), payload?.rect, payload?.mode);
     } catch (err) {
       return {
         ok: false,
@@ -954,6 +964,7 @@ function registerIpc() {
         };
       }
       mouseLockRect = rect;
+      if (payload?.mode !== undefined) mouseLockMode = normalizeMouseLockMode(payload.mode);
       if (
         !mouseLockDesired ||
         !mouseLockHelper ||
@@ -963,7 +974,10 @@ function registerIpc() {
         return { ok: true, active: false };
       }
       const child = mouseLockHelper;
-      const written = await writeMouseLockCommand(child, formatMouseLockRequest(mouseLockHwndHex, rect));
+      const written = await writeMouseLockCommand(
+        child,
+        formatMouseLockRequest(mouseLockHwndHex, rect, mouseLockMode),
+      );
       if (!written) {
         return {
           ok: false,
