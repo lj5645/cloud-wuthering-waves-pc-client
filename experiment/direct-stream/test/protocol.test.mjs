@@ -233,7 +233,7 @@ test("buildLaunchParams applies gear defaults and validation", () => {
     tenantKey: WELINK.tenantKey,
     gameId: WELINK.gameId,
     resolution: "1920x1080",
-    bitRate: 8000,
+    bitRate: 10000,
     fps: 60,
     codecType: 18,
     version: "v1.0",
@@ -241,6 +241,7 @@ test("buildLaunchParams applies gear defaults and validation", () => {
       "-CloudGamePlatform=Windows -fps=60 -Dpi=96 -DeviceScreenResolution=1920x1080 -Device=Windows -SkipSplash -IsWeb=1",
   });
   assert.equal(buildLaunchParams({ bitRateGear: 1 }).bitRate, 10000);
+  assert.equal(buildLaunchParams({ bitRateGear: 2 }).bitRate, 8000);
   assert.equal(buildLaunchParams({ bitRateGear: "2", bitRate: 4500 }).bitRate, 4500);
   assert.equal(buildLaunchParams({ width: 1600, height: 900 }).resolution, "1600x900");
   assert.throws(() => buildLaunchParams({ bitRateGear: 3 }), /unknown bitrate gear/);

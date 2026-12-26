@@ -583,6 +583,113 @@ main {
   border-top: 1px solid var(--line);
 }
 
+/* Floating in-game quality switch (inside videoStage, excluded from the
+   48px toolbar and target-resolution/input-lock geometry). */
+.stage-quality {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.stage-quality[hidden],
+.stage-quality-panel[hidden] {
+  display: none !important;
+}
+
+.stage-quality-toggle {
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(8, 12, 20, 0.78);
+  color: #e8f0fa;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.stage-quality-toggle:hover {
+  background: rgba(20, 30, 46, 0.92);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.stage-quality.mouse-locked .stage-quality-toggle {
+  opacity: 0.78;
+}
+
+.stage-quality-panel {
+  width: min(280px, calc(100vw - 24px));
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(10, 15, 24, 0.96);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stage-quality-title {
+  padding: 2px 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.stage-quality-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e8f0fa;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stage-quality-option:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.stage-quality-option.active {
+  border-color: var(--accent);
+  background: rgba(78, 161, 255, 0.18);
+}
+
+.stage-quality-option:disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+
+.stage-quality-option-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.stage-quality-option-detail {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.stage-quality-hint {
+  margin: 2px 4px 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .stage-toolbar .btn {
   flex: 0 0 auto;
   white-space: nowrap;

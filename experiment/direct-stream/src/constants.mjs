@@ -3,7 +3,7 @@
 // user-panel-8c5f5d5c.js and the H5 SDK at https://usercenter.kurogames.com/pro/h5_sdk/).
 // Everything here is public client-side configuration; no user credentials live in this file.
 
-export const EXPERIMENT_VERSION = "0.3.9";
+export const EXPERIMENT_VERSION = "0.3.10";
 
 export const H5 = {
   apiBase: "https://sdkapi.kurogame.com/sdkcom",
@@ -160,11 +160,24 @@ export const WELINK = {
     platform: "Windows", // gamePlatformFormat() -> "Windows" for all desktop (PC) browsers
     fps: 60,
     dpi: 96,
+    // Official quality tiers (modal-0a071ac8.js): UI 超清 = gear 1
+    // (10000/5000 kbps, ~40MB/min) and 均衡 = gear 2 (8000/2000 kbps,
+    // ~24MB/min). 0.3.10 defaults to 超清 so the stream starts high.
     bitRateGears: {
-      1: { upperLimit: 10000, lowerLimit: 5000 },
-      2: { upperLimit: 8000, lowerLimit: 2000 },
+      1: {
+        label: "超清",
+        upperLimit: 10000,
+        lowerLimit: 5000,
+        estimatedMBPerMinute: 40,
+      },
+      2: {
+        label: "均衡",
+        upperLimit: 8000,
+        lowerLimit: 2000,
+        estimatedMBPerMinute: 24,
+      },
     },
-    defaultBitRateGear: 2,
+    defaultBitRateGear: 1,
     width: 1920,
     height: 1080,
     codecType: 18,

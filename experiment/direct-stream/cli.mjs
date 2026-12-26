@@ -84,7 +84,7 @@ const HELP_TEXT = `cloud-wuwa-direct ${EXPERIMENT_VERSION} — 无浏览器直�
 
 start 选项:
   --width N --height N --fps N --dpi N       画面参数（默认 1920x1080 / 60 / 96）
-  --bitrate-gear 1|2 --bitrate N             码率档位（默认 2 = 8000）
+  --bitrate-gear 1|2 --bitrate N             画质档位（1=超清 10000/5000，2=均衡 8000/2000；默认 1）
   --codec 18                                 仅支持 H264 (18)
   --pay-type auto|free|pay|card|experience   时长类型（默认 auto）
   --region-model 0|1|2                       区域选择模型（默认 1 低延迟）

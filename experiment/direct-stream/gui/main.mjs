@@ -18,6 +18,11 @@ import {
   screen,
 } from "electron";
 import { EXPERIMENT_VERSION, H5, WELINK } from "../src/constants.mjs";
+import {
+  getBitrateGearInfo,
+  isKnownBitrateGear,
+  normalizeBitrateGear,
+} from "../src/quality.mjs";
 import { CloudApiError, CloudSelectionError } from "../src/cloud.mjs";
 import {
   H5AntiAddictionError,
@@ -384,7 +389,7 @@ function normalizeGameOptions(input) {
   const height = Math.max(180, Math.min(4320, Math.round(Number(source.height) || WELINK.launch.height)));
   const fps = Math.max(1, Math.min(240, Math.round(Number(source.fps) || WELINK.launch.fps)));
   const dpi = Math.max(1, Math.min(1000, Math.round(Number(source.dpi) || WELINK.launch.dpi)));
-  const bitrateGear = Number(source.bitrateGear) === 1 ? 1 : 2;
+  const bitrateGear = normalizeBitrateGear(source.bitrateGear);
   const payType = String(source.payType ?? "auto").slice(0, 24) || "auto";
   const regionModelRaw = Number(source.regionModel);
   const regionModel = Number.isFinite(regionModelRaw) ? regionModelRaw : 1;
@@ -975,6 +980,27 @@ function registerIpc() {
         sendWindowEvent(launcherWindow, "window:event", { type: "game-status", phase, message });
       }
       return { ok: true };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
+  // The game window switches quality live over its DataChannel, then reports
+  // the chosen tier so the launcher dropdown/saved settings follow it.
+  ipcMain.handle("game:report-quality", (event, payload) => {
+    try {
+      if (!isGameAppFrame(event)) return forbiddenError();
+      if (!isKnownBitrateGear(payload?.bitrateGear)) {
+        return { ok: false, error: { kind: "invalid_quality", message: "无效的画质档位" } };
+      }
+      const gear = normalizeBitrateGear(payload.bitrateGear);
+      if (activeGameSession?.options) activeGameSession.options.bitrateGear = gear;
+      const info = getBitrateGearInfo(gear);
+      if (launcherWindow && !launcherWindow.isDestroyed()) {
+        sendWindowEvent(launcherWindow, "window:event", { type: "game-quality", bitrateGear: gear });
+      }
+      appendAppLog("game", `游戏窗口报告画质已切换为「${info.label}」（档位 ${gear}）`);
+      return { ok: true, bitrateGear: gear };
     } catch (err) {
       return { ok: false, error: serializeError(err) };
     }
@@ -1610,6 +1636,7 @@ async function runSmokeTest(win, file) {
       "getGameLoginBridge",
       "getGameBootstrap",
       "reportGameStatus",
+      "reportGameQuality",
       "notifyGameClosed",
       "focusGameWindow",
       "setMouseLock",

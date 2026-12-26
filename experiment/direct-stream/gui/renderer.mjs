@@ -4,6 +4,14 @@
 
 import { WELINK, HEARTBEAT_BYTES, EXIT_BYTES } from "../src/constants.mjs";
 import {
+  SETTINGS_SCHEMA_VERSION,
+  buildQualitySwitchPackets,
+  getBitrateGearInfo,
+  isKnownBitrateGear,
+  migrateLegacyBitrateGear,
+  normalizeBitrateGear,
+} from "../src/quality.mjs";
+import {
   buildAutoBitrateAdjustCmdBytes,
   buildBusinessDataConfirmCmdBytes,
   buildChannelTypeCmdBytes,
@@ -128,6 +136,11 @@ const ui = {
   btnStopGame: $("btnStopGame"),
   btnStageFullscreen: $("btnStageFullscreen"),
   stageStatus: $("stageStatus"),
+  stageQuality: $("stageQuality"),
+  btnQualityToggle: $("btnQualityToggle"),
+  stageQualityPanel: $("stageQualityPanel"),
+  btnQualityGear1: $("btnQualityGear1"),
+  btnQualityGear2: $("btnQualityGear2"),
 };
 
 const state = {
@@ -301,6 +314,13 @@ function loadSettings() {
     if (typeof raw.syncRegionModel === "boolean") {
       ui.optSyncRegionModel.checked = raw.syncRegionModel;
     }
+    // <=0.3.9 saved gear 2 (均衡) by default; migrate that old default to
+    // gear 1 (超清) once, then mark the stored settings as schema v2.
+    const migratedGear = migrateLegacyBitrateGear(raw);
+    if (migratedGear !== null) {
+      ui.optBitrateGear.value = String(migratedGear);
+      saveSettings();
+    }
   } catch {
     // ignore bad local settings
   }
@@ -311,9 +331,10 @@ function saveSettings() {
     localStorage.setItem(
       SETTINGS_KEY,
       JSON.stringify({
+        settingsSchemaVersion: SETTINGS_SCHEMA_VERSION,
         resolution: ui.optResolution.value,
         fps: Number(ui.optFps.value),
-        bitrateGear: Number(ui.optBitrateGear.value),
+        bitrateGear: normalizeBitrateGear(ui.optBitrateGear.value),
         payType: ui.optPayType.value,
         regionModel: Number(ui.optRegionModel.value),
         syncRegionModel: ui.optSyncRegionModel.checked,
@@ -330,7 +351,7 @@ function readSettings() {
     width,
     height,
     fps: Number(ui.optFps.value),
-    bitrateGear: Number(ui.optBitrateGear.value),
+    bitrateGear: normalizeBitrateGear(ui.optBitrateGear.value),
     payType: ui.optPayType.value,
     regionModel: Number(ui.optRegionModel.value),
     syncRegionModel: Boolean(ui.optSyncRegionModel.checked),
@@ -743,6 +764,10 @@ function handleWindowEvent(payload) {
     }
     return;
   }
+  if (payload.type === "game-quality") {
+    applyLauncherGameQuality(payload.bitrateGear);
+    return;
+  }
   if (payload.type === "game-status") {
     applyLauncherGameStatus(payload.phase, payload.message);
     return;
@@ -750,6 +775,14 @@ function handleWindowEvent(payload) {
   if (payload.type === "game-closed") {
     handleLauncherGameClosed(payload);
   }
+}
+
+function applyLauncherGameQuality(gear) {
+  if (!isKnownBitrateGear(gear) || !ui.optBitrateGear) return;
+  const info = getBitrateGearInfo(gear);
+  ui.optBitrateGear.value = String(info.gear);
+  saveSettings();
+  logLine(`[游戏窗口] 画质已同步为「${info.label}」（已保存到启动器设置）`);
 }
 
 function applyLauncherGameStatus(phase, message) {
@@ -930,6 +963,12 @@ function refreshStageStatus(rt) {
   if (rt.videoPlaying) parts.push("画面已连接");
   else if (rt.videoTrack) parts.push("已收到视频轨道，等待画面");
   else parts.push("等待画面");
+  if (rt.firstFrameSettingsSent) {
+    const quality = getBitrateGearInfo(
+      rt.options?.bitrateGear ?? state.currentOptions?.bitrateGear,
+    );
+    parts.push(`画质 ${quality.label}`);
+  }
   if (!rt.dcOpen) parts.push("等待数据通道");
   else if (rt.cursorStatus === "show") parts.push("游戏显示光标");
   else if (rt.cursorStatus === "hide") {
@@ -947,6 +986,64 @@ function refreshStageStatus(rt) {
         ? "鼠标已居中锁定在画面内（Win+Shift+Alt 释放）"
         : "鼠标已释放（Win+Shift+Alt 重新锁定）";
     ui.inputHint.textContent = `${lockText} · Esc/Alt 原样发送给游戏 · F11 全屏`;
+  }
+  updateQualityUi(rt);
+}
+
+function blurStageUiFocus() {
+  if (document.activeElement instanceof HTMLElement) {
+    try {
+      document.activeElement.blur();
+    } catch {
+      // ignore focus errors
+    }
+  }
+}
+
+function closeQualityPanel() {
+  if (ui.stageQualityPanel) ui.stageQualityPanel.hidden = true;
+  if (ui.btnQualityToggle) ui.btnQualityToggle.setAttribute("aria-expanded", "false");
+}
+
+function updateQualityUi(rt, { closePanel = false } = {}) {
+  if (!isGameRole || !ui.stageQuality) return;
+  const available = Boolean(
+    rt &&
+      !rt.closed &&
+      rt.videoPlaying &&
+      rt.dc &&
+      rt.dc.readyState === "open" &&
+      rt.dcOpen &&
+      rt.firstFrameSettingsSent,
+  );
+  if (!available) {
+    ui.stageQuality.hidden = true;
+    if (ui.stageQualityPanel) ui.stageQualityPanel.hidden = true;
+    if (ui.btnQualityToggle) ui.btnQualityToggle.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const info = getBitrateGearInfo(
+    rt.options?.bitrateGear ?? state.currentOptions?.bitrateGear,
+  );
+  const locked = isRelativeMouseMode(rt);
+  ui.stageQuality.hidden = false;
+  ui.stageQuality.classList.toggle("mouse-locked", locked);
+  if (ui.btnQualityToggle) {
+    ui.btnQualityToggle.textContent = `画质：${info.label} ▾`;
+    ui.btnQualityToggle.title =
+      `当前画质：${info.label}（约 ${info.estimatedMBPerMinute}MB/分钟）。` +
+      "按 Win+Shift+Alt 释放鼠标后可切换";
+  }
+  for (const option of ui.stageQuality.querySelectorAll("[data-quality-gear]")) {
+    const active = Number(option.dataset.qualityGear) === info.gear;
+    option.classList.toggle("active", active);
+    option.setAttribute("aria-pressed", active ? "true" : "false");
+    option.disabled = locked;
+  }
+  if (locked || closePanel) {
+    closeQualityPanel();
+  } else if (ui.btnQualityToggle && ui.stageQualityPanel) {
+    ui.btnQualityToggle.setAttribute("aria-expanded", String(!ui.stageQualityPanel.hidden));
   }
 }
 
@@ -972,6 +1069,11 @@ function cleanupStageUi() {
   }
   ui.inputHint.hidden = true;
   ui.stageStatus.textContent = "";
+  if (ui.stageQuality) {
+    ui.stageQuality.hidden = true;
+    ui.stageQuality.classList.remove("mouse-locked");
+  }
+  closeQualityPanel();
   clearMouseLockRectSync();
   lastMouseLockRectSent = "";
   hideStageOverlay();
@@ -1492,6 +1594,16 @@ function reportGameStatus(phase, message) {
   }
 }
 
+function reportGameQuality(gear) {
+  if (!isGameRole || !api || typeof api.reportGameQuality !== "function") return;
+  try {
+    const pending = api.reportGameQuality({ bitrateGear: normalizeBitrateGear(gear) });
+    if (pending && typeof pending.catch === "function") pending.catch(() => {});
+  } catch {
+    // quality reporting must never break gameplay
+  }
+}
+
 // Close the dedicated game window: clean up WebRTC/CtrlMsg state, tell the
 // launcher why (error or normal stop), then let main close this window.
 function exitGameWindow(reason, { isError = false } = {}) {
@@ -1662,13 +1774,15 @@ function getPhysicalResolutionForGame(rt) {
 }
 
 function getBitrateGearRange(rt) {
-  const gears = WELINK.launch.bitRateGears || {};
-  const gearKey = String(rt?.options?.bitrateGear ?? WELINK.launch.defaultBitRateGear);
-  const fallbackKey = String(WELINK.launch.defaultBitRateGear);
-  const gear = gears[gearKey] || gears[fallbackKey] || {};
+  const info = getBitrateGearInfo(
+    rt?.options?.bitrateGear ?? state.currentOptions?.bitrateGear ?? WELINK.launch.defaultBitRateGear,
+  );
   return {
-    upperLimit: Number(gear.upperLimit) || 8000,
-    lowerLimit: Number(gear.lowerLimit) || 2000,
+    gear: info.gear,
+    label: info.label,
+    estimatedMBPerMinute: info.estimatedMBPerMinute,
+    upperLimit: info.upperLimit,
+    lowerLimit: info.lowerLimit,
   };
 }
 
@@ -1722,10 +1836,11 @@ function applyFirstFrameSettings(rt) {
   if (!rt.firstFrameSettingsLogged) {
     rt.firstFrameSettingsLogged = true;
     logLine(
-      `已按官方首帧流程发送设置：码率上限/下限 ${gear.upperLimit}/${gear.lowerLimit} kbps，` +
+      `已按官方首帧流程发送设置：画质「${gear.label}」，码率上限/下限 ${gear.upperLimit}/${gear.lowerLimit} kbps，` +
         `FPS=${fps}，启动器分辨率 ${physical.width}×${physical.height}`,
     );
   }
+  updateQualityUi(rt);
   const timer = setTimeout(() => {
     rt.diagTimers = (rt.diagTimers || []).filter((t) => t !== timer);
     if (!isRuntimeActive(rt) || rt.closed) return;
@@ -1735,6 +1850,77 @@ function applyFirstFrameSettings(rt) {
   rt.diagTimers = rt.diagTimers || [];
   rt.diagTimers.push(timer);
   return true;
+}
+
+// Match the official in-game quality panel: after the first-frame settings,
+// selecting 超清/均衡 calls setBitrateRange(lower, upper), which sends
+// ResetVideoBitrate(upper) then autoBitrateAdjust(lower) on the open
+// DataChannel. No reconnect, intercept_app or FPS/resolution resend is needed.
+function applyQualityGear(rt, gear) {
+  if (!rt || rt.closed) return false;
+  if (!isKnownBitrateGear(gear)) {
+    logLine(`切换画质失败：未知画质档位 ${String(gear ?? "").slice(0, 16)}`);
+    return false;
+  }
+  if (!rt.dc || rt.dc.readyState !== "open") {
+    logLine("切换画质失败：数据通道尚未就绪");
+    return false;
+  }
+  if (!rt.videoPlaying || !rt.firstFrameSettingsSent) {
+    logLine("切换画质失败：游戏画面或首帧设置尚未就绪");
+    return false;
+  }
+  const next = getBitrateGearInfo(gear);
+  const previous = getBitrateGearInfo(
+    rt.options?.bitrateGear ?? state.currentOptions?.bitrateGear,
+  );
+  if (next.gear === previous.gear) {
+    logLine(`当前已是「${next.label}」画质，无需切换`);
+    updateQualityUi(rt, { closePanel: true });
+    return true;
+  }
+  let packets;
+  try {
+    packets = buildQualitySwitchPackets(next.gear);
+  } catch (err) {
+    logLine(`切换画质失败：${String(err?.message || err).slice(0, 120)}`);
+    return false;
+  }
+  for (const packet of packets) {
+    if (!sendDcBytes(rt, packet.bytes)) {
+      logLine(`切换画质为「${next.label}」失败：${packet.name} 发送失败`);
+      return false;
+    }
+  }
+  if (rt.options) rt.options.bitrateGear = next.gear;
+  if (state.currentOptions) state.currentOptions.bitrateGear = next.gear;
+  logLine(
+    `已实时切换画质：「${previous.label}」→「${next.label}」` +
+      `（码率上限/下限 ${next.upperLimit}/${next.lowerLimit} kbps，约 ${next.estimatedMBPerMinute}MB/分钟；` +
+      "按官方流程发送 ResetVideoBitrate → autoBitrateAdjust，无需重连）",
+  );
+  reportGameQuality(next.gear);
+  updateQualityUi(rt, { closePanel: true });
+  refreshStageStatus(rt);
+  return true;
+}
+
+function toggleQualityPanel() {
+  const rt = runtime;
+  if (!rt || rt.closed || !ui.stageQuality || ui.stageQuality.hidden) return;
+  if (isRelativeMouseMode(rt) || !ui.btnQualityToggle || !ui.stageQualityPanel) return;
+  blurStageUiFocus();
+  const open = ui.stageQualityPanel.hidden;
+  ui.stageQualityPanel.hidden = !open;
+  ui.btnQualityToggle.setAttribute("aria-expanded", String(open));
+}
+
+function selectQualityGear(gear) {
+  const rt = runtime;
+  if (!rt || rt.closed) return;
+  if (isRelativeMouseMode(rt)) return;
+  blurStageUiFocus();
+  if (!applyQualityGear(rt, gear)) updateQualityUi(rt);
 }
 
 function nextGameDataIndex(rt) {
@@ -3183,7 +3369,7 @@ function isStageUiEventTarget(target) {
   if (target === ui.gameVideo) return false;
   return Boolean(
     target.closest(
-      "button, a, input, textarea, select, [contenteditable='true'], .stage-overlay, .stage-toolbar",
+      "button, a, input, textarea, select, [contenteditable='true'], .stage-overlay, .stage-toolbar, .stage-quality",
     ),
   );
 }
@@ -3459,6 +3645,9 @@ function bindUiEvents() {
     if (state.gamePhase === "starting") stopGame("已取消启动");
     else stopGame("已停止并关闭");
   });
+  ui.btnQualityToggle.addEventListener("click", toggleQualityPanel);
+  ui.btnQualityGear1.addEventListener("click", () => selectQualityGear(1));
+  ui.btnQualityGear2.addEventListener("click", () => selectQualityGear(2));
   for (const el of settingsControls()) el.addEventListener("change", saveSettings);
 
   if (isGameRole) {
@@ -3553,6 +3742,7 @@ function bindUiEvents() {
     );
   });
   ui.gameVideo.addEventListener("mousedown", onMouseDown);
+  ui.gameVideo.addEventListener("mousedown", closeQualityPanel);
   ui.gameVideo.addEventListener("contextmenu", (event) => event.preventDefault());
   ui.gameVideo.addEventListener("dragstart", (event) => event.preventDefault());
   ui.gameVideo.addEventListener("wheel", onMouseWheel, { passive: false });
@@ -3740,7 +3930,12 @@ function finishBoot(webrtcProbe = null) {
         ui.gameVideo &&
         ui.btnStageFullscreen &&
         ui.inputHint &&
-        ui.stageStatus,
+        ui.stageStatus &&
+        ui.stageQuality &&
+        ui.btnQualityToggle &&
+        ui.stageQualityPanel &&
+        ui.btnQualityGear1 &&
+        ui.btnQualityGear2,
     ),
     role: windowRole,
     smoke: isSmoke,

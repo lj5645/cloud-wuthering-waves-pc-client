@@ -1,7 +1,7 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
 实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**（当前版本 0.3.9）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+桌面窗口程序**（当前版本 0.3.10）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
 查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
 直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
 仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
@@ -12,6 +12,23 @@
 0.3.6 拆分为启动器窗口与独立游戏窗口，移除 Pointer Lock，Esc/Alt 原样发送给游戏，登录改为官方
 H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按启动器设置的分辨率贯穿全部游戏协议、
 隐藏服务器 IP/端口且仅显示区服/线路标签。
+
+0.3.10 为游戏内实时画质切换（默认超清）：
+- **默认画质改为「超清」**：官方前端画质面板把档位 1 显示为「超清」（UI key `SD`，码率上限/下限
+  10000/5000 kbps，约 40MB/分钟），档位 2 显示为「均衡」（`HD`，8000/2000 kbps，约 24MB/分钟）。
+  旧版默认用档位 2，导致进入游戏偏糊；0.3.10 起启动器「画质」默认「超清」，启动器/CLI
+  `--bitrate-gear` 默认 1。旧 `localStorage` 中隐含的档位 2 会自动迁移为 1 一次（写入
+  `settingsSchemaVersion: 2`；迁移后手动选回「均衡」会保留）。
+- **游戏窗口右上角浮动画质按钮**：视频画面（`#videoStage`）右上角新增「画质：超清 ▾」按钮与
+  「画质选择」面板（超清 / 均衡），固定 48px 底部工具栏与分辨率/锁定矩形计算不变。流已播放、
+  DataChannel 打开且首帧设置已发送后显示；鼠标锁定（相对模式）时按钮变淡、选项禁用并收起面板，
+  按一次 **Win+Shift+Alt** 释放鼠标并在画面内显示光标后即可点击。
+- **按官方流程实时切换，不重连**：官方宿主页面切画质只调用 `setBitrateRange(lower, upper)`，
+  SDK 在当前 DataChannel 依次发送 `ResetVideoBitrate(新上限)` → `autoBitrateAdjust(新下限)`，
+  无需重连、重新建 PeerConnection、重发 `intercept_app` 或 `SetFps`/`SetGameResolution`。
+  切换后游戏窗口通过新 IPC `game:report-quality` 通知主进程更新本次启动 options 并转发
+  `window:event {type:"game-quality"}` 给启动器，启动器同步下拉框并保存设置。
+- 官方「画质增强 Beta」是客户端超分/后处理开关，与超清/均衡码率档位是两件事，本实验未实现。
 
 0.3.9 根据实机反馈（0.3.8 的居中锁定和视角转动已正常）继续修复：
 - **解锁快捷键改为 `Win+Shift+Alt`**：避免原 `Ctrl+Alt` 中的 Ctrl 与游戏内快捷键冲突；
@@ -50,10 +67,11 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 >   必须由你在官方页面正常完成后把结果参数填入界面或命令行。
 > - 整套“真实账号 + 真机直播 + 键鼠输入”的链路**尚未在 CI 实测验证**（见文末“未验证项”）；
 >   使用者已反馈 0.3.5“可以进游戏了”，并确认 0.3.8 的鼠标居中锁定与视角连续转动正常；
->   0.3.6 的双窗口分离/分辨率展开/Esc/Alt 直通、0.3.7 的默认锁定与隐藏地址，以及 **0.3.9 的
->   Win+Shift+Alt 按下即释放并立刻在画面内显示光标、Ctrl 透传、移除启动器说明文字后的界面**
->   仍待真实账号实机确认。离线单元测试和 Electron 界面离线冒烟（含原生鼠标锁定辅助程序
->   `--self-test` 与 WebRTC 本机协商探针）不能代替真机验证；请以实验心态使用。
+>   0.3.6 的双窗口分离/分辨率展开/Esc/Alt 直通、0.3.7 的默认锁定与隐藏地址、0.3.9 的
+>   Win+Shift+Alt 按下即释放并立刻在画面内显示光标/Ctrl 透传/移除启动器说明文字后的界面，
+>   以及 **0.3.10 的默认超清首帧与右上角浮动画质按钮实时切换/启动器同步**仍待真实账号实机确认。
+>   离线单元测试和 Electron 界面离线冒烟（含原生鼠标锁定辅助程序 `--self-test` 与 WebRTC
+>   本机协商探针）不能代替真机验证；请以实验心态使用。
 
 ## 它做什么
 
@@ -78,8 +96,8 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   │    变化时按归一化视频内容区换算屏幕像素并 ClipCursor + 居中系统光标；仅当前台、可见、
   │    未最小化且锁定有效时输出位移；失焦/最小化/隐藏/窗口关闭/退出自动释放
   └─ IPC 按窗口角色鉴权：game:get-bootstrap 只返回给游戏窗口；game:get-login-bridge
-       只返回给已成功启动的游戏窗口；game:set-mouse-lock / game:update-mouse-lock-rect
-       只接受游戏窗口；window:set-fullscreen 只接受游戏窗口；
+       只返回给已成功启动的游戏窗口；game:set-mouse-lock / game:update-mouse-lock-rect /
+       game:report-quality 只接受游戏窗口；window:set-fullscreen 只接受游戏窗口；
        窗口内无菜单，Esc/Alt 不被 Electron 拦截
 
 [启动器渲染进程 gui/renderer.mjs?role=launcher]  ← 沙箱内，无 Node 权限，CSP 限制
@@ -97,6 +115,9 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   │       带 key 的 SDKPay/InitPostWebView 等；裸非 SimpleCmd 数据回退；BusinessData/confirm 确认
   │    -> PipeState=1 或 SendResolutionByClient -> 预登录回复 + SetGameResolution
   │    -> 首帧画面发 intercept_app + 码率/帧率/分辨率首帧设置（3 秒后补发一次分辨率）
+  │    -> 右上角浮动画质按钮：按官方流程在当前 DataChannel 发 ResetVideoBitrate(新上限)
+  │       → autoBitrateAdjust(新下限) 实时切换超清/均衡（不重连），并经 game:report-quality
+  │       通知主进程/启动器同步画质下拉设置
   │    -> 退出处理；OnCursorData 控制光标显示与自定义图标
   ├─ <video>/<audio> 原生播放 H264 + Opus（视频静音自动播放，声音走独立 <audio>）
   ├─ 运行诊断：脱敏 SDP/候选/ICE/DataChannel/轨道/媒体事件/WebRTC 统计快照、输入包统计，
@@ -109,23 +130,26 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   │    实际画面坐标映射。Esc（游戏菜单）与 Alt（显示光标）原样发往游戏，仅 F11 为本地全屏快捷键；
   │    界面/日志只显示服务器线路标签，不显示 IP/端口
   └─ 窗口底部固定 48px 工具栏：停止并关闭 / 全屏 (F11) / 提示与状态；
-     画面提示不再叠在视频区域，工具栏高度不参与目标分辨率计算；无日志按钮/抽屉
+     画面提示不叠在视频区域，工具栏高度不参与目标分辨率计算；视频区域右上角另有浮动画质
+     按钮/画质选择面板（超清/均衡），鼠标锁定时禁用并提示先按 Win+Shift+Alt 释放；无日志按钮/抽屉
 ```
 
 ## 目录
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.9，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.10，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/角色窗口/IPC/菜单/自定义协议/冒烟，
-                          启动器自动隐藏/恢复与 Raw Input 鼠标位移转发
-    preload.cjs           contextBridge 暴露最小 API（wuwaDirect，含 setMouseLock / updateMouseLockRect）
+                          启动器自动隐藏/恢复、Raw Input 转发与 game:report-quality 画质同步
+    preload.cjs           contextBridge 暴露最小 API（wuwaDirect，含 setMouseLock / updateMouseLockRect /
+                          reportGameQuality）
     renderer.mjs          界面逻辑 + 浏览器原生 WebRTC/信令/DataChannel/键鼠输入（按窗口角色），
-                          相对鼠标模式与视频内容区锁定矩形同步
-    index.html            官方风格登录卡片、导入、启动器、独立游戏舞台与底部工具栏页面
-    style.css             深色界面、官方风格登录卡片与舞台样式（固定 48px 工具栏）
+                          相对鼠标模式、视频内容区锁定矩形与右上角浮动画质实时切换
+    index.html            官方风格登录卡片、导入、启动器（含画质选择）、独立游戏舞台、浮动画质
+                          面板与底部工具栏页面
+    style.css             深色界面、官方风格登录卡片与舞台样式（固定 48px 工具栏、浮动画质按钮）
     assets/logo-pc.svg    随程序打包的官方 H5 logo 本地 SVG（无外部脚本/引用）
   native/
     MouseLock.cs          Windows 原生鼠标辅助程序源码：Raw Input 相对位移 + 视频内容区
@@ -134,7 +158,8 @@ experiment/direct-stream/
     icon.ico / icon.png   应用图标（来自主分支官方 logo）
     native/CloudWuwaMouseLock.exe  CI 编译产物（未入库，打包进 resources/native/）
   src/
-    constants.mjs         公开的官方前端配置（H5/CLOUD/WELINK 常量、心跳/退出字节）
+    constants.mjs         公开的官方前端配置（H5/CLOUD/WELINK 常量、心跳/退出字节、画质档位）
+    quality.mjs           官方超清/均衡画质档位、实时切换包顺序与旧设置迁移（0.3.10）
     browser-protocol.mjs  浏览器安全的 SimpleCmd/SDP/command 协议工具
     browser-input.mjs     浏览器安全的键鼠输入编码与鼠标状态跟踪
     window-layout.mjs     游戏窗口视频区/固定工具栏/窗框尺寸与显示器 workArea 等比适配计算
@@ -159,7 +184,7 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.9-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.10-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
@@ -170,7 +195,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   或鼠标/视角异常，请把 `data\logs\app.log` 脱敏后发给开发者排查（**不要**发送
   `data\session.json`、短信验证码、token 或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.9-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.10-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -189,10 +214,11 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
      请在界面里用「从文件导入...」导入一次。
 2. **启动器**：登录成功后显示可用游戏时长（免费/付费/卡片/自动扣费方式，点「刷新」更新；
    「退出登录」会删除本机会话文件）。
-3. **启动设置**：分辨率（720P–4K）、帧率（30/60）、码率档位（1/2）、扣费方式（自动/免费/付费/
-   畅玩卡/体验卡）、区服选择策略（0/1/2）、是否启动时同步区服策略。设置保存在本机
-   `localStorage`（实际存放在主程序目录 `data` 文件夹的 Chromium 配置里），只含画面/玩法选项，
-   不含账号信息。
+3. **启动设置**：分辨率（720P–4K）、帧率（30/60）、画质（`超清` 默认，约 40MB/分钟；`均衡`，
+   约 24MB/分钟；对应旧 `--bitrate-gear 1/2`）、扣费方式（自动/免费/付费/畅玩卡/体验卡）、
+   区服选择策略（0/1/2）、是否启动时同步区服策略。设置保存在本机 `localStorage`（实际存放在
+   主程序目录 `data` 文件夹的 Chromium 配置里），只含画面/玩法选项，不含账号信息。旧版保存的
+   默认「均衡」会在首次加载时自动迁移为「超清」一次并被记住。
 4. 点 **「开始游戏」**：启动器只负责启动流程：云登录 → 查时长 → 设置区服策略 → 测速 → 获取区服 →
    `CommonStartGame` →（如需）排队 → 解析 GS 地址。启动器内显示进度，启动/排队阶段可点
    「取消启动」。云端下发成功后，主进程**自动展开独立的游戏窗口**；游戏窗口显示后启动器自动
@@ -210,6 +236,14 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
    - **画面开始播放后即可操作**：键盘、鼠标移动/点击/滚轮会通过官方 `CtrlMsg` 协议发往云端；
      未锁定或云端显示光标时，鼠标位置按 `<video>` 实际画面区域（`object-fit: contain` 去掉
      黑边后）换算到启动器所选游戏分辨率。
+   - **游戏内实时画质切换（右上角浮动按钮）**：游戏画面右上角显示「画质：超清 ▾」按钮；点击
+     展开「画质选择」面板，可在 `超清`（档位 1，10000/5000 kbps，约 40MB/分钟）与 `均衡`
+     （档位 2，8000/2000 kbps，约 24MB/分钟）之间实时切换。切换按官方 `setBitrateRange` 流程在
+     当前 DataChannel 先发 `ResetVideoBitrate(新上限)`、再发 `autoBitrateAdjust(新下限)`，
+     无需重连或重新启动游戏；切完后启动器下拉框与保存的设置同步更新。流播放、DataChannel
+     打开且首帧设置发送后才显示；鼠标居中锁定期间按钮变淡、选项禁用并自动收起面板，先按一次
+     **Win+Shift+Alt** 释放鼠标并在画面内显示光标，再点击按钮选择画质。该开关不同于官方
+     「画质增强 Beta」（客户端超分，本实验未实现）。
    - **鼠标锁定（Raw Input 相对位移 + 视频内容区居中限位）**：游戏启动后默认锁定鼠标并隐藏
      系统光标；随包的主进程辅助程序登记 Raw Input，持续读取相对移动 `dx/dy`（不依赖系统光标
      是否到达边缘），同时把系统光标居中并限制在**视频实际内容矩形**内（不含底部 48px 工具栏
@@ -326,7 +360,7 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 ### CLI start 选项（摘要）
 
 `--width` `--height`（默认 1920×1080）、`--fps`（60）、`--dpi`（96）、
-`--bitrate-gear 1|2`（2）、`--bitrate`、`--codec 18`（仅 H264）、`--pay-type`
+`--bitrate-gear 1|2`（默认 1；1=超清 10000/5000，2=均衡 8000/2000）、`--bitrate`、`--codec 18`（仅 H264）、`--pay-type`
 （auto/free/pay/card/experience）、`--region-model 0|1|2`（1）、`--no-set-region-model`、
 `--ping-results FILE`、`--dry-run`、`--duration SEC`、`--no-player`、`--player CMD`、
 `--record FILE`、`--ffmpeg CMD`、`--port-video` `--port-audio`、`--sdp-dir DIR`、
@@ -374,6 +408,38 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 
 ## 修复与版本记录
 
+- **0.3.10**：根据反馈（进入游戏默认偏糊，官方网页画面右上角有浮动画质按钮可切高清）：
+  - **官方画质档位与切换流程**：静态核对官方 `modal-0a071ac8.js` / `WelinkCloudGame.min.js`
+    (5.15.2)：`超清`=档位 1（`SD`，10000/5000 kbps，约 40MB/分钟）、`均衡`=档位 2（`HD`，
+    8000/2000 kbps，约 24MB/分钟）；游戏内面板调用 `setBitrateRange(lower, upper)` 时 SDK 在
+    已打开的 DataChannel 依次发送 `ResetVideoBitrate(upper)` → `autoBitrateAdjust(lower)`，
+    不重连、不重建 PeerConnection，也不重发 FPS/分辨率。`画质增强 Beta` 是另一项云端/客户端
+    超分能力，未实现。
+  - **默认超清 + 旧设置迁移**：`src/constants.mjs` 为 `WELINK.launch.bitRateGears` 补充官方
+    标签/预计流量并把 `defaultBitRateGear` 改为 1；新增 `src/quality.mjs` 提供档位校验/信息、
+    `buildQualitySwitchPackets` 与 `migrateLegacyBitrateGear`。启动器 `#optBitrateGear` 改为
+    「超清 · 高清档（约 40MB/分钟）」/「均衡（约 24MB/分钟）」并默认选中超清；CLI
+    `--bitrate-gear` 默认 1。`loadSettings` 将旧 localStorage 中无版本标记的 `bitrateGear: 2`
+    自动迁移为 1 并写入 `settingsSchemaVersion: 2`，迁移后手动选择的均衡不会被再次覆盖。
+  - **右上角浮动画质按钮**：`gui/index.html`/`style.css` 在 `#videoStage` 内新增 `#stageQuality`
+    浮动按钮（「画质：超清 ▾」）与 `#stageQualityPanel` 画质选择面板（超清/均衡），不进入
+    固定 48px 工具栏、不影响窗口尺寸/锁定矩形计算。渲染进程 `updateQualityUi` 仅在画面播放、
+    `rt.dc` 打开、`rt.dcOpen` 且 `rt.firstFrameSettingsSent` 后显示；`isRelativeMouseMode(rt)`
+    时按钮变淡、选项禁用并收起面板，释放鼠标（Win+Shift+Alt）后按钮可用。
+  - **实时切换与启动器同步**：`applyQualityGear` 校验未关闭、已知档位、DataChannel open、
+    画面播放且首帧设置已发，用 `buildQualitySwitchPackets` 在当前 DataChannel 依次发送
+    `ResetVideoBitrate` → `autoBitrateAdjust`（与官方 `setBitrateRange` 一致），更新
+    `rt.options.bitrateGear`/`state.currentOptions.bitrateGear` 后 `updateQualityUi`、
+    `refreshStageStatus`（状态含「画质 超清/均衡」），并通过预加载 `reportGameQuality` →
+    IPC `game:report-quality`（只接受游戏窗口）更新 `activeGameSession.options`，主进程转发
+    `window:event {type:"game-quality"}` 给启动器；启动器 `applyLauncherGameQuality` 同步
+    下拉框并 `saveSettings()`。
+  - 测试：新增 `test/quality.test.mjs`（官方档位默认/标签、实时切换包顺序与载荷、旧设置迁移），
+    `test/protocol.test.mjs` 更新默认 `bitRate` 为 10000 并覆盖档位 2；`test/gui-package.test.mjs`
+    增补 HTML/CSS/渲染进程/主进程/预加载的档位默认、浮动画质 UI、锁定禁用、实时切换不带重连、
+    IPC 角色门禁与同步断言。
+  - 真实账号下默认超清画质观感、云端对实时切换命令的响应、浮动画质按钮在锁定/释放/全屏下的
+    交互与启动器同步**仍未实机验证**。
 - **0.3.9**：根据实机反馈（“现在能锁定在中间了，转动游戏画面也正常了”，但原解锁组合键 Ctrl+Alt
   中的 Ctrl 与游戏内快捷键冲突，且解锁需要长按、鼠标在画面内不可见、移动到画面外才显示；并要求
   删除启动器大段说明文字）：
@@ -630,7 +696,10 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
    0.3.8 的日志纯文件化、启动器自动隐藏/恢复和干净区服标签仍需结合实机确认。0.3.9 的
    Win+Shift+Alt 按下即释放/重新锁定、释放瞬间画面内显示光标、Ctrl 透传和启动器大段说明删除
    **尚未实机验证**；若解锁时鼠标/光标显示、组合键冲突或界面仍有异常，请反馈
-   `data\logs\app.log` 对应片段和现象。
+   `data\logs\app.log` 对应片段和现象。0.3.10 的默认「超清」首帧参数、右上角浮动画质按钮
+   在真实游戏画面/鼠标锁定/释放/全屏下的点击交互、云端是否即时采纳
+   `ResetVideoBitrate` → `autoBitrateAdjust` 切换以及启动器设置同步**尚未实机验证**；若进入
+   游戏仍偏糊、画质切换无效果或按钮/光标异常，请反馈 `data\logs\app.log` 中画质与首帧设置片段。
 6. **输入协议**：键盘/鼠标 `CtrlMsg` 的 protobuf 编码、action 编号、坐标换算与
    光标显示/隐藏逻辑按官方 H5 SDK 静态还原；0.3.6 已完全移除 Pointer Lock，仅游戏窗口 F11
    为本地全屏快捷键，Esc/Alt 原样发送给游戏。0.3.7 曾用 `ClipCursor` 限制窗口客户区，但实机
@@ -647,7 +716,9 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 
 ## 测试与 CI
 
-- 离线单元测试：`npm test`（`node --test`），覆盖常量/协议编解码、H5 登录与脱敏、云 API 客户端、
+- 离线单元测试：`npm test`（`node --test`），覆盖常量/协议编解码、`quality`（0.3.10：官方
+  超清/均衡档位默认与标签、实时切换 `ResetVideoBitrate` → `autoBitrateAdjust` 包顺序/载荷、
+  旧设置迁移）、H5 登录与脱敏、云 API 客户端、
   测速、Node Werift 客户端、answer SDP 改写、播放参数、UDP 转发，以及 0.3.0 新增的
   `browser-protocol`（SimpleCmd/PackedData/SDP 改写/服务器命令；0.3.4 增补
   `LocalIm`/`ChannelType`/`intercept_app`、`parseCursorIcon`、`OnCursorData`/`NoInputNotify`
@@ -669,7 +740,9 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   0.3.8 重写为日志纯文件化（无日志 UI）、启动器自动隐藏/恢复且无全屏、Raw Input 辅助程序
   stdout `delta`/重置/视频内容区 ClipCursor 与居中、`updateMouseLockRect` IPC、渲染进程
   内容区归一化矩形同步、相对鼠标模式与纯逻辑辅助程序断言；0.3.9 更新为 Win+Shift+Alt
-  组合键、按下即释放、释放后画面内显示系统光标、移除启动器大段说明并更新工具栏提示），以及 0.3.2 新增的
+  组合键、按下即释放、释放后画面内显示系统光标、移除启动器大段说明并更新工具栏提示；
+  0.3.10 增补默认超清画质、旧设置迁移、`#videoStage` 内浮动画质按钮与锁定禁用、实时切换包
+  顺序/不重连、`game:report-quality` 角色门禁与启动器同步断言），以及 0.3.2 新增的
   `diagnostics`（脱敏 SDP/WebRTC 统计摘要与不泄漏地址/凭据）和 `log-sanitize`（日志脱敏、
   单行化与截断；0.3.7 增补 IP 兜底脱敏）。**不访问任何线上接口**。
 - `.github/workflows/direct-stream.yml`：`ubuntu-latest` + Node 24，安装依赖、`node --check`
