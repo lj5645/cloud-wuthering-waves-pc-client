@@ -33,10 +33,12 @@ import {
   computeVideoContentRect,
   createMouseState,
   encodeCtrlMsg,
+  isMouseLockChordHeld,
   keyboardEntry,
   mouseButtonEntry,
   mouseMoveEntry,
   mouseWheelEntry,
+  normalizeChordModifierKey,
   normalizeModifierKeyCode,
   normalizeWheelValue,
   resolveKeyCode,
@@ -837,6 +839,7 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
     state.mouseLockAnnounced = false;
     lastMouseLockRectSent = "";
     clearMouseLockRectSync();
+    if (runtime) applyGameCursorStyle(runtime);
     logLine("鼠标锁定已释放（原生鼠标锁定辅助程序已退出）");
     if (runtime) refreshStageStatus(runtime);
     return false;
@@ -849,6 +852,7 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
   const seq = ++mouseLockRequestSeq;
   const previous = state.mouseLocked;
   state.mouseLocked = targetLocked;
+  if (runtime) applyGameCursorStyle(runtime);
   const lockRect = targetLocked ? currentMouseLockRectPayload() : null;
   if (!targetLocked) {
     clearMouseLockRectSync();
@@ -870,6 +874,7 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
   if (res?.ok) {
     const actual = Boolean(res.locked);
     state.mouseLocked = actual;
+    if (runtime) applyGameCursorStyle(runtime);
     state.mouseLockSupported = res.supported !== false;
     state.mouseLockErrorLogged = false;
     if (actual) {
@@ -882,13 +887,14 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
     if (!state.mouseLockAnnounced || actual !== previous) {
       state.mouseLockAnnounced = true;
       if (actual) {
-        logLine("鼠标已居中锁定在游戏画面内（按 Ctrl+Alt 可释放鼠标，再按一次重新锁定）");
+        logLine("鼠标已居中锁定在游戏画面内（按 Win+Shift+Alt 可释放鼠标，再按一次重新锁定）");
       } else {
-        logLine("鼠标锁定已释放（按 Ctrl+Alt 可重新锁定在游戏画面内）");
+        logLine("鼠标锁定已释放（按 Win+Shift+Alt 可重新锁定在游戏画面内）");
       }
     }
   } else {
     state.mouseLocked = false;
+    if (runtime) applyGameCursorStyle(runtime);
     lastMouseLockRectSent = "";
     clearMouseLockRectSync();
     if (res?.supported === false) state.mouseLockSupported = false;
@@ -926,8 +932,9 @@ function refreshStageStatus(rt) {
   else parts.push("等待画面");
   if (!rt.dcOpen) parts.push("等待数据通道");
   else if (rt.cursorStatus === "show") parts.push("游戏显示光标");
-  else if (rt.cursorStatus === "hide") parts.push("系统光标已隐藏");
-  else parts.push("键鼠直通");
+  else if (rt.cursorStatus === "hide") {
+    parts.push(state.mouseLocked ? "系统光标已隐藏" : "系统光标已显示");
+  } else parts.push("键鼠直通");
   if (!state.mouseLockSupported) parts.push("鼠标锁定不可用");
   else parts.push(state.mouseLocked ? "鼠标已居中锁定在画面内" : "鼠标已释放");
   ui.stageStatus.textContent = parts.join(" · ");
@@ -937,8 +944,8 @@ function refreshStageStatus(rt) {
     const lockText = !state.mouseLockSupported
       ? "鼠标锁定不可用"
       : state.mouseLocked
-        ? "鼠标已居中锁定在画面内（Ctrl+Alt 释放）"
-        : "鼠标已释放（Ctrl+Alt 重新锁定）";
+        ? "鼠标已居中锁定在画面内（Win+Shift+Alt 释放）"
+        : "鼠标已释放（Win+Shift+Alt 重新锁定）";
     ui.inputHint.textContent = `${lockText} · Esc/Alt 原样发送给游戏 · F11 全屏`;
   }
 }
@@ -1282,8 +1289,8 @@ function applyGameCursorStyle(rt) {
   const el = ui.gameVideo;
   if (!el) return;
   try {
-    if (rt && rt.cursorStatus === "hide") {
-      // The game hides the OS cursor and expects game-rendered cursor data.
+    if (rt && state.mouseLocked && rt.cursorStatus === "hide") {
+      // Locked with the game asking to hide the cursor: hide the OS cursor.
       el.style.cursor = "none";
     } else if (
       rt &&
@@ -1293,7 +1300,9 @@ function applyGameCursorStyle(rt) {
     ) {
       el.style.cursor =
         `url("${rt.cursorIconUrl}") ${Number(rt.cursorXHotspot) || 0} ${Number(rt.cursorYHotspot) || 0}, auto`;
-    } else if (rt && rt.cursorStatus === "show") {
+    } else if (rt && (rt.cursorStatus === "show" || !state.mouseLocked)) {
+      // Released by the Win+Shift+Alt chord: show the cursor inside the video
+      // picture immediately even while OnCursorData still reports hide.
       el.style.cursor = "default";
     } else {
       el.style.cursor = "";
@@ -3067,7 +3076,7 @@ async function handleStartGame() {
   updateStartButton();
   setStatus("游戏运行中（独立窗口）", "ok");
   logLine(
-    `[启动] 已打开独立游戏窗口：${layoutText}；默认将鼠标居中锁定在游戏画面内（Ctrl+Alt 释放/重新锁定），Esc/Alt 将原样发送给游戏`,
+    `[启动] 已打开独立游戏窗口：${layoutText}；默认将鼠标居中锁定在游戏画面内（Win+Shift+Alt 释放/重新锁定），Esc/Alt 将原样发送给游戏`,
   );
 }
 
@@ -3166,7 +3175,7 @@ async function stopGame(reason = "已停止游戏") {
 }
 
 // ---------------------------------------------------------------------------
-// Game input (Welink CtrlMsg protocol; native Ctrl+Alt mouse lock, no Pointer Lock)
+// Game input (Welink CtrlMsg protocol; native Win+Shift+Alt mouse lock, no Pointer Lock)
 // ---------------------------------------------------------------------------
 
 function isStageUiEventTarget(target) {
@@ -3184,23 +3193,11 @@ function keyIdForEvent(event, rawKeyCode) {
 }
 
 function modifierKeyId(event) {
-  const code = String(event?.code || "");
-  if (code === "ControlLeft" || code === "ControlRight" || code === "AltLeft" || code === "AltRight") {
-    return code;
-  }
-  if (event?.key === "Control") return "ControlLeft";
-  if (event?.key === "Alt") return "AltLeft";
-  return "";
+  return normalizeChordModifierKey(event);
 }
 
 function chordModifiersHeld() {
-  let ctrl = false;
-  let alt = false;
-  for (const id of heldModifierKeys) {
-    if (id === "ControlLeft" || id === "ControlRight") ctrl = true;
-    else if (id === "AltLeft" || id === "AltRight") alt = true;
-  }
-  return ctrl && alt;
+  return isMouseLockChordHeld(heldModifierKeys);
 }
 
 function onKeyDown(event) {
@@ -3227,7 +3224,8 @@ function onKeyDown(event) {
   // F11 is the only host shortcut, and only in the game window. Esc (in-game
   // menu) and Alt (in-game show-cursor) are never intercepted; they fall
   // through to the normal CtrlMsg key path below and are sent to the game.
-  // Ctrl+Alt is the mouse-lock toggle handled above while both are held.
+  // Win+Shift+Alt is the mouse-lock toggle handled above on keydown; Ctrl
+  // passes through normally so in-game Ctrl shortcuts do not conflict.
   if (isGameRole && event.key === "F11") {
     event.preventDefault();
     toggleFullscreen();
@@ -3470,7 +3468,7 @@ function bindUiEvents() {
 
   ui.gameVideo.muted = true;
   // Mouse confinement is native (main-process helper), not browser Pointer
-  // Lock: locked by default, Ctrl+Alt releases/re-locks; Esc/Alt remain normal
+  // Lock: locked by default, Win+Shift+Alt releases/re-locks; Esc/Alt remain normal
   // game keys and F11 is the only local host shortcut.
   ui.gameVideo.addEventListener("playing", () => {
     const rt = runtime;
@@ -3820,7 +3818,7 @@ async function bootGameWindow() {
     `[游戏窗口] 本次启动目标：${options.width}×${options.height} @${options.fps || "?"}FPS；` +
       `服务器：${bootServerLabel}（sdkData 内容不记录）`,
   );
-  // Confine the OS cursor to the game window by default; Ctrl+Alt releases
+  // Confine the OS cursor to the game window by default; Win+Shift+Alt releases
   // and re-locks it. The native helper is driven by main over IPC.
   void setMouseLockState(true, { reason: "启动游戏默认锁定" });
   try {

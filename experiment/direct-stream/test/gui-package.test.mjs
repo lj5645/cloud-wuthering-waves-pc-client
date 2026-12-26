@@ -181,7 +181,8 @@ test("runtime logs persist under data/logs/app.log without any on-screen log UI"
     /btnClearLog|btnOverlayLog|btnStageLog|btnCloseStageLog|stageLogPanel|stageLogOutput|logOutput/,
   );
   assert.match(html, /<video id="gameVideo"[^>]*autoplay muted playsinline/);
-  assert.match(html, /data\\logs\\app\.log/);
+  assert.doesNotMatch(html, /data\\logs\\app\.log/);
+  assert.doesNotMatch(html, /启动器只负责登录与启动/);
   for (const id of [
     "btnFullscreen",
     "logOutput",
@@ -260,7 +261,7 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   assert.match(html, /id="gameVideo"/);
   // Input handlers are gated on playing/DataChannel, not on Pointer Lock.
   // F11 is the only host shortcut; Escape/Alt are forwarded as CtrlMsg keys,
-  // while Ctrl+Alt is the deliberate native mouse-lock toggle chord.
+  // while Win+Shift+Alt is the deliberate native mouse-lock toggle chord.
   const inputSection = renderer.slice(
     renderer.indexOf("function onKeyDown(event)"),
     renderer.indexOf("function onMouseMove(event)"),
@@ -277,6 +278,10 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   assert.doesNotMatch(inputSection, /Escape|event\.key === "Alt"|event\.code === "Escape"/);
   assert.match(renderer, /function modifierKeyId\(event\)/);
   assert.match(renderer, /function chordModifiersHeld\(\)/);
+  assert.match(renderer, /function modifierKeyId\(event\) \{\s*return normalizeChordModifierKey\(event\);/);
+  assert.match(renderer, /function chordModifiersHeld\(\) \{\s*return isMouseLockChordHeld\(heldModifierKeys\);/);
+  assert.match(input, /export function normalizeChordModifierKey\(event\)/);
+  assert.match(input, /export function isMouseLockChordHeld\(heldKeys\)/);
   assert.match(inputSection, /if \(chordModifiersHeld\(\)\)/);
   assert.match(inputSection, /toggleMouseLockFromChord\(\)/);
   assert.match(renderer, /function toggleMouseLockFromChord\(\)[\s\S]*?releaseAllInputs\(rt\)/);
@@ -285,12 +290,13 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   assert.match(input, /if \(code === "AltLeft"\) return 164;/);
   assert.match(input, /if \(code === "AltRight"\) return 165;/);
   assert.match(html, /Esc\/Alt 原样发送给游戏/);
+  assert.ok(!/Ctrl\+Alt/.test(html));
   const toolbarStart = html.indexOf('<div class="stage-toolbar">');
   assert.ok(toolbarStart > 0);
   const hintIndex = html.indexOf('id="inputHint"');
   assert.ok(hintIndex > toolbarStart, "input hint must live in the bottom toolbar, not the video overlay");
   assert.ok(!html.slice(html.indexOf('id="videoStage"'), toolbarStart).includes('id="inputHint"'));
-  assert.match(html, /id="inputHint"[\s\S]*?鼠标已居中锁定在画面内（Ctrl\+Alt 释放\/重新锁定）[\s\S]*?Esc\/Alt 原样发送给游戏[\s\S]*?F11 全屏/);
+  assert.match(html, /id="inputHint"[\s\S]*?鼠标已居中锁定在画面内（Win\+Shift\+Alt 释放\/重新锁定）[\s\S]*?Esc\/Alt 原样发送给游戏[\s\S]*?F11 全屏/);
   assert.match(css, /\.stage-toolbar\s*\{[\s\S]*?flex:\s*0 0 48px;[\s\S]*?height:\s*48px;/);
   assert.match(css, /\.input-hint\s*\{[\s\S]*?flex:\s*0 1 auto;/);
 });
@@ -546,7 +552,7 @@ test("launcher auto-hides while the game window runs and returns when it exits; 
   assert.doesNotMatch(html, /id="btnFullscreen"/);
 });
 
-test("game mouse confinement uses raw input centered in the video content rect with Ctrl+Alt toggle", () => {
+test("game mouse confinement uses raw input centered in the video content rect with Win+Shift+Alt toggle", () => {
   const main = read("gui/main.mjs");
   const renderer = read("gui/renderer.mjs");
   const preload = read("gui/preload.cjs");
@@ -593,12 +599,16 @@ test("game mouse confinement uses raw input centered in the video content rect w
   assert.match(renderer, /void setMouseLockState\(true, \{ reason: "启动游戏默认锁定" \}\);/);
   assert.match(renderer, /function setMouseLockState\(locked,/);
   assert.match(renderer, /api\.setMouseLock\(\{ locked: targetLocked, rect: lockRect \}\)/);
+  assert.match(renderer, /state\.mouseLocked = targetLocked;\s*if \(runtime\) applyGameCursorStyle\(runtime\);/);
   assert.match(renderer, /function currentMouseLockRectPayload\(\)/);
   assert.match(renderer, /function scheduleMouseLockRectSync\(\)/);
   assert.match(renderer, /api\.updateMouseLockRect\(\{ rect \}\)/);
   assert.match(renderer, /window\.addEventListener\("resize", scheduleMouseLockRectSync\)/);
   assert.match(renderer, /scheduleMouseLockRectSync\(\);/);
   assert.match(renderer, /function isRelativeMouseMode\(rt\)[\s\S]*?state\.mouseLocked && rt && rt\.cursorStatus !== "show"/);
+  assert.match(renderer, /if \(rt && state\.mouseLocked && rt\.cursorStatus === "hide"\) \{/);
+  assert.match(renderer, /else if \(rt && \(rt\.cursorStatus === "show" \|\| !state\.mouseLocked\)\) \{/);
+  assert.match(renderer, /el\.style\.cursor = "default";/);
   assert.match(renderer, /function handleRawMouseDelta\(payload\)/);
   assert.match(renderer, /handleRawMouseDelta\(payload\)/);
   assert.match(renderer, /updateLockedMouseState\(rt\.mouseState, \{/);
@@ -607,6 +617,8 @@ test("game mouse confinement uses raw input centered in the video content rect w
   assert.match(renderer, /function toggleMouseLockFromChord\(\)/);
   assert.match(renderer, /const next = !state\.mouseLocked;/);
   assert.match(renderer, /if \(payload\.type === "mouse-lock" && payload\.locked === false\)/);
+  assert.match(renderer, /Win\+Shift\+Alt 可重新锁定在游戏画面内/);
+  assert.ok(!/Ctrl\+Alt/.test(renderer));
   assert.ok(!/requestPointerLock|exitPointerLock|pointerLock/i.test(renderer));
 
   assert.match(workflow, /csc\.exe/);

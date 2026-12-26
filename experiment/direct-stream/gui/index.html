@@ -189,7 +189,6 @@
                 <button id="btnStopLauncherGame" class="btn btn-danger" type="button">停止游戏</button>
               </div>
             </div>
-            <p class="hint">启动器只负责登录与启动；开始后会自动隐藏，独立游戏窗口按这里所选的分辨率设置并发送给游戏，底部操作栏（停止并关闭 / F11 全屏）固定 48px 不计入分辨率。进入游戏后默认将鼠标居中锁定在游戏画面内（不含底部栏），按 Ctrl+Alt 可释放鼠标移出游戏画面，再按一次 Ctrl+Alt 重新锁定；Esc（游戏菜单）与 Alt（显示光标）原样发送给游戏，F11 仅切换游戏窗口全屏。游戏窗口退出或关闭后启动器会自动重新显示。运行日志只写入程序目录 data\logs\app.log。</p>
           </div>
         </div>
       </section>
@@ -212,7 +211,7 @@
         <div class="stage-toolbar">
           <button id="btnStopGame" class="btn btn-danger" type="button">停止并关闭</button>
           <button id="btnStageFullscreen" class="btn" type="button">全屏 (F11)</button>
-          <span id="inputHint" class="input-hint" hidden>鼠标已居中锁定在画面内（Ctrl+Alt 释放/重新锁定） · Esc/Alt 原样发送给游戏 · F11 全屏</span>
+          <span id="inputHint" class="input-hint" hidden>鼠标已居中锁定在画面内（Win+Shift+Alt 释放/重新锁定） · Esc/Alt 原样发送给游戏 · F11 全屏</span>
           <span id="stageStatus" class="stage-status"></span>
         </div>
       </section>
