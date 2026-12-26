@@ -390,7 +390,7 @@ function normalizeGameOptions(input) {
   const source = input && typeof input === "object" ? input : {};
   const width = Math.max(320, Math.min(7680, Math.round(Number(source.width) || WELINK.launch.width)));
   const height = Math.max(180, Math.min(4320, Math.round(Number(source.height) || WELINK.launch.height)));
-  const fps = Math.max(1, Math.min(240, Math.round(Number(source.fps) || WELINK.launch.fps)));
+  const fps = normalizeFps(source.fps);
   const dpi = Math.max(1, Math.min(1000, Math.round(Number(source.dpi) || WELINK.launch.dpi)));
   const bitrateGear = normalizeBitrateGear(source.bitrateGear);
   const payType = String(source.payType ?? "auto").slice(0, 24) || "auto";
