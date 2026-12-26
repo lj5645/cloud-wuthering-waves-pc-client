@@ -551,6 +551,9 @@ export function classifyRawGameData(input) {
   for (const [prefix, kind] of RAW_GAME_DATA_PREFIXES) {
     if (!text.includes(prefix)) continue;
     const rest = text.slice(text.indexOf(prefix) + prefix.length);
+    // Official encodeGameData passes the raw remainder to setClipBoard for
+    // ARM_CLIP_DATA0; the other prefixes carry JSON payloads.
+    if (kind === "clipboard") return { kind, data: null, text: rest };
     let data;
     try {
       data = JSON.parse(rest);
@@ -663,6 +666,39 @@ function safeShortCode(value) {
   return /^[0-9A-Za-z_.:+-]{1,40}$/.test(s) ? s : "";
 }
 
+// Bounded one-line text for server notices (ServerMessage fields). Secrets
+// are still redacted by the persistent log sanitizer; this only prevents
+// control characters or unbounded payloads from reaching logs/UI.
+function safeNoteField(value, maxLength = 160) {
+  const s = String(value ?? "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return "";
+  return s.length > maxLength ? `${s.slice(0, maxLength - 1)}…` : s;
+}
+
+// Official game -> host keyed messages carry a UTF-8 JSON object in field 3
+// (ExitGame {"Content":"..."}, ClipBoardCopy {"CopyText":"..."}).
+export function parseGameMessageJson(input) {
+  let text = "";
+  if (typeof input === "string") text = input;
+  else {
+    try {
+      text = utf8Decode(toUint8Array(input));
+    } catch {
+      return null;
+    }
+  }
+  if (!text || text.length > 1048576) return null;
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 // Official OnCursorData puts status ("show"/"hide") in arg and the cursor
 // source in arg1 (either JSON {data,xHotspot,yHotspot} or raw base64).
 export function parseCursorIcon(raw) {
@@ -739,8 +775,20 @@ export function interpretServerCommand(msg) {
     }
     case "OnAuthResult":
     case "ginput_level":
-    case "ServerMessage":
+      // Not defined by the current official SDK (5.15.2); the low-level
+      // WGC_AUTH_RESULT enum is a no-op in the SDK's on_message switch. Keep
+      // safe deduplicated notes instead of inventing auth semantics.
       return { action: "server_note", cmd, detail: safeShortCode(arg) };
+    case "ServerMessage":
+      // Official messageDetail: [e[1], e[3], e[4]] = [arg, arg1, arg2], only
+      // reported as SERVER_MESSAGE (6113); the official page renders no UI.
+      return {
+        action: "server_message",
+        fields: [safeNoteField(arg), safeNoteField(arg1), safeNoteField(arg2)],
+      };
+    // Official messageDetail "ClipBoard": setClipBoard(e[1], false).
+    case "ClipBoard":
+      return { action: "clipboard", source: "ClipBoard", text: arg };
     // Official swap_gs_info: JSON arg with a `function` object; updates
     // gsInfo.ps4/ps5/input_ver/camera for gamepad protocol selection.
     case "swap_gs_info": {
@@ -793,6 +841,10 @@ export function interpretServerCommand(msg) {
           weak: parsePart(parts[0]),
           strong: parsePart(parts[1]),
         };
+      }
+      // Official OnOthers(subtype=clipboard) uses arg1 (e[3]) as clipboard text.
+      if (arg === "clipboard") {
+        return { action: "on_others", subtype: "clipboard", text: arg1 };
       }
       return { action: "on_others", subtype: "other", name: safeShortCode(arg) };
     }

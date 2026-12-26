@@ -138,6 +138,7 @@ test("preload invoke/event channels are handled by the main process", () => {
     "game:report-status",
     "game:set-mouse-lock",
     "game:update-mouse-lock-rect",
+    "game:write-clipboard",
     "game:focus-window",
     "game:request-stop",
     "game:cancel-start",
@@ -148,6 +149,7 @@ test("preload invoke/event channels are handled by the main process", () => {
   assert.ok(handledOn.has("game:notify-closed"));
   assert.match(preload, /setMouseLock: \(payload\) => invoke\("game:set-mouse-lock", payload\)/);
   assert.match(preload, /updateMouseLockRect: \(payload\) => invoke\("game:update-mouse-lock-rect", payload\)/);
+  assert.match(preload, /writeClipboardText: \(text\) => invoke\("game:write-clipboard", \{ text \}\)/);
 });
 
 test("runtime logs persist under data/logs/app.log without any on-screen log UI", () => {
@@ -1066,4 +1068,91 @@ test("in-game toolbar quality/FPS controls use official protocol and sync launch
   assert.match(main, /"reportGameFps",/);
   assert.match(preload, /reportGameQuality: \(payload\) => invoke\("game:report-quality", payload\)/);
   assert.match(preload, /reportGameFps: \(payload\) => invoke\("game:report-fps", payload\)/);
+});
+
+test("official ExitGame, clipboard, and ServerMessage handling stays bounded and privacy-safe", () => {
+  const renderer = read("gui/renderer.mjs");
+  const proto = read("src/browser-protocol.mjs");
+  const main = read("gui/main.mjs");
+  const preload = read("gui/preload.cjs");
+
+  assert.match(proto, /export function parseGameMessageJson/);
+  assert.match(proto, /case "ClipBoard":/);
+  assert.match(proto, /action: "clipboard"/);
+  assert.match(proto, /arg === "clipboard"/);
+  assert.match(proto, /action: "server_message"/);
+
+  assert.match(renderer, /parseGameMessageJson/);
+  assert.match(renderer, /MAX_CLIPBOARD_TEXT_CHARS = 1024 \* 1024/);
+  assert.match(renderer, /function writeGameClipboard/);
+  assert.match(renderer, /case "ClipBoardCopy"/);
+  assert.match(renderer, /payload\.CopyText/);
+  assert.match(renderer, /writeGameClipboard\(rt, copyText, "ClipBoardCopy"\)/);
+  assert.match(renderer, /case "ExitGame"/);
+  assert.match(renderer, /payload\.Content/);
+  assert.match(renderer, /function handleGameExitRequest/);
+  assert.match(renderer, /case "server_message"/);
+  assert.match(renderer, /云端消息 ServerMessage/);
+  assert.match(renderer, /case "clipboard":/);
+  assert.match(renderer, /result\.subtype === "clipboard"/);
+  assert.match(renderer, /writeGameClipboard\(rt, result\.text, "ARM_CLIP_DATA0"\)/);
+  assert.match(renderer, /writeGameClipboard\(rt, result\.text, "OnOthers"\)/);
+
+  const clipboardFn = renderer.slice(
+    renderer.indexOf("function cleanClipboardText"),
+    renderer.indexOf("function sanitizeExitPromptContent"),
+  );
+  assert.match(clipboardFn, /replace\(\/\\0\/g, ""\)/);
+  assert.match(clipboardFn, /text\.length > MAX_CLIPBOARD_TEXT_CHARS/);
+  assert.match(clipboardFn, /api\.writeClipboardText\(text\)/);
+  assert.match(clipboardFn, /已写入系统剪贴板（\$\{text\.length\} 字符，内容不记录）/);
+  assert.doesNotMatch(clipboardFn, /\$\{text\}/);
+  assert.doesNotMatch(clipboardFn, /\$\{rawText\}/);
+  assert.doesNotMatch(clipboardFn, /error\?\.message/);
+
+  const exitFn = renderer.slice(
+    renderer.indexOf("function handleGameExitRequest"),
+    renderer.indexOf("function handleKeyedGameData"),
+  );
+  assert.match(exitFn, /rt\.exitPromptActive = true/);
+  assert.match(exitFn, /clearReconnectRuntimeTimers\(rt\)/);
+  assert.match(exitFn, /clearRestartTimers\(rt\)/);
+  assert.match(exitFn, /stopGamepadLoop\(rt\)/);
+  assert.match(exitFn, /releaseAllInputs\(rt\)/);
+  assert.match(exitFn, /setMouseLockState\(false\)/);
+  assert.match(exitFn, /cancelLabel: "退出游戏"/);
+  assert.match(exitFn, /exitPrompt: true/);
+
+  const showOverlay = renderer.slice(
+    renderer.indexOf("function showStageOverlay"),
+    renderer.indexOf("function hideStageOverlay"),
+  );
+  assert.match(showOverlay, /runtime\?\.exitPromptActive && !gameExiting && !exitPrompt/);
+  const hideOverlay = renderer.slice(
+    renderer.indexOf("function hideStageOverlay"),
+    renderer.indexOf("function updateStreamingWaitingOverlay"),
+  );
+  assert.match(hideOverlay, /runtime\?\.exitPromptActive && !gameExiting/);
+  for (const name of ["canSendGameInput", "canSendGamepadInput", "isLiveControlAvailable"]) {
+    const fn = renderer.slice(
+      renderer.indexOf(`function ${name}`),
+      renderer.indexOf(`function ${name}`) + 500,
+    );
+    assert.match(fn, /!rt\.exitPromptActive/, `${name} must block input while exit prompt is active`);
+  }
+
+  assert.match(main, /import \{[\s\S]*?clipboard,[\s\S]*?\} from "electron";/);
+  assert.match(main, /const CLIPBOARD_TEXT_LIMIT = 1024 \* 1024;/);
+  assert.match(main, /ipcMain\.handle\("game:write-clipboard"/);
+  const clipHandler = main.slice(
+    main.indexOf('ipcMain.handle("game:write-clipboard"'),
+    main.indexOf('ipcMain.handle("game:focus-window"'),
+  );
+  assert.match(clipHandler, /if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);/);
+  assert.match(clipHandler, /text\.length > CLIPBOARD_TEXT_LIMIT/);
+  assert.match(clipHandler, /clipboard\.writeText\(text\)/);
+  assert.match(clipHandler, /return \{ ok: true \};/);
+  assert.doesNotMatch(clipHandler, /appendAppLog|console\.log|payload\.text\s*[,)]/);
+  assert.match(main, /"writeClipboardText",/);
+  assert.match(preload, /writeClipboardText: \(text\) => invoke\("game:write-clipboard", \{ text \}\)/);
 });

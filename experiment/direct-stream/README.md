@@ -1,7 +1,7 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
 实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**（当前版本 0.3.13）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+桌面窗口程序**（当前版本 0.3.14）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
 查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
 直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
 仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
@@ -12,6 +12,27 @@
 0.3.6 拆分为启动器窗口与独立游戏窗口，移除 Pointer Lock，Esc/Alt 原样发送给游戏，登录改为官方
 H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按启动器设置的分辨率贯穿全部游戏协议、
 隐藏服务器 IP/端口且仅显示区服/线路标签。
+
+0.3.14 补齐官方宿主消息中与剪贴板、退出确认和服务器消息相关的可处理项（静态核对官方 5.15.2 SDK 与当前网页前端）：
+- **`ClipBoardCopy` 剪贴板写入**：带 key 的消息 `ClipBoardCopy` 按官方解析 UTF-8 JSON `{CopyText:"..."}`，经安全预加载
+  `writeClipboardText` → 主进程 `game:write-clipboard`（仅接受游戏窗口、校验 `isGameAppFrame`、上限 1 MiB）写入系统
+  剪贴板；空内容/超长/格式错误忽略，日志只记录来源与结果/错误类型，**绝不记录复制内容**。同时补齐官方服务端→客户端
+  剪贴板路径：`ClipBoard`（`arg` 为文本）、`OnOthers` 子类型 `clipboard`（`arg1` 为文本）和裸游戏数据
+  `ARM_CLIP_DATA0`（前缀后原文），统一剥离 NUL、限制长度、去重记录结果。本版不实现反向读取系统剪贴板。
+- **`ExitGame` 退出确认**：按官方 `ExitGame` 解析 JSON `Content`（解析失败或无内容时回退「退出游戏」），显示不可被其他
+  状态覆盖的覆盖层确认卡片「退出游戏」；确认前暂停键鼠/手柄输入、释放按键、释放鼠标锁定并保持画面内光标，点击
+  「退出游戏」复用现有停止/关闭流程（发送 `EXIT` → 关闭游戏窗口 → 启动器重新显示）。若期间发生断线/重启/画面事件，
+  不会隐藏或替换该确认卡片；云端 `exit` 仍可直接结束。
+- **`ServerMessage` 结构化日志**：按官方 `messageDetail` 取 `[arg, arg1, arg2]`，日志写去重后的
+  `云端消息 ServerMessage：f1=...，f2=...，f3=...`（单字段清洗控制字符并截断 160 字符，无内容为空）；官方页面本身
+  不展示该消息，本版同样只记录不弹 UI。`OnAuthResult` 与 `ginput_level` 在当前官方 SDK（5.15.2）中未定义具体语义
+  （底层 `WGC_AUTH_RESULT` 在官方 `on_message` 中为空操作），因此继续保持安全字符串清洗后的去重日志，不臆造认证流程。
+- **测试与文档**：扩充 `browser-protocol`（`parseGameMessageJson`、`ServerMessage`/`ClipBoard`/`OnOthers clipboard`/
+  `ARM_CLIP_DATA0`）与 `gui-package` 静态断言（主进程 IPC 角色校验、长度上限、不记录内容、退出确认门禁），版本与
+  发布说明更新到 0.3.14。
+- **仍待实机验证**：`ClipBoardCopy` 在真实游戏内点击复制是否写入系统剪贴板、`ExitGame` 真实触发与退出后返回启动器、
+  `ServerMessage`/`ClipBoard`/`OnOthers clipboard`/`ARM_CLIP_DATA0` 真实下发均仅经离线单测与静态断言，尚未在真实
+  账号下确认；`OnAuthResult`/`ginput_level` 仍只记录不处理。
 
 0.3.13 按官方 SDK 静态逻辑补齐游戏内连接恢复与输入外设支持（均只在 Electron GUI 生效；CLI 诊断端保持旧逻辑）：
 - **断线自动重连**：游戏已开始（收到过画面）后 WebRTC/ICE 失败或数据通道关闭时，不再直接退出游戏窗口，而是按官方
@@ -136,7 +157,9 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 >   Win+Shift 按下即释放/重新锁定、释放瞬间画面内显示光标、Ctrl/Alt 透传**，以及
 >   **0.3.10 的默认超清首帧、0.3.12 的握手等待/`SDKHeartBeat` 首帧修复、底部工具栏画质与
 >   30/60 帧率实时切换/启动器同步**，以及 **0.3.13 的断线自动重连/线路轮换/`authV2`+`auth`、
->   `GameRestart` 重启等待、`NoInputNotify` 保活、Fe `6125` 日志和实体手柄/震动**仍待真实账号实机确认。
+>   `GameRestart` 重启等待、`NoInputNotify` 保活、Fe `6125` 日志和实体手柄/震动**，以及
+>   **0.3.14 的 `ClipBoardCopy` 剪贴板写入、`ExitGame` 退出确认与 `ServerMessage` 结构化日志**
+>   仍待真实账号实机确认。
 >   离线单元测试和 Electron 界面离线冒烟（含原生鼠标锁定辅助程序 `--self-test` 与 WebRTC
 >   本机协商探针）不能代替真机验证；请以实验心态使用。
 
@@ -164,7 +187,8 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   │    未最小化且锁定有效时输出位移；失焦/最小化/隐藏/窗口关闭/退出自动释放
   └─ IPC 按窗口角色鉴权：game:get-bootstrap 只返回给游戏窗口；game:get-login-bridge
        只返回给已成功启动的游戏窗口；game:set-mouse-lock / game:update-mouse-lock-rect /
-       game:report-quality 只接受游戏窗口；window:set-fullscreen 只接受游戏窗口；
+       game:report-quality / game:write-clipboard 只接受游戏窗口，剪贴板写入仅写纯文本、
+       上限 1 MiB 且不记录内容；window:set-fullscreen 只接受游戏窗口；
        窗口内无菜单，Esc/Alt 不被 Electron 拦截
 
 [启动器渲染进程 gui/renderer.mjs?role=launcher]  ← 沙箱内，无 Node 权限，CSP 限制
@@ -187,6 +211,9 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   │    -> 底部工具栏画质/帧率按钮：按官方流程在当前 DataChannel 发 ResetVideoBitrate(新上限)
   │       → autoBitrateAdjust(新下限)，或 SetFps(30/60) 实时切换（不重连），并经
   │       game:report-quality / game:report-fps 通知主进程/启动器同步下拉设置
+  │    -> 剪贴板写入（ClipBoardCopy / ClipBoard / OnOthers clipboard / ARM_CLIP_DATA0）经
+  │       主进程 IPC 写入系统剪贴板且不记录内容；ExitGame 显示不可覆盖的退出确认并暂停输入，
+  │       点击「退出游戏」复用停止/关闭流程；ServerMessage 三字段清洗去重记日志
   │    -> 退出处理；OnCursorData 控制光标显示与自定义图标
   │    -> 断线重连（最多 10 次/每次 5s/1..5s 退避/60s 窗口，gsIpList 轮换；重连后 protoVersion
   │       改发 authV2 + auth 代替 PackedData）与 GameRestart 等待（>2s 且解码帧仍在推进）
@@ -213,16 +240,17 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.13，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.14，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/角色窗口/IPC/菜单/自定义协议/冒烟，
                           启动器自动隐藏/恢复、Raw Input 转发与 game:report-quality / game:report-fps 同步
     preload.cjs           contextBridge 暴露最小 API（wuwaDirect，含 setMouseLock / updateMouseLockRect /
-                          reportGameQuality / reportGameFps）
+                          reportGameQuality / reportGameFps / writeClipboardText）
     renderer.mjs          界面逻辑 + 浏览器原生 WebRTC/信令/DataChannel/键鼠与手柄输入（按窗口角色），
                           相对鼠标模式、视频内容区锁定矩形、底部工具栏画质/帧率实时切换、
-                          断线自动重连/线路轮换、GameRestart 等待、NoInputNotify 保活、Fe 6125 日志
+                          断线自动重连/线路轮换、GameRestart 等待、NoInputNotify 保活、Fe 6125 日志、
+                          ExitGame 退出确认、剪贴板写入与 ServerMessage 结构化日志
     index.html            官方风格登录卡片、导入、启动器（含画质/帧率选择）、独立游戏舞台、底部工具栏
                           画质/帧率面板页面
     style.css             深色界面、官方风格登录卡片与舞台样式（固定 48px 工具栏、向上弹出的画质/帧率面板）
@@ -237,7 +265,9 @@ experiment/direct-stream/
     constants.mjs         公开的官方前端配置（H5/CLOUD/WELINK 常量、心跳/退出字节、画质档位）
     quality.mjs           官方超清/均衡画质档位、30/60 帧率选项、实时切换包顺序与旧设置迁移（0.3.10/0.3.12）
     browser-protocol.mjs  浏览器安全的 SimpleCmd/SDP/command 协议工具（0.3.13 增补 authV2/auth、
-                          RestartGame、swap_gs_info/OnOthers/NoInputNotify/GameRestart 解析）
+                          RestartGame、swap_gs_info/OnOthers/NoInputNotify/GameRestart 解析；
+                          0.3.14 增补 parseGameMessageJson、ServerMessage/ClipBoard/OnOthers clipboard/
+                          ARM_CLIP_DATA0 剪贴板文本解析）
     browser-input.mjs     浏览器安全的键鼠/手柄输入编码与鼠标状态跟踪（0.3.13 增补 CtrlMsgV2/
                           InputOPDataV2 与 Xbox/PS4 手柄连接/状态编码）
     reconnect-policy.mjs  断线重连官方策略常量/退避、60 秒窗口、gsIpList 轮换与清洗（0.3.13）
@@ -265,7 +295,7 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.13-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.14-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
@@ -276,7 +306,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   或鼠标/视角异常，请把 `data\logs\app.log` 脱敏后发给开发者排查（**不要**发送
   `data\session.json`、短信验证码、token 或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.13-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.14-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -361,6 +391,9 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
    - 画面播放后，覆盖层自动隐藏；若云端返回进度、退出、重启、`OnCursorData`、`NoInputNotify`
      等命令，会记录到文件日志和状态里（重复/未知命令去重，避免刷屏）。0.3.13 起每 20 秒另写一行
      本地 Fe 统计 `6125 - sdtg:...`（不发送到云端、不做外部统计上传），窗口关闭时强制输出一次。
+     0.3.14 起收到 `ExitGame` 会显示不可被其他状态覆盖的退出确认卡片并暂停输入/释放鼠标锁定，
+     点击「退出游戏」后按现有停止流程关闭窗口并回到启动器；`ClipBoardCopy` 等剪贴板请求写入
+     系统剪贴板但日志只记录结果、不记录内容；`ServerMessage` 的三个字段清洗后去重记日志。
    - 等待画面超过 1.5/5/12/25 秒时会记录连接状态、候选对、视频/音频 RTP 与解码统计，并给出
      卡在 ICE、DTLS/RTP、解码还是 `<video>` 自动播放的提示；12 秒后覆盖层也会显示原因摘要。
    - 每 5 秒汇总一次最近发送的键鼠包数/字节数、云端光标/鼠标锁定状态与 Esc/Alt 透传，便于排查
@@ -374,9 +407,10 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
 
 ### 键鼠与手柄输入
 
-- 发送时机：`<video>` 已开始播放、本机 `welink` DataChannel 已打开且未处于重连/云端重启等待时，
-  键盘、鼠标与手柄事件/状态才会编码发送；程序不请求也不依赖 Pointer Lock。焦点在输入框/按钮等
-  界面控件上时不会误发游戏输入。
+- 发送时机：`<video>` 已开始播放、本机 `welink` DataChannel 已打开且未处于重连/云端重启等待或
+  `ExitGame` 退出确认状态时，键盘、鼠标与手柄事件/状态才会编码发送；退出确认期间同时释放
+  已按住的键鼠状态与鼠标锁定，Win+Shift 也不会重新锁定。程序不请求也不依赖 Pointer Lock。
+  焦点在输入框/按钮等界面控件上时不会误发游戏输入。
 - 键盘：按 `event.code` 区分按键，`keyCode` 经官方规则把左右 Ctrl/Shift/Alt 规范成
   162/163、160/161、164/165；重复按键忽略；发 `keydown`/`keyup` 对应的 DOWN/UP。
   **Esc（27，游戏菜单）与单按 Alt（164/165，游戏内显示光标）不绑定任何本地动作，原样发送给游戏**；
@@ -401,10 +435,14 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   `noInputTotal <= noInputTime + 30` 且当前允许输入，则按通知的 time/total 去重自动发送
   `CtrlMsg` 保活键（`device=999`），否则只在下次用户输入时记录“已重新发送用户输入”；
   `keepLive` 不向云端回包，只在加载中/已开始后去重记录。0.3.12 起 `BitrateChange` 结构化解析
-  bitrate/codecType/分辨率并去重记录（编码不一致只记录，不自动重连）；`OnAuthResult`/`ginput_level`/
-  `GameState` 等只记去重日志，`swap_gs_info` 解析并更新手柄协议配置（ps4/ps5/input_ver/camera）；
-  `PipeState=1` 触发官方预登录回复与 `SetGameResolution`，`SendResolutionByClient` 按其分辨率
-  回复预登录；重复 `protoVersion` 记录一次且暂不重复发送握手数据。
+  bitrate/codecType/分辨率并去重记录（编码不一致只记录，不自动重连）；0.3.14 起 `ServerMessage`
+  按官方 `[arg, arg1, arg2]` 清洗截断后去重记录（官方页面不展示该消息），`ClipBoard`、
+  `OnOthers` 的 `clipboard` 子类型与裸数据 `ARM_CLIP_DATA0` 与 `ClipBoardCopy` 一样写入系统
+  剪贴板但不记录内容；`OnAuthResult`/`ginput_level`（当前官方 5.15.2 SDK 未定义具体语义，底层
+  `WGC_AUTH_RESULT` 在官方 `on_message` 中为空操作）与 `GameState` 等只记去重日志；
+  `swap_gs_info` 解析并更新手柄协议配置（ps4/ps5/input_ver/camera）；`PipeState=1` 触发官方预登录
+  回复与 `SetGameResolution`，`SendResolutionByClient` 按其分辨率回复预登录；重复 `protoVersion`
+  记录一次且暂不重复发送握手数据。
 - 失焦、切到后台、切换鼠标锁定、停止游戏时自动补发 UP（已按下的键/按钮）。
 - **手柄（0.3.13，Gamepad API）**：游戏窗口用 `requestAnimationFrame` 轮询 + `gamepadconnected`/
   `gamepaddisconnected` 事件读取；Xbox（XInput，Y 轴反转）与 PlayStation（DS4 映射，轴中心 128）
@@ -450,7 +488,8 @@ npm run cli -- cancel
 CLI 的 `wallet`、`nodes`、`start --dry-run` 只做接口/参数检查；`start` 使用 Node `werift` +
 本地 `ffplay`/`ffmpeg` 播放，且没有键鼠/手柄输入，仅适合定位登录、下发、信令、流媒体问题。
 CLI 的诊断解析器（`src/protocol.mjs`）仍保留较旧的命令集合与流程，**不包含** 0.3.13 的重连、
-`GameRestart` 等待、`NoInputNotify` 保活、手柄、Fe `6125` 本地日志等 GUI 新功能；这些行为只在
+`GameRestart` 等待、`NoInputNotify` 保活、手柄、Fe `6125` 本地日志以及 0.3.14 的 `ClipBoardCopy`
+剪贴板写入、`ExitGame` 退出确认与 `ServerMessage` 结构化日志等 GUI 新功能；这些行为只在
 桌面 GUI 渲染进程与浏览器安全模块中实现。CLI 的
 默认会话文件是它所在程序目录下的 `data\session.json`（与同一目录的 GUI 共用）；独立解包的 CLI
 zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`。Windows CLI 免安装包
@@ -485,8 +524,11 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 - 角色隔离：启动器窗口与游戏窗口共用同一页面但 URL 角色不同（`?role=launcher` / `?role=game`），
   主进程所有 IPC 都校验 `event.sender`、主 frame 与角色；启动器只能调用登录/导入/时长/设置/
   启动/取消/停止请求，`game:get-bootstrap`、`game:get-login-bridge`、`game:report-status`、
-  `game:notify-closed` 等只接受游戏窗口。游戏窗口创建后移除菜单（`removeMenu`/`setMenu(null)`），
-  避免 Alt/Esc 被 Electron 菜单消费。主进程全局也移除了应用菜单。
+  `game:notify-closed`、`game:write-clipboard` 等只接受游戏窗口。游戏窗口创建后移除菜单
+  （`removeMenu`/`setMenu(null)`），避免 Alt/Esc 被 Electron 菜单消费。主进程全局也移除了应用菜单。
+  `game:write-clipboard` 只写入纯文本、拒绝空值/超过 1 MiB 的内容，主进程与渲染进程都不把剪贴板
+  文本写入日志；游戏发给云端的剪贴板/退出/服务器消息日志只包含来源、字段长度或清洗后的
+  `ServerMessage` 三字段，不记录 `CopyText` 原文。
 - 界面会话摘要只含 `updatedAt`、脱敏用户名、脱敏手机号；日志不打印 token、`cuid`、明文手机号。
   `data\logs\app.log` 在写入前会脱敏 JWT、`Authorization`/Cookie、token/cuid/phone/密码等字段
   值及疑似手机号；SDP/统计摘要不包含候选地址、ICE 用户名/密码或 DTLS 指纹。**游戏服务器 IP/端口
@@ -508,6 +550,26 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 
 ## 修复与版本记录
 
+- **0.3.14**：按官方 5.15.2 SDK 与当前网页前端静态核对补充宿主消息处理：
+  - **剪贴板写入**：`src/browser-protocol.mjs` 新增 `parseGameMessageJson` 并解析 `ClipBoardCopy`
+    的 UTF-8 JSON `{CopyText}`；新增 `ClipBoard`（`arg`）、`OnOthers` 子类型 `clipboard`
+    （`arg1`）与裸数据 `ARM_CLIP_DATA0`（前缀后原文）文本来源。渲染进程 `writeGameClipboard`
+    统一剥离 NUL、限制 1 MiB、忽略空内容，经 preload `writeClipboardText` 调用主进程新增
+    `game:write-clipboard` IPC（仅接受游戏窗口、`isGameAppFrame` 校验）写入系统剪贴板；日志
+    仅记录来源、字符数与成功/错误类型，绝不记录文本内容。主进程冒烟 API 列表增加
+    `writeClipboardText`。
+  - **退出确认**：`ExitGame` 解析 JSON `Content`（解析失败/空内容回退「退出游戏」）后
+    `handleGameExitRequest` 点亮 `exitPromptActive`：清理重连/重启计时器、停止手柄轮询、释放
+    键鼠状态与鼠标锁定、禁用输入与 Win+Shift 重锁、阻止其他覆盖层覆盖确认卡片（`showStageOverlay`
+    /`hideStageOverlay` 统一守卫），点击「退出游戏」复用 `stopGame` → `closeRuntime(sendExit:true)`
+    → `exitGameWindow` → 启动器恢复。
+  - **服务器消息**：`ServerMessage` 解析为 `[arg, arg1, arg2]` 三个清洗截断字段，去重写入
+    `云端消息 ServerMessage：f1=...`；`OnAuthResult`/`ginput_level` 保持原安全去重日志（官方 SDK
+    未定义其具体语义）。
+  - **测试**：扩充 `browser-protocol` 与 `gui-package` 用例/静态断言；版本与发布说明更新到
+    0.3.14。
+  - **未验证**：剪贴板写入、`ExitGame` 真实触发与退出返回、`ServerMessage` 及相关服务端文本
+    下发仅在离线单测与静态断言中覆盖，真实游戏内行为仍需实机确认。
 - **0.3.13**：基于官方 H5 SDK / 云游戏前端静态分析补齐连接恢复、云端重启、保活、手柄与本地 Fe
   日志，并完成一次全项目自审：
   - **断线重连（`src/reconnect-policy.mjs` + 渲染进程）**：新增官方策略常量——最多 10 次尝试、
@@ -898,12 +960,16 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
    光标是否立即可见、重新锁定及 Ctrl/Alt 原样透传是否完全符合预期**未实测**。0.3.13 新增
    Xbox/PS 手柄识别、`CtrlMsgV2`/旧 `CtrlMsg` 状态同步、`OnGamePadDeviceChange` 回复、`swap_gs_info`
    协议切换与 `OnOthers` 震动转发，但**没有在实体手柄和真实游戏内验证**映射、死区、扳机/摇杆、
-   震动效果、热插拔或协议切换行为（仅由离线单测覆盖）。
+   震动效果、热插拔或协议切换行为（仅由离线单测覆盖）。0.3.14 新增 `ClipBoardCopy`/`ClipBoard`/
+   `OnOthers clipboard`/`ARM_CLIP_DATA0` 剪贴板写入、`ExitGame` 退出确认卡片与 `ServerMessage`
+   日志，但真实游戏何时发送这些消息、系统剪贴板是否可写、退出确认后游戏侧是否正常结束均**未实机验证**；
+   `OnAuthResult`/`ginput_level` 因官方 SDK 当前未定义语义，仍只做安全去重日志。
 7. **功能范围**：0.3.13 已实现连接恢复/线路轮换、`authV2`+`auth` 恢复握手、`GameRestart` 等待、
-   `NoInputNotify` 自动保活、手柄与本地 Fe `6125` 日志，但上述均为静态还原与离线测试，
-   **真实账号/真实网络/真实外设下尚未实测**；`keepLive` 仍按官方无回包处理（仅去重日志）；
-   Fe 统计只在本地 `app.log` 输出，**不上报云端、不做任何外部统计上传**；没有移动端/触摸输入。
-   收到云端 `exit` 后按版本记录并回到启动器或停止。
+   `NoInputNotify` 自动保活、手柄与本地 Fe `6125` 日志；0.3.14 增加剪贴板写入、`ExitGame` 退出确认
+   与 `ServerMessage` 日志。上述均为静态还原与离线测试，**真实账号/真实网络/真实外设下尚未实测**；
+   `keepLive` 仍按官方无回包处理（仅去重日志）；剪贴板日志永不记录文本内容，本版也不读取系统
+   剪贴板；Fe 统计只在本地 `app.log` 输出，**不上报云端、不做任何外部统计上传**；没有移动端/
+   触摸输入。收到云端 `exit` 后按版本记录并回到启动器或停止。
 8. **GeeTest/风控**：不自动破解验证码；登录/发码被风控拒绝时只能按官方流程人工处理。
 
 ## 测试与 CI
@@ -947,7 +1013,10 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   `GameRestart` 分隔符规则、`swap_gs_info`、`OnOthers` 震动、`NoInputNotify`、`keepLive`、
   `CtrlMsgV2`/`InputOPDataV2`/手柄连接与线路清洗用例；`gui-package` 增补重连/重启覆盖层、
   `authV2` 恢复、保活、手柄轮询/事件/震动/协议重置与 Fe `6125` 本地日志静态断言。
-  **不访问任何线上接口**。
+  0.3.14 在 `browser-protocol` 增补 `parseGameMessageJson`、`ServerMessage` 三字段清洗截断、
+  `ClipBoard`、`OnOthers clipboard` 与 `ARM_CLIP_DATA0` 原文解析用例；`gui-package` 增补
+  `game:write-clipboard` 通道与角色门禁/长度上限/不记录内容、剪贴板来源、`ExitGame` 确认与
+  输入/鼠标锁定/覆盖层守卫、`ServerMessage` 结构化日志的静态断言。**不访问任何线上接口**。
 - `.github/workflows/direct-stream.yml`：`ubuntu-latest` + Node 24，安装依赖、`node --check`
   语法检查（含 `src/window-layout.mjs`、`src/server-label.mjs` 与测试）、`npm test`。
 - `.github/workflows/direct-stream-build.yml`：`windows-latest` + Node 24，安装依赖并运行离线测试；

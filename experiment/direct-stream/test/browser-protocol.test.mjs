@@ -35,6 +35,7 @@ import {
   mungeOfferForBrowser,
   parseBusinessDataPayload,
   parseCursorIcon,
+  parseGameMessageJson,
   prepareOfferSdps,
   rewriteAnswerCandidatesBrowser,
   safeGameMessageName,
@@ -423,11 +424,7 @@ test("interpretServerCommand decodes control messages", () => {
     noInputTime: "",
     noInputTotal: "",
   });
-  for (const cmd of [
-    "OnAuthResult",
-    "ginput_level",
-    "ServerMessage",
-  ]) {
+  for (const cmd of ["OnAuthResult", "ginput_level"]) {
     assert.deepEqual(interpretServerCommand({ cmd, arg: "ok-1" }), {
       action: "server_note",
       cmd,
@@ -435,6 +432,36 @@ test("interpretServerCommand decodes control messages", () => {
     });
     assert.equal(interpretServerCommand({ cmd, arg: "has space" }).detail, "");
   }
+  assert.deepEqual(interpretServerCommand({ cmd: "ServerMessage", arg: "ok-1" }), {
+    action: "server_message",
+    fields: ["ok-1", "", ""],
+  });
+  assert.deepEqual(
+    interpretServerCommand({
+      cmd: "ServerMessage",
+      arg: "line1\nline2",
+      arg1: "  spaced  ",
+      arg2: "x".repeat(200),
+    }),
+    {
+      action: "server_message",
+      fields: ["line1 line2", "spaced", `${"x".repeat(159)}…`],
+    },
+  );
+  assert.deepEqual(interpretServerCommand({ cmd: "ServerMessage", arg: " \u0000 ", arg1: "" }), {
+    action: "server_message",
+    fields: ["", "", ""],
+  });
+  assert.deepEqual(interpretServerCommand({ cmd: "ClipBoard", arg: "hello world" }), {
+    action: "clipboard",
+    source: "ClipBoard",
+    text: "hello world",
+  });
+  assert.deepEqual(interpretServerCommand({ cmd: "ClipBoard" }), {
+    action: "clipboard",
+    source: "ClipBoard",
+    text: "",
+  });
   assert.deepEqual(
     interpretServerCommand({ cmd: "BitrateChange", arg: "8000", arg1: "18", arg2: "1920x1080" }),
     {
@@ -706,6 +733,19 @@ test("classifyRawGameData mirrors official encodeGameData prefixes and fallback"
     ["ARM_SendEmail0", "send_email"],
     ["ARM_Dial000000", "dial"],
   ]) {
+    if (kind === "clipboard") {
+      assert.deepEqual(classifyRawGameData(utf8Encode(`${prefix}{"k":1}`)), {
+        kind,
+        data: null,
+        text: '{"k":1}',
+      });
+      assert.deepEqual(classifyRawGameData(utf8Encode(`x${prefix}bad-json`)), {
+        kind,
+        data: null,
+        text: "bad-json",
+      });
+      continue;
+    }
     assert.deepEqual(classifyRawGameData(utf8Encode(`${prefix}{"k":1}`)), {
       kind,
       data: { k: 1 },
@@ -946,6 +986,14 @@ test("OnOthers parses gamepad vibration subtype and falls back for other subtype
     interpretServerCommand({ cmd: "OnOthers", arg: "手柄震动", arg1: "bad", arg2: "x" }),
     { action: "on_others", subtype: "vibration", index: null, weak: 0, strong: 0 },
   );
+  assert.deepEqual(
+    interpretServerCommand({ cmd: "OnOthers", arg: "clipboard", arg1: "复制内容" }),
+    { action: "on_others", subtype: "clipboard", text: "复制内容" },
+  );
+  assert.deepEqual(
+    interpretServerCommand({ cmd: "OnOthers", arg: "clipboard" }),
+    { action: "on_others", subtype: "clipboard", text: "" },
+  );
   assert.deepEqual(interpretServerCommand({ cmd: "OnOthers", arg: "abc" }), {
     action: "on_others",
     subtype: "other",
@@ -1007,6 +1055,7 @@ test("classifyRawGameData mirrors official prefix/internal rules", () => {
   const clip = classifyRawGameData(utf8Encode("ARM_CLIP_DATA0hello"));
   assert.equal(clip.kind, "clipboard");
   assert.equal(clip.data, null);
+  assert.equal(clip.text, "hello");
   assert.deepEqual(classifyRawGameData(utf8Encode("wudpopen")), { kind: "ignore", bytes: 8 });
   assert.deepEqual(classifyRawGameData(utf8Encode("RequestLogin")), {
     kind: "message",
@@ -1029,4 +1078,18 @@ test("classifyRawGameData mirrors official prefix/internal rules", () => {
   ]) {
     assert.notEqual(classifyRawGameData(utf8Encode(prefix)).kind, "message", prefix);
   }
+});
+
+test("parseGameMessageJson parses UTF-8 keyed game payloads safely", () => {
+  assert.deepEqual(parseGameMessageJson(utf8Encode('{"CopyText":"你好"}')), {
+    CopyText: "你好",
+  });
+  assert.deepEqual(parseGameMessageJson('{"Content":"退出游戏"}'), { Content: "退出游戏" });
+  assert.equal(parseGameMessageJson(""), null);
+  assert.equal(parseGameMessageJson("not json"), null);
+  assert.equal(parseGameMessageJson("[1,2]"), null);
+  assert.equal(parseGameMessageJson("null"), null);
+  assert.equal(parseGameMessageJson(123), null);
+  assert.equal(parseGameMessageJson(null), null);
+  assert.equal(parseGameMessageJson(`{"x":"${"a".repeat(1048576)}"}`), null);
 });

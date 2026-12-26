@@ -11,6 +11,7 @@ import {
   app,
   BrowserWindow,
   Menu,
+  clipboard,
   dialog,
   ipcMain,
   powerSaveBlocker,
@@ -86,6 +87,7 @@ const LOG_DIR = path.join(DATA_DIR, "logs");
 const APP_LOG_FILE = path.join(LOG_DIR, "app.log");
 const MAX_APP_LOG_BYTES = 1024 * 1024;
 const APP_LOG_TEXT_LIMIT = 1800;
+const CLIPBOARD_TEXT_LIMIT = 1024 * 1024;
 
 // Append one sanitized line to <data>/logs/app.log; rotate at 1 MiB.
 // Logging must never crash or block the app on filesystem errors.
@@ -1029,6 +1031,26 @@ function registerIpc() {
     }
   });
 
+  // Official game -> host clipboard requests (ClipBoardCopy / ClipBoard /
+  // OnOthers clipboard / ARM_CLIP_DATA0): only the game window may write
+  // plain text to the OS clipboard, and the text is never logged.
+  ipcMain.handle("game:write-clipboard", (event, payload) => {
+    try {
+      if (!isGameAppFrame(event)) return forbiddenError();
+      const text = payload?.text;
+      if (typeof text !== "string" || text.length === 0) {
+        return { ok: false, error: { kind: "invalid_text", message: "剪贴板内容为空或无效" } };
+      }
+      if (text.length > CLIPBOARD_TEXT_LIMIT) {
+        return { ok: false, error: { kind: "too_long", message: "剪贴板内容过长" } };
+      }
+      clipboard.writeText(text);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
   ipcMain.handle("game:focus-window", (event) => {
     if (!isLauncherAppFrame(event)) return forbiddenError();
     if (!gameWindow || gameWindow.isDestroyed()) {
@@ -1668,6 +1690,7 @@ async function runSmokeTest(win, file) {
       "reportGameStatus",
       "reportGameQuality",
       "reportGameFps",
+      "writeClipboardText",
       "notifyGameClosed",
       "focusGameWindow",
       "setMouseLock",

@@ -40,6 +40,7 @@ import {
   interpretServerCommand,
   isInternalRawGameDataKind,
   parseBusinessDataPayload,
+  parseGameMessageJson,
   prepareOfferSdps,
   rewriteAnswerCandidatesBrowser,
   safeGameMessageName,
@@ -228,6 +229,7 @@ let lastMouseLockRectSent = "";
 let mouseLockRectTimer = 0;
 const heldModifierKeys = new Set();
 const MAX_LOG_LINE_CHARS = 1000;
+const MAX_CLIPBOARD_TEXT_CHARS = 1024 * 1024;
 const STREAM_DIAG_DELAYS_MS = [1500, 5000, 12000, 25000];
 
 const WALLET_PAY_LABELS = {
@@ -899,8 +901,11 @@ function handleLauncherGameClosed(payload) {
 function showStageOverlay(
   title,
   message,
-  { spinner = true, cancelLabel = null, retryLabel = null } = {},
+  { spinner = true, cancelLabel = null, retryLabel = null, exitPrompt = false } = {},
 ) {
+  // The official ExitGame modal is non-closable: no other status/overlay may
+  // replace it until the user confirms exit (or the cloud ends the game).
+  if (runtime?.exitPromptActive && !gameExiting && !exitPrompt) return;
   ui.stageTitle.textContent = sanitizeServerAddressText(String(title || ""));
   ui.stageMessage.textContent = sanitizeServerAddressText(String(message || ""));
   ui.stageSpinner.hidden = !spinner;
@@ -915,6 +920,9 @@ function showStageOverlay(
 }
 
 function hideStageOverlay() {
+  // ExitGame prompt is a terminal, non-closable modal; block other states
+  // from hiding it until the user clicks "退出游戏" or the window closes.
+  if (runtime?.exitPromptActive && !gameExiting) return;
   ui.stageOverlay.classList.add("hidden-for-stream");
 }
 
@@ -925,7 +933,8 @@ function updateStreamingWaitingOverlay(title, message) {
     runtime.videoPlaying ||
     runtime.reconnectActive ||
     runtime.restartActive ||
-    runtime.reconnectFailed
+    runtime.reconnectFailed ||
+    runtime.exitPromptActive
   ) {
     return;
   }
@@ -1028,6 +1037,7 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
 function toggleMouseLockFromChord() {
   if (!isGameRole) return;
   const rt = runtime;
+  if (rt?.exitPromptActive) return;
   if (rt) releaseAllInputs(rt);
   if (!state.mouseLockSupported) {
     if (!state.mouseLockErrorLogged) {
@@ -1061,8 +1071,9 @@ function refreshStageStatus(rt) {
   } else parts.push("键鼠直通");
   if (!state.mouseLockSupported) parts.push("鼠标锁定不可用");
   else parts.push(state.mouseLocked ? "鼠标已居中锁定在画面内" : "鼠标已释放");
+  if (rt.exitPromptActive) parts.push("等待确认退出");
   ui.stageStatus.textContent = parts.join(" · ");
-  const showHint = Boolean(rt.videoPlaying && rt.dcOpen);
+  const showHint = Boolean(rt.videoPlaying && rt.dcOpen && !rt.exitPromptActive);
   ui.inputHint.hidden = !showHint;
   if (showHint) {
     const lockText = !state.mouseLockSupported
@@ -1106,7 +1117,8 @@ function isLiveControlAvailable(rt) {
       rt.dcOpen &&
       rt.firstFrameSettingsSent &&
       !rt.reconnectActive &&
-      !rt.restartActive,
+      !rt.restartActive &&
+      !rt.exitPromptActive,
   );
 }
 
@@ -1323,6 +1335,8 @@ function createRuntime(options, sdkData, target, serverLabel = "") {
     reconnectWindowTimer: null,
     reconnectAttemptSeq: 0,
     restartActive: false,
+    exitPromptActive: false,
+    exitPromptMessage: "",
     restartRequestedAt: 0,
     restartStartedAt: 0,
     restartCode: null,
@@ -1417,6 +1431,7 @@ function canSendGameInput(rt) {
       rt.videoPlaying &&
       !rt.reconnectActive &&
       !rt.restartActive &&
+      !rt.exitPromptActive &&
       canCaptureInput(rt),
   );
 }
@@ -2068,6 +2083,7 @@ function exitGameWindow(reason, { isError = false } = {}) {
 
 function handleRuntimeLost(rt, reason) {
   if (!isRuntimeActive(rt) || rt.closed || gameExiting) return;
+  if (rt.exitPromptActive) return;
   const safeReason = sanitizeServerAddressText(String(reason || "游戏连接中断")).slice(0, 200);
   if (rt.reconnectActive) {
     if (rt.reconnectInFlight) handleReconnectAttemptFailure(rt, safeReason);
@@ -2118,7 +2134,7 @@ function reconnectExhaustedText(reason) {
 }
 
 function scheduleNextReconnectAttempt(rt, safeReason = "") {
-  if (!isRuntimeActive(rt) || rt.closed || gameExiting || !rt.reconnectActive) return;
+  if (!isRuntimeActive(rt) || rt.closed || gameExiting || rt.exitPromptActive || !rt.reconnectActive) return;
   if (rt.reconnectTimer) {
     clearTimeout(rt.reconnectTimer);
     rt.reconnectTimer = null;
@@ -2240,6 +2256,7 @@ function startReconnect(rt, reason) {
 
 function beginReconnectCycle(rt, reason, { fromUser = false } = {}) {
   if (!isRuntimeActive(rt) || rt.closed || gameExiting) return;
+  if (rt.exitPromptActive) return;
   clearReconnectRuntimeTimers(rt);
   rt.reconnectActive = true;
   rt.reconnectFailed = false;
@@ -2270,7 +2287,7 @@ function beginReconnectCycle(rt, reason, { fromUser = false } = {}) {
 }
 
 function finishReconnectSuccess(rt) {
-  if (!isRuntimeActive(rt) || rt.closed || !rt.reconnectActive) return false;
+  if (!isRuntimeActive(rt) || rt.closed || rt.exitPromptActive || !rt.reconnectActive) return false;
   const attempts = Number(rt.reconnectTracker?.times) || 0;
   clearReconnectRuntimeTimers(rt);
   rt.reconnectActive = false;
@@ -2285,7 +2302,7 @@ function finishReconnectSuccess(rt) {
 }
 
 function failReconnect(rt, reason) {
-  if (!isRuntimeActive(rt) || rt.closed || gameExiting) return;
+  if (!isRuntimeActive(rt) || rt.closed || gameExiting || rt.exitPromptActive) return;
   const safeReason = sanitizeServerAddressText(String(reason || "自动重连失败")).slice(0, 180);
   clearReconnectRuntimeTimers(rt);
   rt.reconnectActive = false;
@@ -2356,7 +2373,7 @@ function startRestartPoll(rt) {
 }
 
 function finishRestartSuccess(rt, elapsed = 0, frames = 0) {
-  if (!rt || rt.closed || !rt.restartActive) return;
+  if (!rt || rt.closed || rt.exitPromptActive || !rt.restartActive) return;
   rt.restartActive = false;
   clearRestartTimers(rt);
   rt.restartNeedsBaseline = false;
@@ -2406,7 +2423,7 @@ function pollRestartProgress(rt) {
 }
 
 function handleRestartTimeout(rt) {
-  if (!rt || rt.closed || !rt.restartActive) return;
+  if (!rt || rt.closed || rt.exitPromptActive || !rt.restartActive) return;
   rt.restartActive = false;
   clearRestartTimers(rt);
   rt.restartNeedsBaseline = false;
@@ -2427,7 +2444,7 @@ function handleRestartTimeout(rt) {
 }
 
 function handleGameRestart(rt, result) {
-  if (!isRuntimeActive(rt) || rt.closed) return;
+  if (!isRuntimeActive(rt) || rt.closed || rt.exitPromptActive) return;
   const now = Date.now();
   rt.restartActive = true;
   rt.restartRequestedAt = now;
@@ -2501,7 +2518,9 @@ function requestRestartGame(rt) {
 // ---------------------------------------------------------------------------
 
 function isGamepadLoopAllowed(rt) {
-  return Boolean(rt && isRuntimeActive(rt) && !rt.closed && !gameExiting && rt.pc);
+  return Boolean(
+    rt && isRuntimeActive(rt) && !rt.closed && !gameExiting && !rt.exitPromptActive && rt.pc,
+  );
 }
 
 function stopGamepadLoop(rt) {
@@ -2578,6 +2597,7 @@ function canSendGamepadInput(rt) {
       rt.videoPlaying &&
       !rt.reconnectActive &&
       !rt.restartActive &&
+      !rt.exitPromptActive &&
       canCaptureInput(rt),
   );
 }
@@ -3664,6 +3684,99 @@ function queueLoginBridgeReply(rt, kind) {
   });
 }
 
+function cleanClipboardText(value) {
+  return String(value ?? "").replace(/\0/g, "");
+}
+
+// Game/server -> OS clipboard requests (official ClipBoardCopy, ClipBoard,
+// OnOthers clipboard, ARM_CLIP_DATA0). Only sanitized outcome metadata is ever
+// logged; never the copied text.
+async function writeGameClipboard(rt, rawText, label) {
+  if (!rt || rt.closed || !isRuntimeActive(rt)) return false;
+  const source = String(label || "未知来源").slice(0, 32);
+  const text = cleanClipboardText(rawText);
+  if (!text) {
+    if (markHostMessageOnce(rt, `clipboard-empty:${source}`)) {
+      logLine(`收到剪贴板写入请求（${source}），内容为空，已忽略（内容不记录）`);
+    }
+    return false;
+  }
+  if (text.length > MAX_CLIPBOARD_TEXT_CHARS) {
+    if (markHostMessageOnce(rt, `clipboard-long:${source}`)) {
+      logLine(
+        `收到剪贴板写入请求（${source}），内容过长（${text.length} 字符），已忽略（内容不记录）`,
+      );
+    }
+    return false;
+  }
+  if (!api || typeof api.writeClipboardText !== "function") {
+    if (markHostMessageOnce(rt, `clipboard-napi:${source}`)) {
+      logLine(`写入系统剪贴板失败（${source}：预加载接口缺少 writeClipboardText；内容不记录）`);
+    }
+    return false;
+  }
+  let res;
+  try {
+    res = await api.writeClipboardText(text);
+  } catch {
+    res = { ok: false, error: { kind: "invoke_failed" } };
+  }
+  if (!rt || rt.closed || !isRuntimeActive(rt)) return false;
+  if (res?.ok) {
+    if (markHostMessageOnce(rt, `clipboard-ok:${source}`)) {
+      logLine(`游戏请求复制文本（${source}），已写入系统剪贴板（${text.length} 字符，内容不记录）`);
+    }
+    return true;
+  }
+  const kind =
+    String(res?.error?.kind || "write_failed")
+      .replace(/[^A-Za-z0-9_.:-]/g, "")
+      .slice(0, 40) || "write_failed";
+  if (markHostMessageOnce(rt, `clipboard-fail:${source}:${kind}`)) {
+    logLine(`写入系统剪贴板失败（${source}，错误类型 ${kind}；内容不记录）`);
+  }
+  return false;
+}
+
+function sanitizeExitPromptContent(value) {
+  const s = String(value ?? "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return "退出游戏";
+  return s.length > 500 ? `${s.slice(0, 499)}…` : s;
+}
+
+// Official ExitGame modal: parse JSON Content (fallback "退出游戏"), show a
+// non-closable prompt, release input/mouse lock, and on confirm reuse the
+// existing stop flow (closeRuntime sendExit -> exitGameWindow -> launcher).
+function handleGameExitRequest(rt, content) {
+  if (!rt || !isRuntimeActive(rt) || rt.closed || gameExiting || rt.exitPromptActive) return;
+  const message = sanitizeExitPromptContent(content);
+  rt.exitPromptActive = true;
+  rt.exitPromptMessage = message;
+  clearReconnectRuntimeTimers(rt);
+  rt.reconnectActive = false;
+  rt.reconnectInFlight = false;
+  rt.reconnectAttemptSeq = (Number(rt.reconnectAttemptSeq) || 0) + 1;
+  clearRestartTimers(rt);
+  rt.restartActive = false;
+  stopGamepadLoop(rt);
+  releaseAllInputs(rt);
+  if (state.mouseLocked) void setMouseLockState(false);
+  else applyGameCursorStyle(rt);
+  logLine(`游戏请求退出（ExitGame）：${message}`);
+  setStatus("游戏请求退出", "busy");
+  reportGameStatus("info", "游戏请求退出");
+  showStageOverlay("游戏请求退出", message, {
+    spinner: false,
+    cancelLabel: "退出游戏",
+    retryLabel: null,
+    exitPrompt: true,
+  });
+  refreshStageStatus(rt);
+}
+
 function handleKeyedGameData(rt, key, bytes) {
   const name = safeGameMessageName(key);
   if (!name) {
@@ -3680,12 +3793,24 @@ function handleKeyedGameData(rt, key, bytes) {
     case "SDKPay":
       text = "游戏请求支付（SDKPay，本实验版不支持支付）";
       break;
-    case "ClipBoardCopy":
-      text = "游戏请求复制文本（ClipBoardCopy，本实验版不处理，内容不记录）";
-      break;
-    case "ExitGame":
-      text = "游戏请求退出（ExitGame），请点击“停止游戏”退出本实验版";
-      break;
+    case "ClipBoardCopy": {
+      const payload = parseGameMessageJson(bytes);
+      const copyText = payload && typeof payload.CopyText === "string" ? payload.CopyText : "";
+      if (!copyText) {
+        if (markHostMessageOnce(rt, "clipboard-invalid:ClipBoardCopy")) {
+          logLine("收到剪贴板写入请求（ClipBoardCopy），消息格式无效或内容为空，已忽略（内容不记录）");
+        }
+        return;
+      }
+      void writeGameClipboard(rt, copyText, "ClipBoardCopy");
+      return;
+    }
+    case "ExitGame": {
+      const payload = parseGameMessageJson(bytes);
+      const rawContent = payload && typeof payload.Content === "string" ? payload.Content : "";
+      handleGameExitRequest(rt, rawContent.trim() ? rawContent : "退出游戏");
+      return;
+    }
     case "SDKCreateRole":
     case "SDKSelectRole":
     case "SDKLevelUpRole":
@@ -3717,6 +3842,10 @@ function handleRawGameDataBytes(rt, bytes, { countInternal = false } = {}) {
   }
   if (result.kind === "message") {
     handleGameMessageText(rt, result.text);
+    return;
+  }
+  if (result.kind === "clipboard") {
+    void writeGameClipboard(rt, result.text, "ARM_CLIP_DATA0");
     return;
   }
   if (!(rt.gameDataSpecialSeen instanceof Set)) rt.gameDataSpecialSeen = new Set();
@@ -3977,12 +4106,31 @@ function handleServerData(rt, data, connId = rt?.connId) {
     }
     case "server_note": {
       const key = `${result.cmd}:${result.detail || ""}`;
-      if (!rt.serverNoteSeen.has(key)) {
-        rt.serverNoteSeen.add(key);
-        logLine(`云端通知 ${result.cmd}${result.detail ? `：${result.detail}` : ""}`);
-      }
+      if (rt.serverNoteSeen.has(key)) break;
+      if (rt.serverNoteSeen.size >= 100) rt.serverNoteSeen.clear();
+      rt.serverNoteSeen.add(key);
+      logLine(`云端通知 ${result.cmd}${result.detail ? `：${result.detail}` : ""}`);
       break;
     }
+    case "server_message": {
+      // Official ServerMessage only maps [arg, arg1, arg2] to reporting
+      // (code 6113) and renders no UI; log sanitized fields once per value.
+      const fields = Array.isArray(result.fields) ? result.fields : [];
+      const detail =
+        fields
+          .map((value, index) => (value ? `f${index + 1}=${value}` : ""))
+          .filter(Boolean)
+          .join("，") || "（无内容）";
+      const key = `server_message:${detail}`;
+      if (rt.serverNoteSeen.has(key)) break;
+      if (rt.serverNoteSeen.size >= 100) rt.serverNoteSeen.clear();
+      rt.serverNoteSeen.add(key);
+      logLine(`云端消息 ServerMessage：${detail}`);
+      break;
+    }
+    case "clipboard":
+      void writeGameClipboard(rt, result.text, result.source || "ClipBoard");
+      break;
     case "pipe_state": {
       if (result.pipeState === 1) {
         if (markHostMessageOnce(rt, "pipe:1")) {
@@ -4106,6 +4254,8 @@ function handleServerData(rt, data, connId = rt?.connId) {
     case "on_others":
       if (result.subtype === "vibration") {
         handleGamepadVibration(rt, result.index, result.weak, result.strong);
+      } else if (result.subtype === "clipboard") {
+        void writeGameClipboard(rt, result.text, "OnOthers");
       } else if (markHostMessageOnce(rt, `on_others:${result.name || "unknown"}`)) {
         logLine(`收到云端 OnOthers（${result.name || "未命名"}，本实验版不处理）`);
       }
@@ -5373,11 +5523,16 @@ function bindUiEvents() {
     rt.gameStarted = true;
     syncMouseStateGameSize(rt);
     const wasReconnect = rt.reconnectActive;
-    if (wasReconnect) finishReconnectSuccess(rt);
     clearError();
     logLine(
       `游戏画面已开始播放（${ui.gameVideo.videoWidth || "?"}×${ui.gameVideo.videoHeight || "?"}，readyState=${ui.gameVideo.readyState}）`,
     );
+    if (rt.exitPromptActive) {
+      // Exit prompt stays on top; do not restore gameplay status/hints.
+      refreshStageStatus(rt);
+      return;
+    }
+    if (wasReconnect) finishReconnectSuccess(rt);
     if (rt.restartActive) {
       rt.restartNeedsBaseline = true;
       rt.restartBaselineFrames = -1;
