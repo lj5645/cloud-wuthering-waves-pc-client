@@ -17,6 +17,7 @@ import {
   buildSdpInfoBrowser,
   buildSetCursorModeCmdBytes,
   buildSetFpsCmdBytes,
+  buildSdkHeartbeatCmdBytes,
   buildSetGameResolutionCmdBytes,
   classifyRawGameData,
   computeGameDpi,
@@ -421,7 +422,6 @@ test("interpretServerCommand decodes control messages", () => {
   for (const cmd of [
     "OnAuthResult",
     "ginput_level",
-    "BitrateChange",
     "swap_gs_info",
     "ServerMessage",
   ]) {
@@ -432,6 +432,25 @@ test("interpretServerCommand decodes control messages", () => {
     });
     assert.equal(interpretServerCommand({ cmd, arg: "has space" }).detail, "");
   }
+  assert.deepEqual(
+    interpretServerCommand({ cmd: "BitrateChange", arg: "8000", arg1: "18", arg2: "1920x1080" }),
+    {
+      action: "bitrate_change",
+      bitrate: 8000,
+      codecType: "18",
+      resolution: "1920x1080",
+    },
+  );
+  const emptyBitrate = interpretServerCommand({
+    cmd: "BitrateChange",
+    arg: "bad",
+    arg1: "",
+    arg2: "",
+  });
+  assert.equal(emptyBitrate.action, "bitrate_change");
+  assert.equal(Number.isNaN(emptyBitrate.bitrate), true);
+  assert.equal(emptyBitrate.codecType, "");
+  assert.equal(emptyBitrate.resolution, "");
   assert.deepEqual(interpretServerCommand({ cmd: "PipeState", arg: "1" }), {
     action: "pipe_state",
     pipeState: 1,
@@ -613,6 +632,11 @@ test("official DataToGameWithKey and host setting commands encode expected Simpl
   const cursor = decodeSimpleCmdBytes(buildSetCursorModeCmdBytes(1));
   assert.equal(cursor.cmd, "SetCursorMode");
   assert.equal(cursor.arg, "1");
+
+  const sdkHeartbeat = decodeSimpleCmdBytes(buildSdkHeartbeatCmdBytes());
+  assert.equal(sdkHeartbeat.cmd, "SDKHeartBeat");
+  assert.equal(sdkHeartbeat.arg, "");
+  assert.equal(sdkHeartbeat.arg1, "");
 
   assert.throws(() => buildSetFpsCmdBytes(0), RangeError);
   assert.throws(() => buildSetFpsCmdBytes("abc"), RangeError);

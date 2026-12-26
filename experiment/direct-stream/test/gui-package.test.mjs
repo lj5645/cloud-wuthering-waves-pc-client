@@ -672,7 +672,7 @@ test("login view uses a compact official-style card with bundled local assets", 
   assert.match(renderer, /ui\.btnSendCode\.textContent = "重新获取"/);
 });
 
-test("in-game floating quality button switches official 超清/均衡 tiers live and syncs launcher settings", () => {
+test("in-game toolbar quality/FPS controls use official protocol and sync launcher settings", () => {
   const html = read("gui/index.html");
   const css = read("gui/style.css");
   const renderer = read("gui/renderer.mjs");
@@ -680,77 +680,212 @@ test("in-game floating quality button switches official 超清/均衡 tiers live
   const preload = read("gui/preload.cjs");
   const cli = read("cli.mjs");
 
-  // Launcher dropdown exposes the two official tiers, defaulting to 超清.
+  // Launcher dropdowns expose the official tiers/options, defaulting to 超清 + 60.
   assert.match(
     html,
-    /<select id="optBitrateGear"[^>]*>[\s\S]*?<option value="1" selected>超清 · 高清档（约 40MB\/分钟）<\/option>[\s\S]*?<option value="2">均衡（约 24MB\/分钟）<\/option>[\s\S]*?<\/select>/,
+    /<select id="optFps"[^>]*>[\s\S]*?<option value="30">30 帧（官方 30帧）<\/option>[\s\S]*?<option value="60" selected>60 帧（官方 60帧）<\/option>[\s\S]*?<\/select>/,
+  );
+  assert.match(
+    html,
+    /<select id="optBitrateGear"[^>]*>[\s\S]*?<option value="1" selected>超清（官方 SD 档 · 约 40MB\/分钟）<\/option>[\s\S]*?<option value="2">均衡（官方 HD 档 · 约 24MB\/分钟）<\/option>[\s\S]*?<\/select>/,
   );
   assert.match(
     cli,
     /--bitrate-gear 1\|2[\s\S]*?画质档位（1=超清 10000\/5000，2=均衡 8000\/2000；默认 1）/,
   );
 
-  // The floating button/panel lives inside #videoStage (not the 48px toolbar),
-  // starts hidden, and carries both official tier labels.
+  // Quality and FPS controls now live in the bottom 48px toolbar (not the
+  // upper-right video overlay) and pop their panels upward.
   const stageStart = html.indexOf('<div id="videoStage"');
   const toolbarStart = html.indexOf('<div class="stage-toolbar">');
   const qualityStart = html.indexOf('<div id="stageQuality"');
-  assert.ok(stageStart >= 0 && toolbarStart > stageStart && qualityStart > stageStart && qualityStart < toolbarStart);
+  const fpsStart = html.indexOf('<div id="stageFps"');
+  assert.ok(stageStart >= 0 && toolbarStart > stageStart);
+  assert.ok(qualityStart > toolbarStart && fpsStart > toolbarStart);
+  assert.ok(qualityStart < fpsStart);
   const videoStageHtml = html.slice(stageStart, toolbarStart);
-  assert.match(videoStageHtml, /<div id="stageQuality" class="stage-quality" hidden>/);
-  assert.match(videoStageHtml, /id="btnQualityToggle"[^>]*aria-expanded="false"/);
-  assert.match(videoStageHtml, /id="stageQualityPanel"[^>]*hidden>/);
-  assert.match(videoStageHtml, /id="btnQualityGear1"[^>]*data-quality-gear="1"[\s\S]*?超清[\s\S]*?40MB\/分钟/);
-  assert.match(videoStageHtml, /id="btnQualityGear2"[^>]*data-quality-gear="2"[\s\S]*?均衡[\s\S]*?24MB\/分钟/);
-  assert.match(videoStageHtml, /Win\+Shift/);
-  assert.doesNotMatch(videoStageHtml, /Win\+Shift\+Alt/);
-  assert.ok(!html.slice(toolbarStart).includes('id="stageQuality"'));
+  assert.doesNotMatch(videoStageHtml, /id="stageQuality"|id="stageFps"/);
+  const toolbarHtml = html.slice(toolbarStart);
+  assert.match(toolbarHtml, /<div id="stageQuality" class="stage-quality" hidden>/);
+  assert.match(toolbarHtml, /id="btnQualityToggle"[^>]*aria-expanded="false"/);
+  assert.match(toolbarHtml, /id="stageQualityPanel"[^>]*hidden>/);
+  assert.match(toolbarHtml, /id="btnQualityGear1"[^>]*data-quality-gear="1"[\s\S]*?超清[\s\S]*?40MB\/分钟/);
+  assert.match(toolbarHtml, /id="btnQualityGear2"[^>]*data-quality-gear="2"[\s\S]*?均衡[\s\S]*?24MB\/分钟/);
+  assert.match(toolbarHtml, /<div id="stageFps" class="stage-fps" hidden>/);
+  assert.match(toolbarHtml, /id="btnFpsToggle"[^>]*aria-expanded="false"/);
+  assert.match(toolbarHtml, /id="stageFpsPanel"[^>]*hidden>/);
+  assert.match(toolbarHtml, /id="btnFps30"[^>]*data-fps="30"[\s\S]*?30帧/);
+  assert.match(toolbarHtml, /id="btnFps60"[^>]*data-fps="60"[\s\S]*?60帧/);
+  assert.match(toolbarHtml, /Win\+Shift/);
+  assert.doesNotMatch(toolbarHtml, /Win\+Shift\+Alt/);
 
-  assert.match(css, /\.stage-quality\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?top:\s*10px;[\s\S]*?right:\s*10px;[\s\S]*?z-index:\s*6;/);
-  assert.match(css, /\.stage-quality\[hidden\],\s*\.stage-quality-panel\[hidden\]\s*\{[\s\S]*?display:\s*none\s*!important;/);
-  assert.match(css, /\.stage-quality\.mouse-locked \.stage-quality-toggle\s*\{[\s\S]*?opacity:/);
-  assert.match(css, /\.stage-quality-option\.active\s*\{[\s\S]*?border-color:\s*var\(--accent\);/);
-  assert.match(css, /\.stage-toolbar\s*\{[\s\S]*?flex:\s*0 0 48px;[\s\S]*?height:\s*48px;/);
-
-  // Shared quality module is imported by renderer and main.
   assert.match(
-    renderer,
-    /import\s*\{[\s\S]*?SETTINGS_SCHEMA_VERSION,[\s\S]*?buildQualitySwitchPackets,[\s\S]*?getBitrateGearInfo,[\s\S]*?isKnownBitrateGear,[\s\S]*?migrateLegacyBitrateGear,[\s\S]*?normalizeBitrateGear,[\s\S]*?\}\s*from "\.\.\/src\/quality\.mjs"/,
+    css,
+    /\.stage-toolbar\s*\{[\s\S]*?position:\s*relative;[\s\S]*?z-index:\s*20;[\s\S]*?flex:\s*0 0 48px;[\s\S]*?height:\s*48px;[\s\S]*?overflow:\s*visible;/,
   );
-  assert.match(main, /from "\.\.\/src\/quality\.mjs"/);
+  assert.match(
+    css,
+    /\.stage-quality,\s*\.stage-fps\s*\{[\s\S]*?position:\s*relative;[\s\S]*?flex:\s*0 0 auto;[\s\S]*?display:\s*flex;[\s\S]*?pointer-events:\s*auto;/,
+  );
+  assert.match(
+    css,
+    /\.stage-quality\[hidden\],\s*\.stage-fps\[hidden\],\s*\.stage-quality-panel\[hidden\],\s*\.stage-fps-panel\[hidden\]\s*\{[\s\S]*?display:\s*none\s*!important;/,
+  );
+  assert.match(
+    css,
+    /\.stage-quality\.mouse-locked \.stage-quality-toggle,\s*\.stage-fps\.mouse-locked \.stage-quality-toggle\s*\{[\s\S]*?opacity:/,
+  );
+  assert.match(
+    css,
+    /\.stage-quality-panel,\s*\.stage-fps-panel\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?left:\s*0;[\s\S]*?bottom:\s*calc\(100% \+ 8px\);[\s\S]*?z-index:\s*40;/,
+  );
+  assert.match(css, /\.stage-fps-panel\s*\{[\s\S]*?width:\s*min\(220px/);
+  assert.match(css, /\.stage-quality-option\.active\s*\{[\s\S]*?border-color:\s*var\(--accent\);/);
+
+  // Shared quality module (tiers + official 30/60 FPS) is imported everywhere.
+  const rendererImports = renderer.slice(0, renderer.indexOf('from "../src/browser-protocol.mjs"'));
+  for (const name of [
+    "SETTINGS_SCHEMA_VERSION",
+    "buildQualitySwitchPackets",
+    "getBitrateGearInfo",
+    "getFpsInfo",
+    "isKnownBitrateGear",
+    "isKnownFps",
+    "migrateLegacyBitrateGear",
+    "normalizeBitrateGear",
+    "normalizeFps",
+  ]) {
+    assert.match(rendererImports, new RegExp(`\\b${name}\\b`), `renderer missing ${name}`);
+  }
+  assert.match(rendererImports, /from "\.\.\/src\/quality\.mjs"/);
+  assert.match(
+    main,
+    /import\s*\{[\s\S]*?getFpsInfo,[\s\S]*?isKnownFps,[\s\S]*?normalizeFps,[\s\S]*?\} from "\.\.\/src\/quality\.mjs"/,
+  );
 
   // Settings: <=0.3.9 implicit gear 2 migrates once to gear 1 with schema v2.
   const saveSettings = renderer.slice(renderer.indexOf("function saveSettings"), renderer.indexOf("function readSettings"));
+  const readSettings = renderer.slice(renderer.indexOf("function readSettings"), renderer.indexOf("// Login/import inputs"));
   assert.match(saveSettings, /settingsSchemaVersion: SETTINGS_SCHEMA_VERSION/);
+  assert.match(saveSettings, /fps: normalizeFps\(ui\.optFps\.value\)/);
   assert.match(saveSettings, /bitrateGear: normalizeBitrateGear\(ui\.optBitrateGear\.value\)/);
+  assert.match(readSettings, /fps: normalizeFps\(ui\.optFps\.value\)/);
+  assert.match(readSettings, /bitrateGear: normalizeBitrateGear\(ui\.optBitrateGear\.value\)/);
   assert.match(renderer, /const migratedGear = migrateLegacyBitrateGear\(raw\);/);
   assert.match(
     renderer,
     /if \(migratedGear !== null\)\s*\{[\s\S]*?ui\.optBitrateGear\.value = String\(migratedGear\);[\s\S]*?saveSettings\(\);/,
   );
-  assert.match(renderer, /bitrateGear: normalizeBitrateGear\(ui\.optBitrateGear\.value\)/);
 
-  // First-frame settings use the labelled tier ranges; live switching sends
-  // buildQualitySwitchPackets (ResetVideoBitrate upper -> autoBitrateAdjust lower).
+  // First-frame setup waits for videoPlaying + LocalIm/ChannelType/PackedData
+  // handshake (bounded fallback), starts official SDKHeartBeat every 1s, and
+  // retries failed settings sends instead of marking them sent.
+  const handshake = renderer.slice(
+    renderer.indexOf("function hasFirstFrameHandshake"),
+    renderer.indexOf("function maybeSendFirstFrameSetup"),
+  );
+  assert.match(
+    handshake,
+    /rt\.dcOpen &&[\s\S]*?rt\.dc\.readyState === "open" &&[\s\S]*?rt\.localImSent &&[\s\S]*?rt\.channelTypeSent &&[\s\S]*?rt\.packedDataSent/,
+  );
+  const firstSetup = renderer.slice(
+    renderer.indexOf("function maybeSendFirstFrameSetup"),
+    renderer.indexOf("function applyFirstFrameSettings"),
+  );
+  assert.match(firstSetup, /if \(!rt\.videoPlaying\) return false;/);
+  assert.match(firstSetup, /if \(!hasFirstFrameHandshake\(rt\) && !allowIncomplete\)/);
+  assert.match(firstSetup, /rt\.firstFrameFallbackTimer = setTimeout\([\s\S]*?2500\)/);
+  assert.match(firstSetup, /hasFirstFrameHandshake\(rt\)[\s\S]*?"handshake-ready"/);
+  assert.match(firstSetup, /"handshake-fallback", \{ allowIncomplete: true \}/);
+  assert.match(firstSetup, /startSdkHeartbeatLoop\(rt\);/);
+  assert.match(firstSetup, /maybeSendInterceptApp\(rt\);/);
+  assert.match(firstSetup, /const ok = applyFirstFrameSettings\(rt\);/);
+  assert.match(firstSetup, /rt\.firstFrameRetryTimer = setTimeout\([\s\S]*?1500\)/);
+
+  const sdkHeartbeat = renderer.slice(
+    renderer.indexOf("function startSdkHeartbeatLoop"),
+    renderer.indexOf("function maybeStartReadyLoop"),
+  );
+  assert.match(sdkHeartbeat, /bytes = buildSdkHeartbeatCmdBytes\(\);/);
+  assert.match(sdkHeartbeat, /WELINK\.sdkHeartbeatIntervalMs \|\| 1000/);
+  assert.match(sdkHeartbeat, /rt\.dc\.send\(bytes\);/);
+  assert.match(sdkHeartbeat, /官方首帧流程开始发送 SDKHeartBeat/);
+
+  const closeRuntime = renderer.slice(
+    renderer.indexOf("function closeRuntime"),
+    renderer.indexOf("function reportGameStatus"),
+  );
+  assert.match(closeRuntime, /clearInterval\(rt\.sdkHeartbeatTimer\)/);
+  assert.match(closeRuntime, /clearTimeout\(rt\.firstFrameFallbackTimer\)/);
+  assert.match(closeRuntime, /clearTimeout\(rt\.firstFrameRetryTimer\)/);
+
+  const packedData = renderer.slice(
+    renderer.indexOf("function sendPackedDataResponse"),
+    renderer.indexOf("function maybeSendInterceptApp"),
+  );
+  assert.match(packedData, /maybeSendFirstFrameSetup\(rt, "packed-data"\);/);
+  const dataChannel = renderer.slice(
+    renderer.indexOf("function setupDataChannel"),
+    renderer.indexOf("function setupRemoteDataChannel"),
+  );
+  assert.match(dataChannel, /maybeSendFirstFrameSetup\(rt, "dc-open"\);/);
+  assert.doesNotMatch(dataChannel, /applyFirstFrameSettings\(rt\)/);
+
+  // First-frame settings use labelled tier ranges + FPS and update both menus.
   const firstFrame = renderer.slice(
     renderer.indexOf("function applyFirstFrameSettings"),
     renderer.indexOf("function applyQualityGear"),
   );
+  assert.match(firstFrame, /const fps = normalizeFps\(rt\.options\?\.fps \?\? state\.currentOptions\?\.fps\);/);
   assert.match(firstFrame, /const gear = getBitrateGearRange\(rt\);/);
   assert.match(firstFrame, /packets\.push\(\{ name: "ResetVideoBitrate", bytes: buildResetVideoBitrateCmdBytes\(gear\.upperLimit\) \}\);/);
   assert.match(firstFrame, /packets\.push\(\{ name: "autoBitrateAdjust", bytes: buildAutoBitrateAdjustCmdBytes\(gear\.lowerLimit\) \}\);/);
+  assert.match(firstFrame, /packets\.push\(\{ name: "SetFps", bytes: buildSetFpsCmdBytes\(fps\) \}\);/);
   assert.match(firstFrame, /画质「\$\{gear\.label\}」/);
+  assert.match(firstFrame, /FPS=\$\{fps\}/);
   assert.match(firstFrame, /updateQualityUi\(rt\);/);
+  assert.match(firstFrame, /updateFpsUi\(rt\);/);
 
+  const playing = renderer.slice(
+    renderer.indexOf('ui.gameVideo.addEventListener("playing"'),
+    renderer.indexOf('ui.gameVideo.addEventListener("loadedmetadata"'),
+  );
+  assert.match(playing, /maybeSendFirstFrameSetup\(rt, "playing"\);/);
+  assert.doesNotMatch(playing, /applyFirstFrameSettings\(rt\)/);
+  const loadeddata = renderer.slice(
+    renderer.indexOf('ui.gameVideo.addEventListener("loadeddata"'),
+    renderer.indexOf('ui.gameVideo.addEventListener("canplay"'),
+  );
+  assert.match(loadeddata, /srcObject\.active !== false/);
+  assert.match(loadeddata, /maybeSendFirstFrameSetup\(rt, "loadeddata"\);/);
+  const canplay = renderer.slice(
+    renderer.indexOf('ui.gameVideo.addEventListener("canplay"'),
+    renderer.indexOf('ui.gameVideo.addEventListener("waiting"'),
+  );
+  assert.match(canplay, /maybeSendFirstFrameSetup\(rt, "canplay"\);/);
+
+  // Official BitrateChange feedback is parsed/logged, including codec mismatch.
+  const bitrateChange = renderer.slice(
+    renderer.indexOf('case "bitrate_change":'),
+    renderer.indexOf('case "server_note":'),
+  );
+  assert.match(bitrateChange, /rt\.lastServerBitrate = bitrate;/);
+  assert.match(bitrateChange, /云端码率反馈 BitrateChange/);
+  assert.match(bitrateChange, /result\.codecType !== expectedCodec/);
+  assert.match(bitrateChange, /不自动重连切换编码/);
+
+  // Quality switch: same gear is still re-sent per official setBitrateRange.
   const applyQuality = renderer.slice(
     renderer.indexOf("function applyQualityGear"),
-    renderer.indexOf("function toggleQualityPanel"),
+    renderer.indexOf("function applyFps"),
   );
   assert.match(applyQuality, /if \(!isKnownBitrateGear\(gear\)\)/);
   assert.match(applyQuality, /if \(!rt\.dc \|\| rt\.dc\.readyState !== "open"\)/);
   assert.match(applyQuality, /if \(!rt\.videoPlaying \|\| !rt\.firstFrameSettingsSent\)/);
+  assert.match(applyQuality, /const sameGear = next\.gear === previous\.gear;/);
   assert.match(applyQuality, /packets = buildQualitySwitchPackets\(next\.gear\);/);
   assert.match(applyQuality, /for \(const packet of packets\)\s*\{[\s\S]*?sendDcBytes\(rt, packet\.bytes\)/);
+  assert.match(applyQuality, /已按官方流程重新下发当前画质/);
   assert.match(applyQuality, /rt\.options\.bitrateGear = next\.gear;/);
   assert.match(applyQuality, /state\.currentOptions\.bitrateGear = next\.gear;/);
   assert.match(applyQuality, /reportGameQuality\(next\.gear\);/);
@@ -758,53 +893,133 @@ test("in-game floating quality button switches official 超清/均衡 tiers live
   assert.match(applyQuality, /refreshStageStatus\(rt\);/);
   assert.doesNotMatch(applyQuality, /applyFirstFrameSettings|new RTCPeerConnection|intercept_app/);
 
+  // FPS switch uses official SetFps with String arg for 30/60 only.
+  const applyFps = renderer.slice(
+    renderer.indexOf("function applyFps"),
+    renderer.indexOf("function toggleQualityPanel"),
+  );
+  assert.match(applyFps, /if \(!isKnownFps\(fps\)\)/);
+  assert.match(applyFps, /if \(!rt\.dc \|\| rt\.dc\.readyState !== "open"\)/);
+  assert.match(applyFps, /if \(!rt\.videoPlaying \|\| !rt\.firstFrameSettingsSent\)/);
+  assert.match(applyFps, /bytes = buildSetFpsCmdBytes\(next\.fps\);/);
+  assert.match(applyFps, /if \(!sendDcBytes\(rt, bytes\)\)/);
+  assert.match(applyFps, /rt\.options\.fps = next\.fps;/);
+  assert.match(applyFps, /state\.currentOptions\.fps = next\.fps;/);
+  assert.match(applyFps, /reportGameFps\(next\.fps\);/);
+  assert.match(applyFps, /updateFpsUi\(rt, \{ closePanel: true \}\);/);
+  assert.match(applyFps, /refreshStageStatus\(rt\);/);
+  assert.doesNotMatch(applyFps, /applyFirstFrameSettings|new RTCPeerConnection|intercept_app/);
+
+  const liveControl = renderer.slice(
+    renderer.indexOf("function isLiveControlAvailable"),
+    renderer.indexOf("function updateQualityUi"),
+  );
+  assert.match(
+    liveControl,
+    /rt &&[\s\S]*?!rt\.closed &&[\s\S]*?rt\.videoPlaying &&[\s\S]*?rt\.dc\.readyState === "open" &&[\s\S]*?rt\.dcOpen &&[\s\S]*?rt\.firstFrameSettingsSent/,
+  );
   const updateQuality = renderer.slice(
     renderer.indexOf("function updateQualityUi"),
-    renderer.indexOf("function cleanupStageUi"),
+    renderer.indexOf("function updateFpsUi"),
   );
-  assert.match(updateQuality, /rt &&[\s\S]*?!rt\.closed &&[\s\S]*?rt\.videoPlaying &&[\s\S]*?rt\.dc\.readyState === "open" &&[\s\S]*?rt\.dcOpen &&[\s\S]*?rt\.firstFrameSettingsSent/);
+  assert.match(updateQuality, /if \(!isLiveControlAvailable\(rt\)\)/);
   assert.match(updateQuality, /const locked = isRelativeMouseMode\(rt\);/);
   assert.match(updateQuality, /ui\.stageQuality\.classList\.toggle\("mouse-locked", locked\);/);
   assert.match(updateQuality, /option\.disabled = locked;/);
   assert.match(updateQuality, /closeQualityPanel\(\);/);
+  const updateFps = renderer.slice(
+    renderer.indexOf("function updateFpsUi"),
+    renderer.indexOf("function cleanupStageUi"),
+  );
+  assert.match(updateFps, /if \(!isLiveControlAvailable\(rt\)\)/);
+  assert.match(updateFps, /const info = getFpsInfo\(rt\.options\?\.fps \?\? state\.currentOptions\?\.fps\);/);
+  assert.match(updateFps, /ui\.stageFps\.classList\.toggle\("mouse-locked", locked\);/);
+  assert.match(updateFps, /\[data-fps\]/);
+  assert.match(updateFps, /option\.disabled = locked;/);
+  assert.match(updateFps, /closeFpsPanel\(\);/);
 
   const togglePanel = renderer.slice(
     renderer.indexOf("function toggleQualityPanel"),
-    renderer.indexOf("function selectQualityGear"),
+    renderer.indexOf("function toggleFpsPanel"),
   );
   assert.match(togglePanel, /if \(isRelativeMouseMode\(rt\) \|\| !ui\.btnQualityToggle \|\| !ui\.stageQualityPanel\) return;/);
+  assert.match(togglePanel, /closeFpsPanel\(\);/);
   assert.match(togglePanel, /const open = ui\.stageQualityPanel\.hidden;/);
   assert.match(togglePanel, /ui\.stageQualityPanel\.hidden = !open;/);
   assert.match(togglePanel, /aria-expanded/);
+  const toggleFps = renderer.slice(
+    renderer.indexOf("function toggleFpsPanel"),
+    renderer.indexOf("function selectQualityGear"),
+  );
+  assert.match(toggleFps, /if \(isRelativeMouseMode\(rt\) \|\| !ui\.btnFpsToggle \|\| !ui\.stageFpsPanel\) return;/);
+  assert.match(toggleFps, /closeQualityPanel\(\);/);
+  assert.match(toggleFps, /ui\.stageFpsPanel\.hidden = !open;/);
 
   const selectQuality = renderer.slice(
     renderer.indexOf("function selectQualityGear"),
-    renderer.indexOf("function nextGameDataIndex"),
+    renderer.indexOf("function selectFps"),
   );
   assert.match(selectQuality, /if \(isRelativeMouseMode\(rt\)\) return;/);
   assert.match(selectQuality, /if \(!applyQualityGear\(rt, gear\)\) updateQualityUi\(rt\);/);
+  const selectFps = renderer.slice(
+    renderer.indexOf("function selectFps"),
+    renderer.indexOf("function nextGameDataIndex"),
+  );
+  assert.match(selectFps, /if \(isRelativeMouseMode\(rt\)\) return;/);
+  assert.match(selectFps, /if \(!applyFps\(rt, fps\)\) updateFpsUi\(rt\);/);
 
-  // Game -> main -> launcher sync and log line.
-  const reportQuality = renderer.slice(
+  // Game -> main -> launcher sync and log lines for both quality and FPS.
+  const report = renderer.slice(
     renderer.indexOf("function reportGameQuality"),
     renderer.indexOf("function exitGameWindow"),
   );
-  assert.match(reportQuality, /api\.reportGameQuality\(\{ bitrateGear: normalizeBitrateGear\(gear\) \}\)/);
+  assert.match(report, /api\.reportGameQuality\(\{ bitrateGear: normalizeBitrateGear\(gear\) \}\)/);
+  assert.match(report, /api\.reportGameFps\(\{ fps: normalizeFps\(fps\) \}\)/);
   const launcherQuality = renderer.slice(
     renderer.indexOf("function applyLauncherGameQuality"),
-    renderer.indexOf("function applyLauncherGameStatus"),
+    renderer.indexOf("function applyLauncherGameFps"),
   );
   assert.match(launcherQuality, /if \(!isKnownBitrateGear\(gear\) \|\| !ui\.optBitrateGear\) return;/);
   assert.match(launcherQuality, /ui\.optBitrateGear\.value = String\(info\.gear\);/);
   assert.match(launcherQuality, /saveSettings\(\);/);
+  const launcherFps = renderer.slice(
+    renderer.indexOf("function applyLauncherGameFps"),
+    renderer.indexOf("function applyLauncherGameStatus"),
+  );
+  assert.match(launcherFps, /if \(!isKnownFps\(fps\) \|\| !ui\.optFps\) return;/);
+  assert.match(launcherFps, /ui\.optFps\.value = String\(info\.fps\);/);
+  assert.match(launcherFps, /saveSettings\(\);/);
+  assert.match(launcherFps, /帧率已同步/);
   assert.match(renderer, /if \(payload\.type === "game-quality"\)\s*\{\s*applyLauncherGameQuality\(payload\.bitrateGear\);/);
+  assert.match(renderer, /if \(payload\.type === "game-fps"\)\s*\{\s*applyLauncherGameFps\(payload\.fps\);/);
   assert.match(renderer, /ui\.btnQualityToggle\.addEventListener\("click", toggleQualityPanel\);/);
   assert.match(renderer, /ui\.btnQualityGear1\.addEventListener\("click", \(\) => selectQualityGear\(1\)\);/);
   assert.match(renderer, /ui\.btnQualityGear2\.addEventListener\("click", \(\) => selectQualityGear\(2\)\);/);
-  assert.match(renderer, /ui\.gameVideo\.addEventListener\("mousedown", closeQualityPanel\);/);
-  assert.match(renderer, /\.stage-overlay, \.stage-toolbar, \.stage-quality/);
-  assert.match(renderer, /refreshStageStatus[\s\S]*?parts\.push\(`画质 \$\{quality\.label\}`\)/);
-  assert.match(renderer, /function cleanupStageUi[\s\S]*?ui\.stageQuality\.hidden = true;[\s\S]*?closeQualityPanel\(\);/);
+  assert.match(renderer, /if \(ui\.btnFpsToggle\) ui\.btnFpsToggle\.addEventListener\("click", toggleFpsPanel\);/);
+  assert.match(renderer, /if \(ui\.btnFps30\) ui\.btnFps30\.addEventListener\("click", \(\) => selectFps\(30\)\);/);
+  assert.match(renderer, /if \(ui\.btnFps60\) ui\.btnFps60\.addEventListener\("click", \(\) => selectFps\(60\)\);/);
+  assert.match(
+    renderer,
+    /ui\.gameVideo\.addEventListener\("mousedown", \(\) => \{\s*closeQualityPanel\(\);\s*closeFpsPanel\(\);/,
+  );
+  assert.match(renderer, /\.stage-overlay, \.stage-toolbar, \.stage-quality, \.stage-fps/);
+  const refresh = renderer.slice(
+    renderer.indexOf("function refreshStageStatus"),
+    renderer.indexOf("function blurStageUiFocus"),
+  );
+  assert.match(refresh, /parts\.push\(`画质 \$\{quality\.label\}`\)/);
+  assert.match(refresh, /parts\.push\(`帧率 \$\{getFpsInfo\(rt\.options\?\.fps \?\? state\.currentOptions\?\.fps\)\.label\}`\)/);
+  assert.match(refresh, /updateQualityUi\(rt\);/);
+  assert.match(refresh, /updateFpsUi\(rt\);/);
+  const cleanup = renderer.slice(
+    renderer.indexOf("function cleanupStageUi"),
+    renderer.indexOf("// Runtime lifecycle"),
+  );
+  assert.match(cleanup, /ui\.stageQuality\.hidden = true;[\s\S]*?ui\.stageQuality\.classList\.remove\("mouse-locked"\);/);
+  assert.match(cleanup, /ui\.stageFps\.hidden = true;[\s\S]*?ui\.stageFps\.classList\.remove\("mouse-locked"\);/);
+  assert.match(cleanup, /closeQualityPanel\(\);/);
+  assert.match(cleanup, /closeFpsPanel\(\);/);
+
   const uiReadyStart = renderer.indexOf("uiReady: Boolean(");
   const uiReady = renderer.slice(
     uiReadyStart,
@@ -816,20 +1031,39 @@ test("in-game floating quality button switches official 超清/均衡 tiers live
     "stageQualityPanel",
     "btnQualityGear1",
     "btnQualityGear2",
+    "stageFps",
+    "btnFpsToggle",
+    "stageFpsPanel",
+    "btnFps30",
+    "btnFps60",
   ]) {
     assert.match(uiReady, new RegExp(`ui\\.${id}\\b`), `uiReady missing ${id}`);
   }
 
   const reportHandler = main.slice(
     main.indexOf('ipcMain.handle("game:report-quality"'),
-    main.indexOf('ipcMain.handle("game:focus-window"'),
+    main.indexOf('ipcMain.handle("game:report-fps"'),
   );
   assert.match(reportHandler, /if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);/);
   assert.match(reportHandler, /if \(!isKnownBitrateGear\(payload\?\.bitrateGear\)\)/);
   assert.match(reportHandler, /activeGameSession\.options\.bitrateGear = gear;/);
   assert.match(reportHandler, /sendWindowEvent\(launcherWindow, "window:event", \{ type: "game-quality", bitrateGear: gear \}\);/);
   assert.match(reportHandler, /appendAppLog\("game",[\s\S]*?info\.label/);
+  const fpsHandler = main.slice(
+    main.indexOf('ipcMain.handle("game:report-fps"'),
+    main.indexOf('ipcMain.handle("game:focus-window"'),
+  );
+  assert.match(fpsHandler, /if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);/);
+  assert.match(fpsHandler, /if \(!isKnownFps\(payload\?\.fps\)\)/);
+  assert.match(fpsHandler, /const fps = normalizeFps\(payload\.fps\);/);
+  assert.match(fpsHandler, /activeGameSession\.options\.fps = fps;/);
+  assert.match(fpsHandler, /sendWindowEvent\(launcherWindow, "window:event", \{ type: "game-fps", fps \}\);/);
+  assert.match(fpsHandler, /appendAppLog\("game",[\s\S]*?info\.label/);
   assert.match(main, /normalizeGameOptions[\s\S]*?const bitrateGear = normalizeBitrateGear\(source\.bitrateGear\);/);
+  assert.match(main, /normalizeGameOptions[\s\S]*?const fps = normalizeFps\(source\.fps\);/);
+  assert.match(main, /云端启动参数已生成：[\s\S]*?launchParams\.bitRate[\s\S]*?launchParams\.fps[\s\S]*?bitrateGear=\$\{options\.bitrateGear\}/);
   assert.match(main, /"reportGameQuality",/);
+  assert.match(main, /"reportGameFps",/);
   assert.match(preload, /reportGameQuality: \(payload\) => invoke\("game:report-quality", payload\)/);
+  assert.match(preload, /reportGameFps: \(payload\) => invoke\("game:report-fps", payload\)/);
 });

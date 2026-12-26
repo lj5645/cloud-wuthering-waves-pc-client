@@ -18,6 +18,26 @@ export const SETTINGS_SCHEMA_VERSION = 2;
 
 const DEFAULT_BITRATE_GEAR = Number(WELINK.launch.defaultBitRateGear);
 
+// Official in-game 帧率选择 offers only 30帧 and 60帧 (mount-cb985748.js).
+export const FPS_OPTIONS = [30, 60];
+
+export function isKnownFps(value) {
+  if (value === null || value === undefined || value === "") return false;
+  const n = Number(value);
+  return FPS_OPTIONS.includes(n);
+}
+
+export function normalizeFps(value, fallback = WELINK.launch.fps) {
+  if (isKnownFps(value)) return Number(value);
+  if (isKnownFps(fallback)) return Number(fallback);
+  return Number(WELINK.launch.fps) || 60;
+}
+
+export function getFpsInfo(value) {
+  const fps = normalizeFps(value);
+  return { fps, label: `${fps}帧` };
+}
+
 export function isKnownBitrateGear(value) {
   if (value === null || value === undefined || value === "") return false;
   return Object.prototype.hasOwnProperty.call(WELINK.launch.bitRateGears, String(value));

@@ -139,16 +139,16 @@
               </label>
               <label class="field">
                 <span>帧率</span>
-                <select id="optFps">
-                  <option value="30">30 FPS</option>
-                  <option value="60" selected>60 FPS</option>
+                <select id="optFps" title="进入游戏后也可在下方工具栏的「帧率」按钮实时切换（官方 30帧/60帧）">
+                  <option value="30">30 帧（官方 30帧）</option>
+                  <option value="60" selected>60 帧（官方 60帧）</option>
                 </select>
               </label>
               <label class="field">
                 <span>画质</span>
-                <select id="optBitrateGear" title="进入游戏后也可在画面右上角的浮动画质按钮实时切换">
-                  <option value="1" selected>超清 · 高清档（约 40MB/分钟）</option>
-                  <option value="2">均衡（约 24MB/分钟）</option>
+                <select id="optBitrateGear" title="进入游戏后也可在下方工具栏的「画质」按钮实时切换（官方 超清/均衡）">
+                  <option value="1" selected>超清（官方 SD 档 · 约 40MB/分钟）</option>
+                  <option value="2">均衡（官方 HD 档 · 约 24MB/分钟）</option>
                 </select>
               </label>
               <label class="field">
@@ -207,25 +207,40 @@
               </div>
             </div>
           </div>
-          <div id="stageQuality" class="stage-quality" hidden>
-            <button id="btnQualityToggle" class="stage-quality-toggle" type="button" aria-haspopup="true" aria-expanded="false" title="切换画质（按 Win+Shift 释放鼠标后可点击）">画质：-</button>
-            <div id="stageQualityPanel" class="stage-quality-panel" role="group" aria-label="画质选择" hidden>
-              <div class="stage-quality-title">画质选择</div>
-              <button id="btnQualityGear1" class="stage-quality-option" type="button" data-quality-gear="1" aria-pressed="false">
-                <span class="stage-quality-option-label">超清</span>
-                <span class="stage-quality-option-detail">高清档 · 约 40MB/分钟 · 码率 5000–10000</span>
-              </button>
-              <button id="btnQualityGear2" class="stage-quality-option" type="button" data-quality-gear="2" aria-pressed="false">
-                <span class="stage-quality-option-label">均衡</span>
-                <span class="stage-quality-option-detail">约 24MB/分钟 · 码率 2000–8000</span>
-              </button>
-              <p class="stage-quality-hint">实时切换云端码率，不重连游戏。按 Win+Shift 释放鼠标后点击选择。</p>
-            </div>
-          </div>
         </div>
         <div class="stage-toolbar">
           <button id="btnStopGame" class="btn btn-danger" type="button">停止并关闭</button>
           <button id="btnStageFullscreen" class="btn" type="button">全屏 (F11)</button>
+          <div id="stageQuality" class="stage-quality" hidden>
+            <button id="btnQualityToggle" class="stage-quality-toggle" type="button" aria-haspopup="true" aria-expanded="false" title="切换画质（按 Win+Shift 释放鼠标后可点击）">画质：-</button>
+            <div id="stageQualityPanel" class="stage-quality-panel" role="group" aria-label="画质选择" hidden>
+              <div class="stage-quality-title">画质选择（官方 超清 / 均衡）</div>
+              <button id="btnQualityGear1" class="stage-quality-option" type="button" data-quality-gear="1" aria-pressed="false">
+                <span class="stage-quality-option-label">超清</span>
+                <span class="stage-quality-option-detail">官方 SD 档 · 约 40MB/分钟 · 码率 5000–10000</span>
+              </button>
+              <button id="btnQualityGear2" class="stage-quality-option" type="button" data-quality-gear="2" aria-pressed="false">
+                <span class="stage-quality-option-label">均衡</span>
+                <span class="stage-quality-option-detail">官方 HD 档 · 约 24MB/分钟 · 码率 2000–8000</span>
+              </button>
+              <p class="stage-quality-hint">实时切换云端码率，不重连游戏。按 Win+Shift 释放鼠标后点击选择。</p>
+            </div>
+          </div>
+          <div id="stageFps" class="stage-fps" hidden>
+            <button id="btnFpsToggle" class="stage-quality-toggle" type="button" aria-haspopup="true" aria-expanded="false" title="切换帧率（按 Win+Shift 释放鼠标后可点击）">帧率：-</button>
+            <div id="stageFpsPanel" class="stage-quality-panel stage-fps-panel" role="group" aria-label="帧率选择" hidden>
+              <div class="stage-quality-title">帧率选择（官方 30帧 / 60帧）</div>
+              <button id="btnFps30" class="stage-quality-option" type="button" data-fps="30" aria-pressed="false">
+                <span class="stage-quality-option-label">30帧</span>
+                <span class="stage-quality-option-detail">SetFps 30 · 较低码率</span>
+              </button>
+              <button id="btnFps60" class="stage-quality-option" type="button" data-fps="60" aria-pressed="false">
+                <span class="stage-quality-option-label">60帧</span>
+                <span class="stage-quality-option-detail">SetFps 60 · 流畅画面</span>
+              </button>
+              <p class="stage-quality-hint">实时切换云端帧率，不重连游戏。按 Win+Shift 释放鼠标后点击选择。</p>
+            </div>
+          </div>
           <span id="inputHint" class="input-hint" hidden>鼠标已居中锁定在画面内（Win+Shift 释放/重新锁定） · Esc/Alt 原样发送给游戏 · F11 全屏</span>
           <span id="stageStatus" class="stage-status"></span>
         </div>

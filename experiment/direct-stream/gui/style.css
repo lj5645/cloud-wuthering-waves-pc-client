@@ -571,6 +571,8 @@ main {
 }
 
 .stage-toolbar {
+  position: relative;
+  z-index: 20;
   display: flex;
   align-items: center;
   flex: 0 0 48px;
@@ -578,27 +580,28 @@ main {
   min-height: 48px;
   gap: 8px;
   padding: 0 12px;
-  overflow: hidden;
+  overflow: visible;
   background: linear-gradient(180deg, #0d141f, #0a0f17);
   border-top: 1px solid var(--line);
 }
 
-/* Floating in-game quality switch (inside videoStage, excluded from the
-   48px toolbar and target-resolution/input-lock geometry). */
-.stage-quality {
-  position: absolute;
-  top: 10px;
-  right: 10px;
+/* In-game quality/FPS switches live in the bottom 48px toolbar; their
+   popovers open upward over the video stage (toolbar keeps 48px height and
+   stays excluded from target-resolution/input-lock geometry). */
+.stage-quality,
+.stage-fps {
+  position: relative;
   z-index: 6;
+  flex: 0 0 auto;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
+  align-items: center;
   pointer-events: auto;
 }
 
 .stage-quality[hidden],
-.stage-quality-panel[hidden] {
+.stage-fps[hidden],
+.stage-quality-panel[hidden],
+.stage-fps-panel[hidden] {
   display: none !important;
 }
 
@@ -620,11 +623,17 @@ main {
   border-color: rgba(255, 255, 255, 0.36);
 }
 
-.stage-quality.mouse-locked .stage-quality-toggle {
+.stage-quality.mouse-locked .stage-quality-toggle,
+.stage-fps.mouse-locked .stage-quality-toggle {
   opacity: 0.78;
 }
 
-.stage-quality-panel {
+.stage-quality-panel,
+.stage-fps-panel {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 40;
   width: min(280px, calc(100vw - 24px));
   padding: 8px;
   border-radius: 10px;
@@ -634,6 +643,10 @@ main {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.stage-fps-panel {
+  width: min(220px, calc(100vw - 24px));
 }
 
 .stage-quality-title {

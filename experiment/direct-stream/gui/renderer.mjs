@@ -7,9 +7,12 @@ import {
   SETTINGS_SCHEMA_VERSION,
   buildQualitySwitchPackets,
   getBitrateGearInfo,
+  getFpsInfo,
   isKnownBitrateGear,
+  isKnownFps,
   migrateLegacyBitrateGear,
   normalizeBitrateGear,
+  normalizeFps,
 } from "../src/quality.mjs";
 import {
   buildAutoBitrateAdjustCmdBytes,
@@ -22,6 +25,7 @@ import {
   buildPackedDataCmdBytes,
   buildPreLaunchLoginPayload,
   buildResetVideoBitrateCmdBytes,
+  buildSdkHeartbeatCmdBytes,
   buildSetFpsCmdBytes,
   buildSetGameResolutionCmdBytes,
   buildSdpInfoBrowser,
@@ -141,6 +145,11 @@ const ui = {
   stageQualityPanel: $("stageQualityPanel"),
   btnQualityGear1: $("btnQualityGear1"),
   btnQualityGear2: $("btnQualityGear2"),
+  stageFps: $("stageFps"),
+  btnFpsToggle: $("btnFpsToggle"),
+  stageFpsPanel: $("stageFpsPanel"),
+  btnFps30: $("btnFps30"),
+  btnFps60: $("btnFps60"),
 };
 
 const state = {
@@ -333,7 +342,7 @@ function saveSettings() {
       JSON.stringify({
         settingsSchemaVersion: SETTINGS_SCHEMA_VERSION,
         resolution: ui.optResolution.value,
-        fps: Number(ui.optFps.value),
+        fps: normalizeFps(ui.optFps.value),
         bitrateGear: normalizeBitrateGear(ui.optBitrateGear.value),
         payType: ui.optPayType.value,
         regionModel: Number(ui.optRegionModel.value),
@@ -350,7 +359,7 @@ function readSettings() {
   return {
     width,
     height,
-    fps: Number(ui.optFps.value),
+    fps: normalizeFps(ui.optFps.value),
     bitrateGear: normalizeBitrateGear(ui.optBitrateGear.value),
     payType: ui.optPayType.value,
     regionModel: Number(ui.optRegionModel.value),
@@ -768,6 +777,10 @@ function handleWindowEvent(payload) {
     applyLauncherGameQuality(payload.bitrateGear);
     return;
   }
+  if (payload.type === "game-fps") {
+    applyLauncherGameFps(payload.fps);
+    return;
+  }
   if (payload.type === "game-status") {
     applyLauncherGameStatus(payload.phase, payload.message);
     return;
@@ -783,6 +796,14 @@ function applyLauncherGameQuality(gear) {
   ui.optBitrateGear.value = String(info.gear);
   saveSettings();
   logLine(`[游戏窗口] 画质已同步为「${info.label}」（已保存到启动器设置）`);
+}
+
+function applyLauncherGameFps(fps) {
+  if (!isKnownFps(fps) || !ui.optFps) return;
+  const info = getFpsInfo(fps);
+  ui.optFps.value = String(info.fps);
+  saveSettings();
+  logLine(`[游戏窗口] 帧率已同步为 ${info.label}（已保存到启动器设置）`);
 }
 
 function applyLauncherGameStatus(phase, message) {
@@ -968,6 +989,7 @@ function refreshStageStatus(rt) {
       rt.options?.bitrateGear ?? state.currentOptions?.bitrateGear,
     );
     parts.push(`画质 ${quality.label}`);
+    parts.push(`帧率 ${getFpsInfo(rt.options?.fps ?? state.currentOptions?.fps).label}`);
   }
   if (!rt.dcOpen) parts.push("等待数据通道");
   else if (rt.cursorStatus === "show") parts.push("游戏显示光标");
@@ -988,6 +1010,7 @@ function refreshStageStatus(rt) {
     ui.inputHint.textContent = `${lockText} · Esc/Alt 原样发送给游戏 · F11 全屏`;
   }
   updateQualityUi(rt);
+  updateFpsUi(rt);
 }
 
 function blurStageUiFocus() {
@@ -1005,9 +1028,13 @@ function closeQualityPanel() {
   if (ui.btnQualityToggle) ui.btnQualityToggle.setAttribute("aria-expanded", "false");
 }
 
-function updateQualityUi(rt, { closePanel = false } = {}) {
-  if (!isGameRole || !ui.stageQuality) return;
-  const available = Boolean(
+function closeFpsPanel() {
+  if (ui.stageFpsPanel) ui.stageFpsPanel.hidden = true;
+  if (ui.btnFpsToggle) ui.btnFpsToggle.setAttribute("aria-expanded", "false");
+}
+
+function isLiveControlAvailable(rt) {
+  return Boolean(
     rt &&
       !rt.closed &&
       rt.videoPlaying &&
@@ -1016,10 +1043,13 @@ function updateQualityUi(rt, { closePanel = false } = {}) {
       rt.dcOpen &&
       rt.firstFrameSettingsSent,
   );
-  if (!available) {
+}
+
+function updateQualityUi(rt, { closePanel = false } = {}) {
+  if (!isGameRole || !ui.stageQuality) return;
+  if (!isLiveControlAvailable(rt)) {
     ui.stageQuality.hidden = true;
-    if (ui.stageQualityPanel) ui.stageQualityPanel.hidden = true;
-    if (ui.btnQualityToggle) ui.btnQualityToggle.setAttribute("aria-expanded", "false");
+    closeQualityPanel();
     return;
   }
   const info = getBitrateGearInfo(
@@ -1044,6 +1074,34 @@ function updateQualityUi(rt, { closePanel = false } = {}) {
     closeQualityPanel();
   } else if (ui.btnQualityToggle && ui.stageQualityPanel) {
     ui.btnQualityToggle.setAttribute("aria-expanded", String(!ui.stageQualityPanel.hidden));
+  }
+}
+
+function updateFpsUi(rt, { closePanel = false } = {}) {
+  if (!isGameRole || !ui.stageFps) return;
+  if (!isLiveControlAvailable(rt)) {
+    ui.stageFps.hidden = true;
+    closeFpsPanel();
+    return;
+  }
+  const info = getFpsInfo(rt.options?.fps ?? state.currentOptions?.fps);
+  const locked = isRelativeMouseMode(rt);
+  ui.stageFps.hidden = false;
+  ui.stageFps.classList.toggle("mouse-locked", locked);
+  if (ui.btnFpsToggle) {
+    ui.btnFpsToggle.textContent = `帧率：${info.label} ▾`;
+    ui.btnFpsToggle.title = `当前帧率：${info.label}。按 Win+Shift 释放鼠标后可切换`;
+  }
+  for (const option of ui.stageFps.querySelectorAll("[data-fps]")) {
+    const active = Number(option.dataset.fps) === info.fps;
+    option.classList.toggle("active", active);
+    option.setAttribute("aria-pressed", active ? "true" : "false");
+    option.disabled = locked;
+  }
+  if (locked || closePanel) {
+    closeFpsPanel();
+  } else if (ui.btnFpsToggle && ui.stageFpsPanel) {
+    ui.btnFpsToggle.setAttribute("aria-expanded", String(!ui.stageFpsPanel.hidden));
   }
 }
 
@@ -1073,7 +1131,12 @@ function cleanupStageUi() {
     ui.stageQuality.hidden = true;
     ui.stageQuality.classList.remove("mouse-locked");
   }
+  if (ui.stageFps) {
+    ui.stageFps.hidden = true;
+    ui.stageFps.classList.remove("mouse-locked");
+  }
   closeQualityPanel();
+  closeFpsPanel();
   clearMouseLockRectSync();
   lastMouseLockRectSent = "";
   hideStageOverlay();
@@ -1124,6 +1187,16 @@ function createRuntime(options, sdkData, target, serverLabel = "") {
     gamepadReplyLogged: false,
     firstFrameSettingsSent: false,
     firstFrameSettingsLogged: false,
+    firstFramePendingLogged: false,
+    firstFrameFallbackTimer: null,
+    firstFrameRetryTimer: null,
+    firstFrameSetupAttempts: 0,
+    sdkHeartbeatLogged: false,
+    lastServerBitrate: null,
+    lastServerCodecType: "",
+    lastServerResolution: "",
+    lastBitrateChangeKey: "",
+    codecMismatchLogged: false,
     resolutionRepeatSent: false,
     rawFallbackCount: 0,
     rawFallbackLogged: false,
@@ -1131,6 +1204,7 @@ function createRuntime(options, sdkData, target, serverLabel = "") {
     confirmAckUnmatchedLogged: false,
     readyTimer: null,
     heartbeatTimer: null,
+    sdkHeartbeatTimer: null,
     inputStatsTimer: null,
     readyLogged: false,
     keepLiveLogged: false,
@@ -1478,6 +1552,18 @@ function closeRuntime(rt, { sendExit = true } = {}) {
     clearInterval(rt.heartbeatTimer);
     rt.heartbeatTimer = null;
   }
+  if (rt.sdkHeartbeatTimer) {
+    clearInterval(rt.sdkHeartbeatTimer);
+    rt.sdkHeartbeatTimer = null;
+  }
+  if (rt.firstFrameFallbackTimer) {
+    clearTimeout(rt.firstFrameFallbackTimer);
+    rt.firstFrameFallbackTimer = null;
+  }
+  if (rt.firstFrameRetryTimer) {
+    clearTimeout(rt.firstFrameRetryTimer);
+    rt.firstFrameRetryTimer = null;
+  }
   if (rt.inputStatsTimer) {
     clearInterval(rt.inputStatsTimer);
     rt.inputStatsTimer = null;
@@ -1604,6 +1690,16 @@ function reportGameQuality(gear) {
   }
 }
 
+function reportGameFps(fps) {
+  if (!isGameRole || !api || typeof api.reportGameFps !== "function") return;
+  try {
+    const pending = api.reportGameFps({ fps: normalizeFps(fps) });
+    if (pending && typeof pending.catch === "function") pending.catch(() => {});
+  } catch {
+    // fps reporting must never break gameplay
+  }
+}
+
 // Close the dedicated game window: clean up WebRTC/CtrlMsg state, tell the
 // launcher why (error or normal stop), then let main close this window.
 function exitGameWindow(reason, { isError = false } = {}) {
@@ -1658,6 +1754,37 @@ function startHeartbeatLoop(rt) {
       }
     }
   }, WELINK.heartbeatIntervalMs || 2000);
+}
+
+// Official handleStartGameInfo(6038) / first frame: start gsProxyHeartBeat(),
+// which sends SimpleCmd { cmd: "SDKHeartBeat" } every 1s on the local channel.
+function startSdkHeartbeatLoop(rt) {
+  if (!isRuntimeActive(rt) || rt.closed || rt.sdkHeartbeatTimer) return;
+  let bytes;
+  try {
+    bytes = buildSdkHeartbeatCmdBytes();
+  } catch (err) {
+    logLine(`构造 SDKHeartBeat 失败：${String(err?.message || err).slice(0, 120)}`);
+    return;
+  }
+  if (!rt.sdkHeartbeatLogged) {
+    rt.sdkHeartbeatLogged = true;
+    logLine("已按官方首帧流程开始发送 SDKHeartBeat（每 1 秒）");
+  }
+  rt.sdkHeartbeatTimer = setInterval(() => {
+    if (!isRuntimeActive(rt) || rt.closed) {
+      clearInterval(rt.sdkHeartbeatTimer);
+      rt.sdkHeartbeatTimer = null;
+      return;
+    }
+    if (rt.dc && rt.dc.readyState === "open") {
+      try {
+        rt.dc.send(bytes);
+      } catch {
+        // close/error handlers surface channel failures
+      }
+    }
+  }, WELINK.sdkHeartbeatIntervalMs || 1000);
 }
 
 function maybeStartReadyLoop(rt) {
@@ -1748,6 +1875,7 @@ function sendPackedDataResponse(rt) {
       cancelLabel: null,
     });
     refreshStageStatus(rt);
+    maybeSendFirstFrameSetup(rt, "packed-data");
   }
 }
 
@@ -1804,13 +1932,78 @@ function sendGameResolutionSetting(rt, reason = "") {
   return true;
 }
 
+// Official first-frame send happens only after LocalIm -> ChannelType ->
+// PackedData handshake completed on the open local DataChannel. Waiting for
+// this (with a bounded fallback) avoids marking firstFrameSettingsSent before
+// the cloud channel is registered.
+function hasFirstFrameHandshake(rt) {
+  return Boolean(
+    rt &&
+      !rt.closed &&
+      rt.dcOpen &&
+      rt.dc &&
+      rt.dc.readyState === "open" &&
+      rt.localImSent &&
+      rt.channelTypeSent &&
+      rt.packedDataSent,
+  );
+}
+
+function maybeSendFirstFrameSetup(rt, source = "unknown", { allowIncomplete = false } = {}) {
+  if (!rt || rt.closed || rt.firstFrameSettingsSent) return false;
+  if (!rt.videoPlaying) return false;
+  if (!rt.dc || rt.dc.readyState !== "open") return false;
+  if (!hasFirstFrameHandshake(rt) && !allowIncomplete) {
+    if (!rt.firstFramePendingLogged) {
+      rt.firstFramePendingLogged = true;
+      logLine(
+        `首帧设置等待握手就绪（来源=${source}，localIm=${rt.localImSent ? "yes" : "no"}，` +
+          `channelType=${rt.channelTypeSent ? "yes" : "no"}，packedData=${rt.packedDataSent ? "yes" : "no"}）`,
+      );
+    }
+    if (!rt.firstFrameFallbackTimer) {
+      rt.firstFrameFallbackTimer = setTimeout(() => {
+        rt.firstFrameFallbackTimer = null;
+        if (!isRuntimeActive(rt) || rt.closed || rt.firstFrameSettingsSent || !rt.videoPlaying) return;
+        if (!rt.dc || rt.dc.readyState !== "open") return;
+        if (hasFirstFrameHandshake(rt)) {
+          maybeSendFirstFrameSetup(rt, "handshake-ready");
+          return;
+        }
+        logLine("首帧设置等待握手超时，数据通道已打开，按官方顺序继续下发");
+        maybeSendFirstFrameSetup(rt, "handshake-fallback", { allowIncomplete: true });
+      }, 2500);
+    }
+    return false;
+  }
+  if (rt.firstFrameFallbackTimer) {
+    clearTimeout(rt.firstFrameFallbackTimer);
+    rt.firstFrameFallbackTimer = null;
+  }
+  startSdkHeartbeatLoop(rt);
+  maybeSendInterceptApp(rt);
+  const ok = applyFirstFrameSettings(rt);
+  if (!ok) {
+    if (rt.firstFrameSetupAttempts < 3 && !rt.firstFrameRetryTimer) {
+      rt.firstFrameSetupAttempts = (Number(rt.firstFrameSetupAttempts) || 0) + 1;
+      const attempt = rt.firstFrameSetupAttempts;
+      rt.firstFrameRetryTimer = setTimeout(() => {
+        rt.firstFrameRetryTimer = null;
+        if (!isRuntimeActive(rt) || rt.closed) return;
+        maybeSendFirstFrameSetup(rt, `retry-${attempt}`);
+      }, 1500);
+    }
+  }
+  return ok;
+}
+
 // Official first-frame host settings: bitrate range (upper via
 // ResetVideoBitrate, lower via autoBitrateAdjust), SetFps, SetGameResolution,
 // then the same resolution again 3 seconds later.
 function applyFirstFrameSettings(rt) {
   if (!rt || rt.closed || rt.firstFrameSettingsSent) return false;
   if (!rt.dc || rt.dc.readyState !== "open") return false;
-  const fps = Number(rt.options?.fps) || WELINK.launch.fps;
+  const fps = normalizeFps(rt.options?.fps ?? state.currentOptions?.fps);
   const gear = getBitrateGearRange(rt);
   const physical = getPhysicalResolutionForGame(rt);
   const packets = [];
@@ -1841,6 +2034,7 @@ function applyFirstFrameSettings(rt) {
     );
   }
   updateQualityUi(rt);
+  updateFpsUi(rt);
   const timer = setTimeout(() => {
     rt.diagTimers = (rt.diagTimers || []).filter((t) => t !== timer);
     if (!isRuntimeActive(rt) || rt.closed) return;
@@ -1856,6 +2050,7 @@ function applyFirstFrameSettings(rt) {
 // selecting 超清/均衡 calls setBitrateRange(lower, upper), which sends
 // ResetVideoBitrate(upper) then autoBitrateAdjust(lower) on the open
 // DataChannel. No reconnect, intercept_app or FPS/resolution resend is needed.
+// Official code also re-sends when the selected gear equals the stored one.
 function applyQualityGear(rt, gear) {
   if (!rt || rt.closed) return false;
   if (!isKnownBitrateGear(gear)) {
@@ -1874,11 +2069,7 @@ function applyQualityGear(rt, gear) {
   const previous = getBitrateGearInfo(
     rt.options?.bitrateGear ?? state.currentOptions?.bitrateGear,
   );
-  if (next.gear === previous.gear) {
-    logLine(`当前已是「${next.label}」画质，无需切换`);
-    updateQualityUi(rt, { closePanel: true });
-    return true;
-  }
+  const sameGear = next.gear === previous.gear;
   let packets;
   try {
     packets = buildQualitySwitchPackets(next.gear);
@@ -1894,13 +2085,63 @@ function applyQualityGear(rt, gear) {
   }
   if (rt.options) rt.options.bitrateGear = next.gear;
   if (state.currentOptions) state.currentOptions.bitrateGear = next.gear;
-  logLine(
-    `已实时切换画质：「${previous.label}」→「${next.label}」` +
-      `（码率上限/下限 ${next.upperLimit}/${next.lowerLimit} kbps，约 ${next.estimatedMBPerMinute}MB/分钟；` +
-      "按官方流程发送 ResetVideoBitrate → autoBitrateAdjust，无需重连）",
-  );
+  if (sameGear) {
+    logLine(
+      `已按官方流程重新下发当前画质「${next.label}」` +
+        `（码率上限/下限 ${next.upperLimit}/${next.lowerLimit} kbps，约 ${next.estimatedMBPerMinute}MB/分钟；` +
+        "ResetVideoBitrate → autoBitrateAdjust）",
+    );
+  } else {
+    logLine(
+      `已实时切换画质：「${previous.label}」→「${next.label}」` +
+        `（码率上限/下限 ${next.upperLimit}/${next.lowerLimit} kbps，约 ${next.estimatedMBPerMinute}MB/分钟；` +
+        "按官方流程发送 ResetVideoBitrate → autoBitrateAdjust，无需重连）",
+    );
+  }
   reportGameQuality(next.gear);
   updateQualityUi(rt, { closePanel: true });
+  refreshStageStatus(rt);
+  return true;
+}
+
+// Official in-game FPS selector calls helper.setFps(d) -> sdk.setFps(d) ->
+// SimpleCmd SetFps with String arg on the open local DataChannel.
+function applyFps(rt, fps) {
+  if (!rt || rt.closed) return false;
+  if (!isKnownFps(fps)) {
+    logLine(`切换帧率失败：未知帧率 ${String(fps ?? "").slice(0, 16)}`);
+    return false;
+  }
+  if (!rt.dc || rt.dc.readyState !== "open") {
+    logLine("切换帧率失败：数据通道尚未就绪");
+    return false;
+  }
+  if (!rt.videoPlaying || !rt.firstFrameSettingsSent) {
+    logLine("切换帧率失败：游戏画面或首帧设置尚未就绪");
+    return false;
+  }
+  const next = getFpsInfo(fps);
+  const previous = getFpsInfo(rt.options?.fps ?? state.currentOptions?.fps);
+  let bytes;
+  try {
+    bytes = buildSetFpsCmdBytes(next.fps);
+  } catch (err) {
+    logLine(`切换帧率失败：${String(err?.message || err).slice(0, 120)}`);
+    return false;
+  }
+  if (!sendDcBytes(rt, bytes)) {
+    logLine(`切换帧率为「${next.label}」失败：SetFps 发送失败`);
+    return false;
+  }
+  if (rt.options) rt.options.fps = next.fps;
+  if (state.currentOptions) state.currentOptions.fps = next.fps;
+  if (next.fps === previous.fps) {
+    logLine(`已按官方流程重新下发当前帧率「${next.label}」（SetFps ${next.fps}）`);
+  } else {
+    logLine(`已实时切换帧率：「${previous.label}」→「${next.label}」（SetFps ${next.fps}，无需重连）`);
+  }
+  reportGameFps(next.fps);
+  updateFpsUi(rt, { closePanel: true });
   refreshStageStatus(rt);
   return true;
 }
@@ -1910,9 +2151,21 @@ function toggleQualityPanel() {
   if (!rt || rt.closed || !ui.stageQuality || ui.stageQuality.hidden) return;
   if (isRelativeMouseMode(rt) || !ui.btnQualityToggle || !ui.stageQualityPanel) return;
   blurStageUiFocus();
+  closeFpsPanel();
   const open = ui.stageQualityPanel.hidden;
   ui.stageQualityPanel.hidden = !open;
   ui.btnQualityToggle.setAttribute("aria-expanded", String(open));
+}
+
+function toggleFpsPanel() {
+  const rt = runtime;
+  if (!rt || rt.closed || !ui.stageFps || ui.stageFps.hidden) return;
+  if (isRelativeMouseMode(rt) || !ui.btnFpsToggle || !ui.stageFpsPanel) return;
+  blurStageUiFocus();
+  closeQualityPanel();
+  const open = ui.stageFpsPanel.hidden;
+  ui.stageFpsPanel.hidden = !open;
+  ui.btnFpsToggle.setAttribute("aria-expanded", String(open));
 }
 
 function selectQualityGear(gear) {
@@ -1921,6 +2174,14 @@ function selectQualityGear(gear) {
   if (isRelativeMouseMode(rt)) return;
   blurStageUiFocus();
   if (!applyQualityGear(rt, gear)) updateQualityUi(rt);
+}
+
+function selectFps(fps) {
+  const rt = runtime;
+  if (!rt || rt.closed) return;
+  if (isRelativeMouseMode(rt)) return;
+  blurStageUiFocus();
+  if (!applyFps(rt, fps)) updateFpsUi(rt);
 }
 
 function nextGameDataIndex(rt) {
@@ -2427,6 +2688,39 @@ function handleServerData(rt, data) {
         );
       }
       break;
+    case "bitrate_change": {
+      // Official messageDetail BitrateChange: e[1]=bitrate, e[3]=codecType,
+      // e[4]=resolution "WxH". Track and log it so a live quality switch is
+      // observable end-to-end (no automatic codec reconnect in this build).
+      const bitrate = Number.isFinite(result.bitrate) ? result.bitrate : null;
+      rt.lastServerBitrate = bitrate;
+      rt.lastServerCodecType = result.codecType || "";
+      rt.lastServerResolution = result.resolution || "";
+      const codecText = result.codecType || "未给出";
+      const resolutionText = result.resolution || "未给出";
+      const key = `${bitrate ?? ""}:${codecText}:${resolutionText}`;
+      if (rt.lastBitrateChangeKey !== key) {
+        rt.lastBitrateChangeKey = key;
+        logLine(
+          `云端码率反馈 BitrateChange：bitrate=${bitrate === null ? "未给出" : `${bitrate} kbps`}，` +
+            `codecType=${codecText}，分辨率=${resolutionText}`,
+        );
+      }
+      const expectedCodec = String(rt.options?.codecType ?? "");
+      if (
+        result.codecType &&
+        expectedCodec &&
+        result.codecType !== expectedCodec &&
+        !rt.codecMismatchLogged
+      ) {
+        rt.codecMismatchLogged = true;
+        logLine(
+          `云端 BitrateChange codecType=${result.codecType} 与请求的 ${expectedCodec} 不一致` +
+            "（本版仅记录，不自动重连切换编码）",
+        );
+      }
+      break;
+    }
     case "server_note": {
       const key = `${result.cmd}:${result.detail || ""}`;
       if (!rt.serverNoteSeen.has(key)) {
@@ -2576,8 +2870,7 @@ function setupDataChannel(rt, dc) {
     startHeartbeatLoop(rt);
     maybeStartReadyLoop(rt);
     if (rt.videoPlaying) {
-      maybeSendInterceptApp(rt);
-      applyFirstFrameSettings(rt);
+      maybeSendFirstFrameSetup(rt, "dc-open");
     }
     refreshStageStatus(rt);
   };
@@ -3369,7 +3662,7 @@ function isStageUiEventTarget(target) {
   if (target === ui.gameVideo) return false;
   return Boolean(
     target.closest(
-      "button, a, input, textarea, select, [contenteditable='true'], .stage-overlay, .stage-toolbar, .stage-quality",
+      "button, a, input, textarea, select, [contenteditable='true'], .stage-overlay, .stage-toolbar, .stage-quality, .stage-fps",
     ),
   );
 }
@@ -3648,6 +3941,9 @@ function bindUiEvents() {
   ui.btnQualityToggle.addEventListener("click", toggleQualityPanel);
   ui.btnQualityGear1.addEventListener("click", () => selectQualityGear(1));
   ui.btnQualityGear2.addEventListener("click", () => selectQualityGear(2));
+  if (ui.btnFpsToggle) ui.btnFpsToggle.addEventListener("click", toggleFpsPanel);
+  if (ui.btnFps30) ui.btnFps30.addEventListener("click", () => selectFps(30));
+  if (ui.btnFps60) ui.btnFps60.addEventListener("click", () => selectFps(60));
   for (const el of settingsControls()) el.addEventListener("change", saveSettings);
 
   if (isGameRole) {
@@ -3671,8 +3967,7 @@ function bindUiEvents() {
       `游戏画面已开始播放（${ui.gameVideo.videoWidth || "?"}×${ui.gameVideo.videoHeight || "?"}，readyState=${ui.gameVideo.readyState}）`,
     );
     reportGameStatus("streaming", "游戏画面已到达");
-    maybeSendInterceptApp(rt);
-    applyFirstFrameSettings(rt);
+    maybeSendFirstFrameSetup(rt, "playing");
     scheduleMouseLockRectSync();
     if (!rt.playingStatsLogged) {
       rt.playingStatsLogged = true;
@@ -3699,7 +3994,15 @@ function bindUiEvents() {
   ui.gameVideo.addEventListener("loadeddata", () => {
     const rt = runtime;
     if (!rt || rt.closed) return;
-    mediaNote(rt, "video-loadeddata", `视频首帧数据已加载（readyState=${ui.gameVideo.readyState}）`);
+    const hasSource = Boolean(
+      ui.gameVideo.srcObject && ui.gameVideo.srcObject.active !== false,
+    );
+    mediaNote(
+      rt,
+      "video-loadeddata",
+      `视频首帧数据已加载（readyState=${ui.gameVideo.readyState}，srcObjectActive=${hasSource}）`,
+    );
+    if (hasSource) maybeSendFirstFrameSetup(rt, "loadeddata");
   });
   ui.gameVideo.addEventListener("canplay", () => {
     const rt = runtime;
@@ -3710,6 +4013,7 @@ function bindUiEvents() {
       `视频可播放（readyState=${ui.gameVideo.readyState}，paused=${ui.gameVideo.paused}，muted=${ui.gameVideo.muted}）`,
     );
     if (rt.remoteSet && ui.gameVideo.paused) playMediaElement(ui.gameVideo, "视频", rt);
+    maybeSendFirstFrameSetup(rt, "canplay");
   });
   ui.gameVideo.addEventListener("waiting", () => {
     const rt = runtime;
@@ -3742,7 +4046,10 @@ function bindUiEvents() {
     );
   });
   ui.gameVideo.addEventListener("mousedown", onMouseDown);
-  ui.gameVideo.addEventListener("mousedown", closeQualityPanel);
+  ui.gameVideo.addEventListener("mousedown", () => {
+    closeQualityPanel();
+    closeFpsPanel();
+  });
   ui.gameVideo.addEventListener("contextmenu", (event) => event.preventDefault());
   ui.gameVideo.addEventListener("dragstart", (event) => event.preventDefault());
   ui.gameVideo.addEventListener("wheel", onMouseWheel, { passive: false });
@@ -3935,7 +4242,12 @@ function finishBoot(webrtcProbe = null) {
         ui.btnQualityToggle &&
         ui.stageQualityPanel &&
         ui.btnQualityGear1 &&
-        ui.btnQualityGear2,
+        ui.btnQualityGear2 &&
+        ui.stageFps &&
+        ui.btnFpsToggle &&
+        ui.stageFpsPanel &&
+        ui.btnFps30 &&
+        ui.btnFps60,
     ),
     role: windowRole,
     smoke: isSmoke,

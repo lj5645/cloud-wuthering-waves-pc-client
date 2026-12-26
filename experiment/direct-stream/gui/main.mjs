@@ -20,8 +20,11 @@ import {
 import { EXPERIMENT_VERSION, H5, WELINK } from "../src/constants.mjs";
 import {
   getBitrateGearInfo,
+  getFpsInfo,
   isKnownBitrateGear,
+  isKnownFps,
   normalizeBitrateGear,
+  normalizeFps,
 } from "../src/quality.mjs";
 import { CloudApiError, CloudSelectionError } from "../src/cloud.mjs";
 import {
@@ -1006,6 +1009,26 @@ function registerIpc() {
     }
   });
 
+  // In-game FPS selector (official 30帧/60帧) reports back the same way.
+  ipcMain.handle("game:report-fps", (event, payload) => {
+    try {
+      if (!isGameAppFrame(event)) return forbiddenError();
+      if (!isKnownFps(payload?.fps)) {
+        return { ok: false, error: { kind: "invalid_fps", message: "无效的帧率档位" } };
+      }
+      const fps = normalizeFps(payload.fps);
+      if (activeGameSession?.options) activeGameSession.options.fps = fps;
+      const info = getFpsInfo(fps);
+      if (launcherWindow && !launcherWindow.isDestroyed()) {
+        sendWindowEvent(launcherWindow, "window:event", { type: "game-fps", fps });
+      }
+      appendAppLog("game", `游戏窗口报告帧率已切换为 ${info.label}`);
+      return { ok: true, fps };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
   ipcMain.handle("game:focus-window", (event) => {
     if (!isLauncherAppFrame(event)) return forbiddenError();
     if (!gameWindow || gameWindow.isDestroyed()) {
@@ -1219,6 +1242,13 @@ function registerIpc() {
         log,
         onProgress,
       });
+      const launchParams = prepared?.launchParams || {};
+      appendAppLog(
+        "main",
+        `云端启动参数已生成：分辨率 ${launchParams.resolution ?? "?"}，bitRate=${launchParams.bitRate ?? "?"}，` +
+          `fps=${launchParams.fps ?? "?"}，codecType=${launchParams.codecType ?? "?"}，` +
+          `version=${launchParams.version ?? "?"}，bitrateGear=${options.bitrateGear}`,
+      );
       const started = await startAndWait({
         prepared,
         signal: controller.signal,
@@ -1637,6 +1667,7 @@ async function runSmokeTest(win, file) {
       "getGameBootstrap",
       "reportGameStatus",
       "reportGameQuality",
+      "reportGameFps",
       "notifyGameClosed",
       "focusGameWindow",
       "setMouseLock",

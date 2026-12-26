@@ -3,7 +3,7 @@
 // user-panel-8c5f5d5c.js and the H5 SDK at https://usercenter.kurogames.com/pro/h5_sdk/).
 // Everything here is public client-side configuration; no user credentials live in this file.
 
-export const EXPERIMENT_VERSION = "0.3.11";
+export const EXPERIMENT_VERSION = "0.3.12";
 
 export const H5 = {
   apiBase: "https://sdkapi.kurogame.com/sdkcom",
@@ -155,6 +155,7 @@ export const WELINK = {
   signalingPath: "/ws-proxy",
   readyIntervalMs: 1000,
   heartbeatIntervalMs: 2000,
+  sdkHeartbeatIntervalMs: 1000,
   launch: {
     version: "v1.0",
     platform: "Windows", // gamePlatformFormat() -> "Windows" for all desktop (PC) browsers

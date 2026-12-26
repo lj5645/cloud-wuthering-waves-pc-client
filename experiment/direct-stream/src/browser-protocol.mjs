@@ -462,6 +462,13 @@ export function buildSetCursorModeCmdBytes(mode) {
   return encodeSimpleCmdBytes({ cmd: "SetCursorMode", arg: String(mode) });
 }
 
+// Official gsProxyHeartBeat(): SimpleCmd { cmd: "SDKHeartBeat" } sent every
+// second on the local "welink" DataChannel after the first video frame
+// (handleStartGameInfo 6038).
+export function buildSdkHeartbeatCmdBytes() {
+  return encodeSimpleCmdBytes({ cmd: "SDKHeartBeat" });
+}
+
 // Official messageDetail() BusinessData branch decodes the outer field 3 as an
 // inner SimpleCmd. It is keyed app data only when inner arg2 starts with "wl"
 // (key = inner.cmd, payload = inner.data). Raw TRANS_PROTOBUF frames are
@@ -662,6 +669,7 @@ export function interpretServerCommand(msg) {
   const cmd = typeof m.cmd === "string" ? m.cmd : "";
   const arg = m.arg === undefined || m.arg === null ? "" : String(m.arg);
   const arg1 = m.arg1 === undefined || m.arg1 === null ? "" : String(m.arg1);
+  const arg2 = m.arg2 === undefined || m.arg2 === null ? "" : String(m.arg2);
   switch (cmd) {
     case "protoVersion":
       return { action: "packedData" };
@@ -685,9 +693,20 @@ export function interpretServerCommand(msg) {
         noInputTime: safeShortCode(arg),
         noInputTotal: safeShortCode(arg1),
       };
+    // Official messageDetail() BitrateChange: e[1]=bitrate, e[3]=codecType,
+    // e[4]=resolution "WxH". Used for stats/resolution updates there; here it
+    // is surfaced as structured feedback so quality switches are observable.
+    case "BitrateChange": {
+      const bitrate = Number(arg);
+      return {
+        action: "bitrate_change",
+        bitrate: arg.trim() !== "" && Number.isFinite(bitrate) ? bitrate : NaN,
+        codecType: safeShortCode(arg1),
+        resolution: safeShortCode(arg2),
+      };
+    }
     case "OnAuthResult":
     case "ginput_level":
-    case "BitrateChange":
     case "swap_gs_info":
     case "ServerMessage":
       return { action: "server_note", cmd, detail: safeShortCode(arg) };
