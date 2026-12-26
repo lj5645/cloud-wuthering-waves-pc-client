@@ -358,7 +358,8 @@ test("launcher and dedicated game window are isolated, role-scoped and size to t
   assert.ok(startHandler.length > 1000);
   assert.match(startHandler, /activeGameSession = \{[\s\S]*?sdkData: started\.sdkData,[\s\S]*?target: started\.gs,/);
   assert.match(startHandler, /created = createGameWindow\(activeGameSession\)/);
-  const startReturn = startHandler.slice(startHandler.indexOf("return {\n        ok: true,\n        mode: \"game-window\""));
+  const normalizedStart = startHandler.replace(/\r\n/g, "\n");
+  const startReturn = normalizedStart.slice(normalizedStart.indexOf("return {\n        ok: true,\n        mode: \"game-window\""));
   assert.ok(startReturn.length > 100);
   assert.match(startReturn, /mode: "game-window"/);
   assert.match(startReturn, /gameWindow: \{/);
