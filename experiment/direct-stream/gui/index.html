@@ -173,6 +173,10 @@
                 <input id="optSyncRegionModel" type="checkbox" checked>
                 <span>启动时同步区服选择策略到云端</span>
               </label>
+              <label class="checkbox-field">
+                <input id="optSuperResolution" type="checkbox">
+                <span>画质增强 Beta（本地 WebGL2 超分，需云端下发 qualityEnhancement=1 且显卡支持 WebGL2）</span>
+              </label>
             </div>
             <button id="btnStart" class="btn btn-primary btn-large btn-block" type="button">开始游戏</button>
             <div id="launcherStartProgress" class="launcher-progress" hidden>
@@ -196,6 +200,7 @@
       <section id="stagePanel" class="stage-panel" hidden>
         <div id="videoStage" class="video-stage">
           <video id="gameVideo" autoplay muted playsinline></video>
+          <canvas id="gameCanvas" hidden aria-hidden="true"></canvas>
           <audio id="gameAudio" autoplay></audio>
           <div id="stageOverlay" class="stage-overlay">
             <div class="overlay-inner">
@@ -225,6 +230,15 @@
                 <span class="stage-quality-option-detail">官方 HD 档 · 约 24MB/分钟 · 码率 2000–8000</span>
               </button>
               <p class="stage-quality-hint">实时切换云端码率，不重连游戏。按 Win+Shift 释放鼠标后点击选择。</p>
+              <div id="stageSuperResSection" class="stage-super-res-section" hidden>
+                <div class="stage-super-res-divider" aria-hidden="true"></div>
+                <div class="stage-quality-title">画质增强 Beta（本地 WebGL2 超分）</div>
+                <button id="btnSuperRes" class="stage-quality-option" type="button" aria-pressed="false" disabled>
+                  <span id="superResLabel" class="stage-quality-option-label">画质增强 Beta：关闭</span>
+                  <span id="superResDetail" class="stage-quality-option-detail">本地 WebGL2 锐化 · 不改变云端码率</span>
+                </button>
+                <p class="stage-quality-hint">需云端下发 qualityEnhancement=1 且显卡支持 WebGL2；失败会自动回退原画。按 Win+Shift 释放鼠标后点击切换。</p>
+              </div>
             </div>
           </div>
           <div id="stageFps" class="stage-fps" hidden>

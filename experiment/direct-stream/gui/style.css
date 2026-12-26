@@ -476,6 +476,9 @@ main {
 }
 
 #gameVideo {
+  /* Kept visible/playing beneath the opaque #gameCanvas overlay so Chromium
+     keeps delivering requestVideoFrameCallback frames; the canvas covers it
+     completely while active and stopping the enhancer just hides the canvas. */
   position: absolute;
   inset: 0;
   width: 100%;
@@ -483,6 +486,16 @@ main {
   object-fit: contain;
   background: #000;
   outline: none;
+}
+
+#gameCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  pointer-events: none;
 }
 
 #gameAudio {
@@ -701,6 +714,18 @@ main {
   color: var(--muted);
   font-size: 11px;
   line-height: 1.5;
+}
+
+.stage-super-res-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stage-super-res-divider {
+  height: 1px;
+  margin: 2px 0;
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .stage-toolbar .btn {

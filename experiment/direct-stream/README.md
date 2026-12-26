@@ -1,7 +1,7 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
 实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**（当前版本 0.3.14）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+桌面窗口程序**（当前版本 0.3.15）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
 查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
 直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
 仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
@@ -12,6 +12,29 @@
 0.3.6 拆分为启动器窗口与独立游戏窗口，移除 Pointer Lock，Esc/Alt 原样发送给游戏，登录改为官方
 H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按启动器设置的分辨率贯穿全部游戏协议、
 隐藏服务器 IP/端口且仅显示区服/线路标签。
+
+0.3.15 加入官方「画质增强 Beta」入口及本地 WebGL2 超分实现：
+- **官方开关条件**：按静态核对结果，只有云端 `sdkData.qualityEnhancement === 1`（严格数值 1）、且当前环境可用
+  WebGL2 时才视为可用；检测日志只写允许/WebGL2/本地超分布尔状态，不记录 `sdkData` 或任何凭据。官方远程配置
+  `srsrender-config` 在核对时返回 404，因此**没有复刻官方加密 shader/解密/colorEnhance 3/4 级配置**，而是用
+  本地 WebGL2 shader 实现 5-tap 高斯反锐化（sigma 1.2、sharpen 0.75、stride 1、阈值 2/255，参数与官方默认值同名对齐）。
+- **渲染方式**：保留原 `<video>` 作为解码/输入/音频源，在其上叠加 `<canvas id="gameCanvas">`，用
+  `requestVideoFrameCallback`（不支持时回退 `requestAnimationFrame`）把当前视频帧上传到 WebGL2 纹理并做交叉
+  高斯模糊 + 亮度门控反锐化；原 `<video>` 保持可见并在其下继续播放/上传帧（不隐藏，避免部分环境
+  `requestVideoFrameCallback` 停发），首帧成功后才显示不透明 canvas 完全覆盖原视频；初始化/绘制/上下文丢失
+  失败时立即隐藏 canvas 并回退原画，不影响键鼠坐标、音频与连接。
+- **入口与持久化**：启动器「启动设置」新增「画质增强 Beta」复选框（写入 `localStorage` 设置的
+  `superResolution` 字段并随启动 options 带入游戏窗口）；游戏窗口在画质面板内增加「画质增强 Beta（本地 WebGL2 超分）」
+  开关，仅在云端允许且 WebGL2 可用时显示，鼠标锁定期间禁用/变淡；按 Win+Shift 释放鼠标后可切换。勾选保存后
+  下次进入游戏画面（`playing`）自动开启一次；切换结果经新 IPC `game:report-super-resolution` 同步主进程本次启动
+  options 与启动器复选框/保存设置。失败自动关闭并报告 false、清除保存偏好；重连拆除传输时停止渲染并回退原画，
+  画面恢复后按保存偏好重新自动开启。
+- **测试与文档**：新增 `src/super-resolution.mjs` 与 `test/super-resolution.test.mjs`（支持矩阵、严格布尔归一化、
+  高斯核对称/归一化、shader 自包含及 `FrameEnhancer` 假 WebGL2 启动/绘制/停止/上下文丢失/失败回退），并扩充
+  `test/gui-package.test.mjs` 静态断言；版本与发布说明更新到 0.3.15。
+- **未验证**：本地超分仅在离线单测/静态断言中覆盖，**尚未在真实账号（`qualityEnhancement=1` 是否实际下发）、
+  真实游戏画面与真实显卡驱动上验证**；它不是官方加密 shader/远程配置，画质提升幅度与性能开销以实机为准，
+  CI 也不测试 GPU 渲染。官方远程 shader/colorEnhance 3/4 级行为未实现。
 
 0.3.14 补齐官方宿主消息中与剪贴板、退出确认和服务器消息相关的可处理项（静态核对官方 5.15.2 SDK 与当前网页前端）：
 - **`ClipBoardCopy` 剪贴板写入**：带 key 的消息 `ClipBoardCopy` 按官方解析 UTF-8 JSON `{CopyText:"..."}`，经安全预加载
@@ -114,7 +137,8 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   无需重连、重新建 PeerConnection、重发 `intercept_app` 或 `SetFps`/`SetGameResolution`。
   切换后游戏窗口通过新 IPC `game:report-quality` 通知主进程更新本次启动 options 并转发
   `window:event {type:"game-quality"}` 给启动器，启动器同步下拉框并保存设置。
-- 官方「画质增强 Beta」是客户端超分/后处理开关，与超清/均衡码率档位是两件事，本实验未实现。
+- 官方「画质增强 Beta」是客户端超分/后处理开关，与超清/均衡码率档位是两件事；0.3.10 当时未实现，
+  0.3.15 已加入本地 WebGL2 版（需云端 `qualityEnhancement=1` 且支持 WebGL2，见上文 0.3.15 说明）。
 
 0.3.9 根据实机反馈（0.3.8 的居中锁定和视角转动已正常）继续修复：
 - **解锁快捷键改为 `Win+Shift+Alt`**（0.3.11 起进一步改为 `Win+Shift`）：避免原 `Ctrl+Alt`
@@ -158,7 +182,8 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 >   **0.3.10 的默认超清首帧、0.3.12 的握手等待/`SDKHeartBeat` 首帧修复、底部工具栏画质与
 >   30/60 帧率实时切换/启动器同步**，以及 **0.3.13 的断线自动重连/线路轮换/`authV2`+`auth`、
 >   `GameRestart` 重启等待、`NoInputNotify` 保活、Fe `6125` 日志和实体手柄/震动**，以及
->   **0.3.14 的 `ClipBoardCopy` 剪贴板写入、`ExitGame` 退出确认与 `ServerMessage` 结构化日志**
+>   **0.3.14 的 `ClipBoardCopy` 剪贴板写入、`ExitGame` 退出确认与 `ServerMessage` 结构化日志**，
+>   以及 **0.3.15 的画质增强 Beta（本地 WebGL2 超分，需云端 `qualityEnhancement=1` 且支持 WebGL2）**
 >   仍待真实账号实机确认。
 >   离线单元测试和 Electron 界面离线冒烟（含原生鼠标锁定辅助程序 `--self-test` 与 WebRTC
 >   本机协商探针）不能代替真机验证；请以实验心态使用。
@@ -187,8 +212,8 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   │    未最小化且锁定有效时输出位移；失焦/最小化/隐藏/窗口关闭/退出自动释放
   └─ IPC 按窗口角色鉴权：game:get-bootstrap 只返回给游戏窗口；game:get-login-bridge
        只返回给已成功启动的游戏窗口；game:set-mouse-lock / game:update-mouse-lock-rect /
-       game:report-quality / game:write-clipboard 只接受游戏窗口，剪贴板写入仅写纯文本、
-       上限 1 MiB 且不记录内容；window:set-fullscreen 只接受游戏窗口；
+       game:report-quality / game:report-fps / game:report-super-resolution / game:write-clipboard
+       只接受游戏窗口，剪贴板写入仅写纯文本、上限 1 MiB 且不记录内容；window:set-fullscreen 只接受游戏窗口；
        窗口内无菜单，Esc/Alt 不被 Electron 拦截
 
 [启动器渲染进程 gui/renderer.mjs?role=launcher]  ← 沙箱内，无 Node 权限，CSP 限制
@@ -211,6 +236,9 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   │    -> 底部工具栏画质/帧率按钮：按官方流程在当前 DataChannel 发 ResetVideoBitrate(新上限)
   │       → autoBitrateAdjust(新下限)，或 SetFps(30/60) 实时切换（不重连），并经
   │       game:report-quality / game:report-fps 通知主进程/启动器同步下拉设置
+  │    -> 画质增强 Beta（本地 WebGL2 超分）：需 sdkData.qualityEnhancement===1 且 WebGL2 可用；
+  │       画面播放后按保存偏好自动开启，画质面板内可切换，叠加 <canvas> 绘制并在失败时回退原画，
+  │       经 game:report-super-resolution 同步主进程/启动器复选框设置
   │    -> 剪贴板写入（ClipBoardCopy / ClipBoard / OnOthers clipboard / ARM_CLIP_DATA0）经
   │       主进程 IPC 写入系统剪贴板且不记录内容；ExitGame 显示不可覆盖的退出确认并暂停输入，
   │       点击「退出游戏」复用停止/关闭流程；ServerMessage 三字段清洗去重记日志
@@ -220,7 +248,8 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   │    -> keepLive 仅记录不回包；NoInputNotify 剩余 <=30s 且允许输入时自动发 CtrlMsg 保活键
   │    -> 手柄轮询（rAF+事件）：CtrlMsgV2/旧 CtrlMsg Xbox/PS4 状态映射、OnGamePadDeviceChange、
   │       swap_gs_info 协议切换、OnOthers 手柄震动转发；Fe 统计每 20s 本地 6125 日志
-  ├─ <video>/<audio> 原生播放 H264 + Opus（视频静音自动播放，声音走独立 <audio>）
+  ├─ <video>/<audio> 原生播放 H264 + Opus（视频静音自动播放，声音走独立 <audio>）；
+  │    画质增强 Beta 开启时由叠加 <canvas id="gameCanvas"> 输出 WebGL2 锐化后的画面
   ├─ 运行诊断：脱敏 SDP/候选/ICE/DataChannel/轨道/媒体事件/WebRTC 统计快照、输入包统计，
   │    只落盘到 data\logs\app.log（界面不显示日志）
   ├─ 键鼠/手柄输入：CtrlMsg SimpleCmd + InputOPData（手柄 V2 用 CtrlMsgV2/InputOPDataV2），
@@ -240,20 +269,22 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.14，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.15，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/角色窗口/IPC/菜单/自定义协议/冒烟，
-                          启动器自动隐藏/恢复、Raw Input 转发与 game:report-quality / game:report-fps 同步
+                          启动器自动隐藏/恢复、Raw Input 转发与 game:report-quality / game:report-fps /
+                          game:report-super-resolution 同步
     preload.cjs           contextBridge 暴露最小 API（wuwaDirect，含 setMouseLock / updateMouseLockRect /
-                          reportGameQuality / reportGameFps / writeClipboardText）
+                          reportGameQuality / reportGameFps / reportGameSuperResolution / writeClipboardText）
     renderer.mjs          界面逻辑 + 浏览器原生 WebRTC/信令/DataChannel/键鼠与手柄输入（按窗口角色），
                           相对鼠标模式、视频内容区锁定矩形、底部工具栏画质/帧率实时切换、
                           断线自动重连/线路轮换、GameRestart 等待、NoInputNotify 保活、Fe 6125 日志、
-                          ExitGame 退出确认、剪贴板写入与 ServerMessage 结构化日志
-    index.html            官方风格登录卡片、导入、启动器（含画质/帧率选择）、独立游戏舞台、底部工具栏
-                          画质/帧率面板页面
-    style.css             深色界面、官方风格登录卡片与舞台样式（固定 48px 工具栏、向上弹出的画质/帧率面板）
+                          ExitGame 退出确认、剪贴板写入、ServerMessage 结构化日志与画质增强 Beta 开关
+    index.html            官方风格登录卡片、导入、启动器（含画质/帧率/画质增强 Beta 选项）、独立游戏舞台、
+                          底部工具栏画质（含画质增强 Beta）/帧率面板页面
+    style.css             深色界面、官方风格登录卡片与舞台样式（固定 48px 工具栏、向上弹出的画质/帧率面板、
+                          叠加的超分 canvas）
     assets/logo-pc.svg    随程序打包的官方 H5 logo 本地 SVG（无外部脚本/引用）
   native/
     MouseLock.cs          Windows 原生鼠标辅助程序源码：Raw Input 相对位移 + 视频内容区
@@ -264,6 +295,8 @@ experiment/direct-stream/
   src/
     constants.mjs         公开的官方前端配置（H5/CLOUD/WELINK 常量、心跳/退出字节、画质档位）
     quality.mjs           官方超清/均衡画质档位、30/60 帧率选项、实时切换包顺序与旧设置迁移（0.3.10/0.3.12）
+    super-resolution.mjs  画质增强 Beta 支持判定、严格布尔归一化、高斯核与 WebGL2 反锐化 shader、
+                          FrameEnhancer 帧渲染/失败回退（0.3.15）
     browser-protocol.mjs  浏览器安全的 SimpleCmd/SDP/command 协议工具（0.3.13 增补 authV2/auth、
                           RestartGame、swap_gs_info/OnOthers/NoInputNotify/GameRestart 解析；
                           0.3.14 增补 parseGameMessageJson、ServerMessage/ClipBoard/OnOthers clipboard/
@@ -295,7 +328,7 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.14-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.15-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
@@ -306,7 +339,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   或鼠标/视角异常，请把 `data\logs\app.log` 脱敏后发给开发者排查（**不要**发送
   `data\session.json`、短信验证码、token 或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.14-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.15-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -327,9 +360,10 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
    「退出登录」会删除本机会话文件）。
 3. **启动设置**：分辨率（720P–4K）、帧率（30/60）、画质（`超清` 默认，约 40MB/分钟；`均衡`，
    约 24MB/分钟；对应旧 `--bitrate-gear 1/2`）、扣费方式（自动/免费/付费/畅玩卡/体验卡）、
-   区服选择策略（0/1/2）、是否启动时同步区服策略。设置保存在本机 `localStorage`（实际存放在
-   主程序目录 `data` 文件夹的 Chromium 配置里），只含画面/玩法选项，不含账号信息。旧版保存的
-   默认「均衡」会在首次加载时自动迁移为「超清」一次并被记住。
+   区服选择策略（0/1/2）、是否启动时同步区服策略、**画质增强 Beta**（本地 WebGL2 超分，默认关闭；
+  勾选后进入游戏画面自动开启并记住选择，仍需云端 `qualityEnhancement=1` 且显卡支持 WebGL2 才生效）。
+  设置保存在本机 `localStorage`（实际存放在主程序目录 `data` 文件夹的 Chromium 配置里），只含画面/
+  玩法选项，不含账号信息。旧版保存的默认「均衡」会在首次加载时自动迁移为「超清」一次并被记住。
 4. 点 **「开始游戏」**：启动器只负责启动流程：云登录 → 查时长 → 设置区服策略 → 测速 → 获取区服 →
    `CommonStartGame` →（如需）排队 → 解析 GS 地址。启动器内显示进度，启动/排队阶段可点
    「取消启动」。云端下发成功后，主进程**自动展开独立的游戏窗口**；游戏窗口显示后启动器自动
@@ -355,10 +389,14 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
        无需重连；点击当前档位也会按官方行为重新下发。
      - 帧率：`30帧` 与 `60帧`；按官方 `setFps` 在当前 DataChannel 发送 `SetFps`
        （String arg），无需重连。
+     - **画质增强 Beta**（0.3.15）：画质面板下方新增「画质增强 Beta：开启/关闭」按钮（仅切换本地渲染，
+       不向云端发送协议包）。仅当 `sdkData.qualityEnhancement === 1` 且环境支持 WebGL2 时显示；流播放、
+       DataChannel 打开且首帧设置发送后可用。开启后在原 `<video>` 上叠加 WebGL2 canvas 做本地 5-tap
+       高斯反锐化（不改云端码率/帧率）；失败或 WebGL2 上下文丢失会自动关闭、回退原画并同步取消
+       启动器勾选；下次画面播放时按保存的勾选偏好自动开启。
      - 切换后启动器对应下拉框与保存的设置同步更新。流播放、DataChannel 打开且首帧设置发送后
        才显示；鼠标居中锁定期间按钮变淡、选项禁用并自动收起面板，先按一次 **Win+Shift**
-       释放鼠标并在画面内显示光标，再点击选择。画质开关不同于官方「画质增强 Beta」
-       （客户端超分，本实验未实现）。
+       释放鼠标并在画面内显示光标，再点击选择。
    - **鼠标锁定（Raw Input 相对位移 + 视频内容区居中限位）**：游戏启动后默认锁定鼠标并隐藏
      系统光标；随包的主进程辅助程序登记 Raw Input，持续读取相对移动 `dx/dy`（不依赖系统光标
      是否到达边缘），同时把系统光标居中并限制在**视频实际内容矩形**内（不含底部 48px 工具栏
@@ -394,6 +432,8 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
      0.3.14 起收到 `ExitGame` 会显示不可被其他状态覆盖的退出确认卡片并暂停输入/释放鼠标锁定，
      点击「退出游戏」后按现有停止流程关闭窗口并回到启动器；`ClipBoardCopy` 等剪贴板请求写入
      系统剪贴板但日志只记录结果、不记录内容；`ServerMessage` 的三个字段清洗后去重记日志。
+     0.3.15 起画质面板内有「画质增强 Beta」本地 WebGL2 超分开关（需云端 `qualityEnhancement=1`
+     且支持 WebGL2，失败自动回退原画）。
    - 等待画面超过 1.5/5/12/25 秒时会记录连接状态、候选对、视频/音频 RTP 与解码统计，并给出
      卡在 ICE、DTLS/RTP、解码还是 `<video>` 自动播放的提示；12 秒后覆盖层也会显示原因摘要。
    - 每 5 秒汇总一次最近发送的键鼠包数/字节数、云端光标/鼠标锁定状态与 Esc/Alt 透传，便于排查
@@ -489,7 +529,8 @@ CLI 的 `wallet`、`nodes`、`start --dry-run` 只做接口/参数检查；`star
 本地 `ffplay`/`ffmpeg` 播放，且没有键鼠/手柄输入，仅适合定位登录、下发、信令、流媒体问题。
 CLI 的诊断解析器（`src/protocol.mjs`）仍保留较旧的命令集合与流程，**不包含** 0.3.13 的重连、
 `GameRestart` 等待、`NoInputNotify` 保活、手柄、Fe `6125` 本地日志以及 0.3.14 的 `ClipBoardCopy`
-剪贴板写入、`ExitGame` 退出确认与 `ServerMessage` 结构化日志等 GUI 新功能；这些行为只在
+剪贴板写入、`ExitGame` 退出确认、`ServerMessage` 结构化日志和 0.3.15 的画质增强 Beta 本地 WebGL2
+超分等 GUI 新功能；这些行为只在
 桌面 GUI 渲染进程与浏览器安全模块中实现。CLI 的
 默认会话文件是它所在程序目录下的 `data\session.json`（与同一目录的 GUI 共用）；独立解包的 CLI
 zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`。Windows CLI 免安装包
@@ -524,11 +565,13 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 - 角色隔离：启动器窗口与游戏窗口共用同一页面但 URL 角色不同（`?role=launcher` / `?role=game`），
   主进程所有 IPC 都校验 `event.sender`、主 frame 与角色；启动器只能调用登录/导入/时长/设置/
   启动/取消/停止请求，`game:get-bootstrap`、`game:get-login-bridge`、`game:report-status`、
-  `game:notify-closed`、`game:write-clipboard` 等只接受游戏窗口。游戏窗口创建后移除菜单
+  `game:report-quality`、`game:report-fps`、`game:report-super-resolution`、`game:notify-closed`、
+  `game:write-clipboard` 等只接受游戏窗口。游戏窗口创建后移除菜单
   （`removeMenu`/`setMenu(null)`），避免 Alt/Esc 被 Electron 菜单消费。主进程全局也移除了应用菜单。
   `game:write-clipboard` 只写入纯文本、拒绝空值/超过 1 MiB 的内容，主进程与渲染进程都不把剪贴板
   文本写入日志；游戏发给云端的剪贴板/退出/服务器消息日志只包含来源、字段长度或清洗后的
-  `ServerMessage` 三字段，不记录 `CopyText` 原文。
+  `ServerMessage` 三字段，不记录 `CopyText` 原文。画质增强 Beta 的检测日志只写
+  `qualityEnhancement` 是否允许与 WebGL2/本地超分是否可用的布尔状态，不记录 `sdkData` 原文。
 - 界面会话摘要只含 `updatedAt`、脱敏用户名、脱敏手机号；日志不打印 token、`cuid`、明文手机号。
   `data\logs\app.log` 在写入前会脱敏 JWT、`Authorization`/Cookie、token/cuid/phone/密码等字段
   值及疑似手机号；SDP/统计摘要不包含候选地址、ICE 用户名/密码或 DTLS 指纹。**游戏服务器 IP/端口
@@ -550,6 +593,26 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 
 ## 修复与版本记录
 
+- **0.3.15**：加入官方「画质增强 Beta」入口与本地 WebGL2 超分实现：
+  - **支持判定与实现范围**：新增 `src/super-resolution.mjs`：`getSuperResolutionSupport(sdkData, {webgl2})`
+    仅在 `sdkData.qualityEnhancement === 1`（严格数值）且 WebGL2 可用时返回可用；`FrameEnhancer` 使用 5-tap
+    高斯核（sigma 1.2）、sharpen 0.75、stride 1、阈值 2/255，通过叠加 `<canvas id="gameCanvas">` 与
+    `requestVideoFrameCallback`（回退 rAF）上传当前 `<video>` 帧并绘制亮度门控反锐化；原视频保持可见，
+    首帧成功后才显示不透明 canvas 覆盖原视频，上下文丢失/初始化或绘制失败立即隐藏 canvas 回退原画。
+    **官方 `srsrender-config` 远程配置在核对时
+    返回 404，未复刻官方加密 shader、解密流程与 colorEnhance 3/4 级配置**。
+  - **界面、同步与持久化**：启动器新增 `#optSuperResolution` 复选框并写入 `localStorage` 设置
+    `superResolution` 与启动 options（主进程 `normalizeGameOptions` 严格布尔归一化）；游戏窗口画质面板
+    内新增 `#stageSuperResSection`/`#btnSuperRes`，仅支持时显示，鼠标锁定期间禁用；`playing` 时按保存
+    偏好自动开启一次；手动切换经 `game:report-super-resolution`（仅游戏窗口、校验布尔 payload）→
+    `window:event {type:"game-super-resolution"}` 同步启动器复选框/设置；运行时失败会关闭并报告 false、
+    清除保存偏好并记录回退原画；`teardownConnection` 停止渲染并重置运行状态，重连画面恢复后按偏好重新开启。
+  - **测试与文档**：新增 `test/super-resolution.test.mjs`（官方支持门禁、严格布尔、高斯核、shader 自包含、
+    假 WebGL2 的启动/绘制/停止/上下文丢失/失败回退），`gui-package` 增加对应 UI/IPC/生命周期静态断言；
+    版本与发布说明更新到 0.3.15。
+  - **未验证**：云端真实账号是否下发 `qualityEnhancement=1`、本地超分在真实游戏画面与真实显卡驱动上的
+    观感/性能、Win+Shift 释放后的面板交互与重连后自动恢复仅经离线单测/静态断言，**尚未实机确认**；
+    CI 不测试 GPU/WebGL2 实际渲染。
 - **0.3.14**：按官方 5.15.2 SDK 与当前网页前端静态核对补充宿主消息处理：
   - **剪贴板写入**：`src/browser-protocol.mjs` 新增 `parseGameMessageJson` 并解析 `ClipBoardCopy`
     的 UTF-8 JSON `{CopyText}`；新增 `ClipBoard`（`arg`）、`OnOthers` 子类型 `clipboard`
@@ -661,7 +724,7 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
     8000/2000 kbps，约 24MB/分钟）；游戏内面板调用 `setBitrateRange(lower, upper)` 时 SDK 在
     已打开的 DataChannel 依次发送 `ResetVideoBitrate(upper)` → `autoBitrateAdjust(lower)`，
     不重连、不重建 PeerConnection，也不重发 FPS/分辨率。`画质增强 Beta` 是另一项云端/客户端
-    超分能力，未实现。
+    超分能力，0.3.10 时未实现（0.3.15 已加入本地 WebGL2 版，见上文）。
   - **默认超清 + 旧设置迁移**：`src/constants.mjs` 为 `WELINK.launch.bitRateGears` 补充官方
     标签/预计流量并把 `defaultBitRateGear` 改为 1；新增 `src/quality.mjs` 提供档位校验/信息、
     `buildQualitySwitchPackets` 与 `migrateLegacyBitrateGear`。启动器 `#optBitrateGear` 改为
@@ -963,10 +1026,13 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
    震动效果、热插拔或协议切换行为（仅由离线单测覆盖）。0.3.14 新增 `ClipBoardCopy`/`ClipBoard`/
    `OnOthers clipboard`/`ARM_CLIP_DATA0` 剪贴板写入、`ExitGame` 退出确认卡片与 `ServerMessage`
    日志，但真实游戏何时发送这些消息、系统剪贴板是否可写、退出确认后游戏侧是否正常结束均**未实机验证**；
-   `OnAuthResult`/`ginput_level` 因官方 SDK 当前未定义语义，仍只做安全去重日志。
+   `OnAuthResult`/`ginput_level` 因官方 SDK 当前未定义语义，仍只做安全去重日志。0.3.15 的画质增强 Beta
+   本地 WebGL2 超分仅在离线单测/静态断言中覆盖，真实账号 `qualityEnhancement=1` 下发、GPU 渲染效果与
+   性能、游戏内切换及重连自动恢复均**未实机验证**；官方远程 shader/colorEnhance 配置不可得，未实现。
 7. **功能范围**：0.3.13 已实现连接恢复/线路轮换、`authV2`+`auth` 恢复握手、`GameRestart` 等待、
    `NoInputNotify` 自动保活、手柄与本地 Fe `6125` 日志；0.3.14 增加剪贴板写入、`ExitGame` 退出确认
-   与 `ServerMessage` 日志。上述均为静态还原与离线测试，**真实账号/真实网络/真实外设下尚未实测**；
+   与 `ServerMessage` 日志；0.3.15 增加画质增强 Beta 本地 WebGL2 超分。上述均为静态还原与离线测试，
+   **真实账号/真实网络/真实外设下尚未实测**；
    `keepLive` 仍按官方无回包处理（仅去重日志）；剪贴板日志永不记录文本内容，本版也不读取系统
    剪贴板；Fe 统计只在本地 `app.log` 输出，**不上报云端、不做任何外部统计上传**；没有移动端/
    触摸输入。收到云端 `exit` 后按版本记录并回到启动器或停止。
@@ -1016,7 +1082,11 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   0.3.14 在 `browser-protocol` 增补 `parseGameMessageJson`、`ServerMessage` 三字段清洗截断、
   `ClipBoard`、`OnOthers clipboard` 与 `ARM_CLIP_DATA0` 原文解析用例；`gui-package` 增补
   `game:write-clipboard` 通道与角色门禁/长度上限/不记录内容、剪贴板来源、`ExitGame` 确认与
-  输入/鼠标锁定/覆盖层守卫、`ServerMessage` 结构化日志的静态断言。**不访问任何线上接口**。
+  输入/鼠标锁定/覆盖层守卫、`ServerMessage` 结构化日志的静态断言。0.3.15 新增
+  `super-resolution`（支持矩阵、严格布尔、5-tap 高斯核归一化/对称性、shader 自包含与 uniform、
+  `FrameEnhancer` 假 WebGL2 绘制/停止/上下文丢失/失败回退），`gui-package` 增补叠加 canvas/CSS、
+  启动器复选框与设置读写、本地检测日志不泄漏 sdkData、自动开启/手动切换/锁定禁用/失败回退/重连
+  清理、`game:report-super-resolution` 角色门禁与启动器同步的静态断言。**不访问任何线上接口**。
 - `.github/workflows/direct-stream.yml`：`ubuntu-latest` + Node 24，安装依赖、`node --check`
   语法检查（含 `src/window-layout.mjs`、`src/server-label.mjs` 与测试）、`npm test`。
 - `.github/workflows/direct-stream-build.yml`：`windows-latest` + Node 24，安装依赖并运行离线测试；

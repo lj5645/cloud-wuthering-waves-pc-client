@@ -60,6 +60,7 @@ test("GUI files, icons and imports are present", () => {
     "src/window-layout.mjs",
     "src/server-label.mjs",
     "src/quality.mjs",
+    "src/super-resolution.mjs",
     "native/MouseLock.cs",
   ]) {
     assert.ok(exists(file), `missing ${file}`);
@@ -1155,4 +1156,189 @@ test("official ExitGame, clipboard, and ServerMessage handling stays bounded and
   assert.doesNotMatch(clipHandler, /appendAppLog|console\.log|payload\.text\s*[,)]/);
   assert.match(main, /"writeClipboardText",/);
   assert.match(preload, /writeClipboardText: \(text\) => invoke\("game:write-clipboard", \{ text \}\)/);
+});
+
+test("画质增强 Beta uses official support gating, local WebGL2 overlay and launcher sync", () => {
+  const html = read("gui/index.html");
+  const css = read("gui/style.css");
+  const renderer = read("gui/renderer.mjs");
+  const main = read("gui/main.mjs");
+  const preload = read("gui/preload.cjs");
+
+  // Canvas overlay sits directly above the video; the raw video remains the
+  // input/audio source and is restored immediately when enhancement stops or
+  // fails.
+  const stageVideo = html.slice(
+    html.indexOf('<div id="videoStage"'),
+    html.indexOf('<div class="stage-toolbar">'),
+  );
+  assert.match(stageVideo, /<video id="gameVideo"[^>]*><\/video>\s*<canvas id="gameCanvas" hidden aria-hidden="true"><\/canvas>/);
+  // Canvas is an opaque overlay above the still-playing video; do not hide the
+  // underlying video (keeps requestVideoFrameCallback frames flowing).
+  assert.match(css, /#gameVideo\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?object-fit:\s*contain;/);
+  assert.doesNotMatch(css, /#gameVideo\.super-resolution-active/);
+  assert.match(css, /#gameCanvas\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?object-fit:\s*contain;[\s\S]*?pointer-events:\s*none;/);
+  assert.match(css, /\.stage-super-res-section\s*\{/);
+  assert.match(css, /\.stage-super-res-divider\s*\{/);
+
+  // Launcher setting is saved with the existing video options and the
+  // in-game toggle lives in the quality panel with a beta label/hint.
+  assert.match(html, /<input id="optSuperResolution" type="checkbox">/);
+  assert.match(html, /画质增强 Beta（本地 WebGL2 超分，需云端下发 qualityEnhancement=1 且显卡支持 WebGL2）/);
+  const qualityPanel = html.slice(
+    html.indexOf('id="stageQualityPanel"'),
+    html.indexOf('id="stageFps"'),
+  );
+  assert.match(qualityPanel, /id="stageSuperResSection"[^>]*hidden>/);
+  assert.match(qualityPanel, /id="btnSuperRes"[^>]*aria-pressed="false"[^>]*disabled>/);
+  assert.match(qualityPanel, /id="superResLabel"/);
+  assert.match(qualityPanel, /id="superResDetail"/);
+  assert.match(qualityPanel, /qualityEnhancement=1/);
+  assert.match(qualityPanel, /自动回退原画/);
+
+  // Renderer imports and settings persistence.
+  const rendererImports = renderer.slice(0, renderer.indexOf('from "../src/browser-protocol.mjs"'));
+  for (const name of [
+    "FrameEnhancer",
+    "SUPER_RESOLUTION_LABEL",
+    "getSuperResolutionSupport",
+    "normalizeSuperResolutionEnabled",
+  ]) {
+    assert.match(rendererImports, new RegExp(`\\b${name}\\b`), `renderer missing ${name}`);
+  }
+  assert.match(rendererImports, /from "\.\.\/src\/super-resolution\.mjs"/);
+  const saveSettings = renderer.slice(renderer.indexOf("function saveSettings"), renderer.indexOf("function readSettings"));
+  const readSettings = renderer.slice(renderer.indexOf("function readSettings"), renderer.indexOf("// Login/import inputs"));
+  assert.match(saveSettings, /superResolution: normalizeSuperResolutionEnabled\(ui\.optSuperResolution\.checked\)/);
+  assert.match(readSettings, /superResolution: normalizeSuperResolutionEnabled\(ui\.optSuperResolution\.checked\)/);
+  assert.match(renderer, /if \(typeof raw\.superResolution === "boolean"\)\s*\{\s*ui\.optSuperResolution\.checked = normalizeSuperResolutionEnabled\(raw\.superResolution\);\s*\}/);
+  assert.match(renderer, /ui\.optSyncRegionModel,\s*ui\.optSuperResolution,\s*\]\.filter\(Boolean\)/);
+
+  // Support detection mirrors official qualityEnhancement === 1 + WebGL2 and
+  // logs only booleans (never raw sdkData).
+  assert.match(renderer, /function detectWebGl2Support\(\)/);
+  assert.match(renderer, /getContext\("webgl2"\)/);
+  assert.match(renderer, /gl instanceof WebGL2RenderingContext/);
+  assert.match(renderer, /WEBGL_lose_context/);
+  assert.match(renderer, /getSuperResolutionSupport\(sdkData, \{\s*webgl2: detectWebGl2Support\(\),\s*\}\)/);
+  assert.match(renderer, /superResolutionEligible: superResolutionSupport\.eligible/);
+  assert.match(renderer, /superResolutionWebgl2: superResolutionSupport\.webgl2/);
+  assert.match(renderer, /superResolutionSupported: superResolutionSupport\.supported/);
+  assert.match(renderer, /画质增强 Beta 检测：云端 qualityEnhancement=/);
+  assert.doesNotMatch(renderer, /画质增强 Beta 检测[\s\S]{0,200}(?:sdkData|token|cuid)/);
+
+  // Runtime lifecycle: auto-enable saved preference on playing, disable on
+  // teardown/cleanup/failure and fall back to raw video.
+  const playing = renderer.slice(
+    renderer.indexOf('ui.gameVideo.addEventListener("playing"'),
+    renderer.indexOf('ui.gameVideo.addEventListener("loadedmetadata"'),
+  );
+  assert.match(playing, /applySuperResolutionOnPlaying\(rt\);/);
+  const teardown = renderer.slice(
+    renderer.indexOf("function teardownConnection"),
+    renderer.indexOf("function closeRuntime"),
+  );
+  assert.match(teardown, /stopSuperResolutionRenderer\(\);/);
+  assert.match(teardown, /rt\.superResolutionEnabled = false;/);
+  assert.match(teardown, /rt\.superResolutionAutoTried = false;/);
+  const cleanup = renderer.slice(
+    renderer.indexOf("function cleanupStageUi"),
+    renderer.indexOf("// Runtime lifecycle"),
+  );
+  assert.match(cleanup, /stopSuperResolutionRenderer\(\);/);
+  assert.match(cleanup, /resetSuperResolutionUi\(\);/);
+  const beforeUnload = renderer.slice(
+    renderer.indexOf('window.addEventListener("beforeunload"'),
+    renderer.indexOf("async function smokeWebrtcProbe"),
+  );
+  assert.match(beforeUnload, /stopSuperResolutionRenderer\(\);/);
+
+  const enableFn = renderer.slice(
+    renderer.indexOf("function enableSuperResolution"),
+    renderer.indexOf("function disableSuperResolution"),
+  );
+  assert.match(enableFn, /if \(!rt\.superResolutionSupported\)/);
+  assert.match(enableFn, /if \(!rt\.videoPlaying\)/);
+  assert.match(enableFn, /const enhancer = getSuperResolutionEnhancer\(\);/);
+  assert.match(enableFn, /if \(!enhancer\.start\(\)\)/);
+  assert.match(enableFn, /handleSuperResolutionRuntimeFailure\(rt, enhancer\.lastError \|\| "WebGL2 初始化失败"\)/);
+  assert.match(enableFn, /logLine\([\s\S]*?SuperResolutionLabel|logLine\([\s\S]*?SUPER_RESOLUTION_LABEL/);
+  assert.match(enableFn, /reportGameSuperResolution\(true\);/);
+  const disableFn = renderer.slice(
+    renderer.indexOf("function disableSuperResolution"),
+    renderer.indexOf("function applySuperResolutionOnPlaying"),
+  );
+  assert.match(disableFn, /stopSuperResolutionRenderer\(\);/);
+  assert.match(disableFn, /rt\.superResolutionEnabled = false;/);
+  assert.match(disableFn, /reportGameSuperResolution\(false\);/);
+  const autoFn = renderer.slice(
+    renderer.indexOf("function applySuperResolutionOnPlaying"),
+    renderer.indexOf("function toggleSuperResolution"),
+  );
+  assert.match(autoFn, /if \(!state\.superResolutionPreference \|\| rt\.superResolutionAutoTried\)/);
+  assert.match(autoFn, /rt\.superResolutionAutoTried = true;/);
+  assert.match(autoFn, /enableSuperResolution\(rt, \{ persist: false \}\);/);
+  const failureFn = renderer.slice(
+    renderer.indexOf("function handleSuperResolutionRuntimeFailure"),
+    renderer.indexOf("function updateQualityUi"),
+  );
+  assert.match(failureFn, /rt\.superResolutionSupported = false;/);
+  assert.match(failureFn, /state\.superResolutionPreference = false;/);
+  assert.match(failureFn, /saveSettings\(\);/);
+  assert.match(failureFn, /回退原画/);
+  assert.match(failureFn, /reportGameSuperResolution\(false\);/);
+  assert.match(renderer, /if \(rt\.superResolutionEnabled\) parts\.push\("画质增强开启"\)/);
+  assert.match(renderer, /updateSuperResolutionUi\(rt\);\s*\n\s*if \(!isGameRole \|\| !ui\.stageQuality\) return;/);
+  assert.match(renderer, /if \(!isLiveControlAvailable\(rt\) \|\| !rt\.superResolutionSupported\)/);
+  assert.match(renderer, /ui\.btnSuperRes\.disabled = locked;/);
+  assert.match(renderer, /ui\.btnSuperRes\.classList\.toggle\("active", enabled\)/);
+  assert.match(renderer, /ui\.btnSuperRes\.setAttribute\("aria-pressed", enabled \? "true" : "false"\)/);
+  assert.match(renderer, /if \(ui\.btnSuperRes\) ui\.btnSuperRes\.addEventListener\("click", toggleSuperResolution\)/);
+  assert.match(renderer, /if \(isRelativeMouseMode\(rt\)\) return;\s*blurStageUiFocus\(\);\s*if \(rt\.superResolutionEnabled\) disableSuperResolution\(rt\);\s*else enableSuperResolution\(rt\);\s*refreshStageStatus\(rt\);/);
+
+  // Game -> main -> launcher sync and launch options.
+  assert.match(renderer, /function reportGameSuperResolution\(enabled\)/);
+  assert.match(renderer, /api\.reportGameSuperResolution\(\{\s*enabled: normalizeSuperResolutionEnabled\(enabled\),\s*\}\)/);
+  assert.match(renderer, /if \(payload\.type === "game-super-resolution"\)\s*\{\s*applyLauncherGameSuperResolution\(payload\.enabled\);/);
+  const launcherSuper = renderer.slice(
+    renderer.indexOf("function applyLauncherGameSuperResolution"),
+    renderer.indexOf("function applyLauncherGameStatus"),
+  );
+  assert.match(launcherSuper, /ui\.optSuperResolution\.checked = next;/);
+  assert.match(launcherSuper, /state\.superResolutionPreference = next;/);
+  assert.match(launcherSuper, /saveSettings\(\);/);
+  assert.match(renderer, /state\.superResolutionPreference = normalizeSuperResolutionEnabled\(options\.superResolution\);/);
+  assert.match(renderer, /ui\.optSuperResolution\.checked = state\.superResolutionPreference;/);
+  assert.match(renderer, /state\.superResolutionPreference = normalizeSuperResolutionEnabled\(\s*ui\.optSuperResolution\?\.checked,\s*\);/);
+
+  const uiReadyStart = renderer.indexOf("uiReady: Boolean(");
+  const uiReady = renderer.slice(
+    uiReadyStart,
+    renderer.indexOf("window.__wuwaReady = true", uiReadyStart),
+  );
+  for (const id of [
+    "gameCanvas",
+    "optSuperResolution",
+    "stageSuperResSection",
+    "btnSuperRes",
+    "superResLabel",
+    "superResDetail",
+  ]) {
+    assert.match(uiReady, new RegExp(`ui\\.${id}\\b`), `uiReady missing ${id}`);
+  }
+
+  assert.match(main, /superResolution: source\.superResolution === true,/);
+  assert.match(main, /superResolution=\$\{options\.superResolution \? 1 : 0\}/);
+  const reportHandler = main.slice(
+    main.indexOf('ipcMain.handle("game:report-super-resolution"'),
+    main.indexOf('ipcMain.handle("game:write-clipboard"'),
+  );
+  assert.match(reportHandler, /if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);/);
+  assert.match(reportHandler, /typeof payload\?\.enabled !== "boolean"/);
+  assert.match(reportHandler, /const enabled = payload\.enabled === true;/);
+  assert.match(reportHandler, /activeGameSession\.options\.superResolution = enabled;/);
+  assert.match(reportHandler, /sendWindowEvent\(launcherWindow, "window:event", \{ type: "game-super-resolution", enabled \}\);/);
+  assert.match(reportHandler, /return \{ ok: true, enabled \};/);
+  assert.match(main, /"reportGameSuperResolution",/);
+  assert.match(preload, /reportGameSuperResolution: \(payload\) => invoke\("game:report-super-resolution", payload\)/);
 });

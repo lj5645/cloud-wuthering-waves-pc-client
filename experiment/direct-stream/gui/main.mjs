@@ -407,6 +407,7 @@ function normalizeGameOptions(input) {
     payType,
     regionModel,
     syncRegionModel: source.syncRegionModel !== false,
+    superResolution: source.superResolution === true,
   };
 }
 
@@ -1031,6 +1032,26 @@ function registerIpc() {
     }
   });
 
+  // In-game 画质增强 Beta toggle reports back so the launcher checkbox and
+  // saved settings follow it; runtime failures also report false (fallback).
+  ipcMain.handle("game:report-super-resolution", (event, payload) => {
+    try {
+      if (!isGameAppFrame(event)) return forbiddenError();
+      if (typeof payload?.enabled !== "boolean") {
+        return { ok: false, error: { kind: "invalid_state", message: "无效的画质增强状态" } };
+      }
+      const enabled = payload.enabled === true;
+      if (activeGameSession?.options) activeGameSession.options.superResolution = enabled;
+      if (launcherWindow && !launcherWindow.isDestroyed()) {
+        sendWindowEvent(launcherWindow, "window:event", { type: "game-super-resolution", enabled });
+      }
+      appendAppLog("game", `游戏窗口报告画质增强 Beta 已${enabled ? "开启" : "关闭"}`);
+      return { ok: true, enabled };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
   // Official game -> host clipboard requests (ClipBoardCopy / ClipBoard /
   // OnOthers clipboard / ARM_CLIP_DATA0): only the game window may write
   // plain text to the OS clipboard, and the text is never logged.
@@ -1254,7 +1275,7 @@ function registerIpc() {
       const options = normalizeGameOptions(payload?.options);
       appendAppLog(
         "main",
-        `请求启动：${options.width}x${options.height}@${options.fps}fps bitrateGear=${options.bitrateGear} payType=${options.payType} regionModel=${options.regionModel}`,
+        `请求启动：${options.width}x${options.height}@${options.fps}fps bitrateGear=${options.bitrateGear} payType=${options.payType} regionModel=${options.regionModel} superResolution=${options.superResolution ? 1 : 0}`,
       );
       const session = requireSession();
       const prepared = await prepareGame({
@@ -1690,6 +1711,7 @@ async function runSmokeTest(win, file) {
       "reportGameStatus",
       "reportGameQuality",
       "reportGameFps",
+      "reportGameSuperResolution",
       "writeClipboardText",
       "notifyGameClosed",
       "focusGameWindow",

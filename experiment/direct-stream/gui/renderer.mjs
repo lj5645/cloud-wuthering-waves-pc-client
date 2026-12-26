@@ -15,6 +15,12 @@ import {
   normalizeFps,
 } from "../src/quality.mjs";
 import {
+  SUPER_RESOLUTION_LABEL,
+  FrameEnhancer,
+  getSuperResolutionSupport,
+  normalizeSuperResolutionEnabled,
+} from "../src/super-resolution.mjs";
+import {
   buildAuthCmdBytes,
   buildAuthV2CmdBytes,
   buildAutoBitrateAdjustCmdBytes,
@@ -164,6 +170,7 @@ const ui = {
   optPayType: $("optPayType"),
   optRegionModel: $("optRegionModel"),
   optSyncRegionModel: $("optSyncRegionModel"),
+  optSuperResolution: $("optSuperResolution"),
   btnStart: $("btnStart"),
   launcherStartProgress: $("launcherStartProgress"),
   launcherProgressTitle: $("launcherProgressTitle"),
@@ -176,6 +183,7 @@ const ui = {
   stagePanel: $("stagePanel"),
   videoStage: $("videoStage"),
   gameVideo: $("gameVideo"),
+  gameCanvas: $("gameCanvas"),
   gameAudio: $("gameAudio"),
   stageOverlay: $("stageOverlay"),
   stageSpinner: $("stageSpinner"),
@@ -192,6 +200,10 @@ const ui = {
   stageQualityPanel: $("stageQualityPanel"),
   btnQualityGear1: $("btnQualityGear1"),
   btnQualityGear2: $("btnQualityGear2"),
+  stageSuperResSection: $("stageSuperResSection"),
+  btnSuperRes: $("btnSuperRes"),
+  superResLabel: $("superResLabel"),
+  superResDetail: $("superResDetail"),
   stageFps: $("stageFps"),
   btnFpsToggle: $("btnFpsToggle"),
   stageFpsPanel: $("stageFpsPanel"),
@@ -217,6 +229,7 @@ const state = {
   mouseLockSupported: true,
   mouseLockAnnounced: false,
   mouseLockErrorLogged: false,
+  superResolutionPreference: false,
 };
 
 let runtime = null;
@@ -371,6 +384,9 @@ function loadSettings() {
     if (typeof raw.syncRegionModel === "boolean") {
       ui.optSyncRegionModel.checked = raw.syncRegionModel;
     }
+    if (typeof raw.superResolution === "boolean") {
+      ui.optSuperResolution.checked = normalizeSuperResolutionEnabled(raw.superResolution);
+    }
     // <=0.3.9 saved gear 2 (均衡) by default; migrate that old default to
     // gear 1 (超清) once, then mark the stored settings as schema v2.
     const migratedGear = migrateLegacyBitrateGear(raw);
@@ -395,7 +411,11 @@ function saveSettings() {
         payType: ui.optPayType.value,
         regionModel: Number(ui.optRegionModel.value),
         syncRegionModel: ui.optSyncRegionModel.checked,
+        superResolution: normalizeSuperResolutionEnabled(ui.optSuperResolution.checked),
       }),
+    );
+    state.superResolutionPreference = normalizeSuperResolutionEnabled(
+      ui.optSuperResolution.checked,
     );
   } catch {
     // ignore storage errors
@@ -412,6 +432,7 @@ function readSettings() {
     payType: ui.optPayType.value,
     regionModel: Number(ui.optRegionModel.value),
     syncRegionModel: Boolean(ui.optSyncRegionModel.checked),
+    superResolution: normalizeSuperResolutionEnabled(ui.optSuperResolution.checked),
   };
 }
 
@@ -480,6 +501,7 @@ function settingsControls() {
     ui.optPayType,
     ui.optRegionModel,
     ui.optSyncRegionModel,
+    ui.optSuperResolution,
   ].filter(Boolean);
 }
 
@@ -829,6 +851,10 @@ function handleWindowEvent(payload) {
     applyLauncherGameFps(payload.fps);
     return;
   }
+  if (payload.type === "game-super-resolution") {
+    applyLauncherGameSuperResolution(payload.enabled);
+    return;
+  }
   if (payload.type === "game-status") {
     applyLauncherGameStatus(payload.phase, payload.message);
     return;
@@ -852,6 +878,14 @@ function applyLauncherGameFps(fps) {
   ui.optFps.value = String(info.fps);
   saveSettings();
   logLine(`[游戏窗口] 帧率已同步为 ${info.label}（已保存到启动器设置）`);
+}
+
+function applyLauncherGameSuperResolution(enabled) {
+  const next = normalizeSuperResolutionEnabled(enabled);
+  if (ui.optSuperResolution) ui.optSuperResolution.checked = next;
+  state.superResolutionPreference = next;
+  saveSettings();
+  logLine(`[游戏窗口] ${SUPER_RESOLUTION_LABEL}已同步为${next ? "开启" : "关闭"}（已保存到启动器设置）`);
 }
 
 function applyLauncherGameStatus(phase, message) {
@@ -1064,6 +1098,7 @@ function refreshStageStatus(rt) {
     parts.push(`画质 ${quality.label}`);
     parts.push(`帧率 ${getFpsInfo(rt.options?.fps ?? state.currentOptions?.fps).label}`);
   }
+  if (rt.superResolutionEnabled) parts.push("画质增强开启");
   if (!rt.dcOpen) parts.push("等待数据通道");
   else if (rt.cursorStatus === "show") parts.push("游戏显示光标");
   else if (rt.cursorStatus === "hide") {
@@ -1107,6 +1142,221 @@ function closeFpsPanel() {
   if (ui.btnFpsToggle) ui.btnFpsToggle.setAttribute("aria-expanded", "false");
 }
 
+// ---------------------------------------------------------------------------
+// 画质增强 Beta (local WebGL2 super-resolution)
+// ---------------------------------------------------------------------------
+
+let superResolutionEnhancer = null;
+let webgl2SupportCache = null;
+
+function detectWebGl2Support() {
+  if (webgl2SupportCache !== null) return webgl2SupportCache;
+  let supported = false;
+  try {
+    const probe = document.createElement("canvas");
+    const gl = probe.getContext("webgl2");
+    supported =
+      Boolean(gl) &&
+      typeof WebGL2RenderingContext !== "undefined" &&
+      gl instanceof WebGL2RenderingContext;
+    if (gl && typeof gl.getExtension === "function") {
+      const loseContext = gl.getExtension("WEBGL_lose_context");
+      if (loseContext && typeof loseContext.loseContext === "function") {
+        loseContext.loseContext();
+      }
+    }
+  } catch {
+    supported = false;
+  }
+  webgl2SupportCache = supported;
+  return supported;
+}
+
+function getSuperResolutionEnhancer() {
+  if (superResolutionEnhancer) return superResolutionEnhancer;
+  superResolutionEnhancer = new FrameEnhancer({
+    video: ui.gameVideo,
+    canvas: ui.gameCanvas,
+    onError: (reason) => {
+      const rt = runtime;
+      if (rt && !rt.closed) {
+        handleSuperResolutionRuntimeFailure(rt, reason);
+      } else {
+        stopSuperResolutionRenderer();
+        resetSuperResolutionUi();
+      }
+    },
+  });
+  return superResolutionEnhancer;
+}
+
+function stopSuperResolutionRenderer() {
+  try {
+    if (superResolutionEnhancer) superResolutionEnhancer.stop();
+  } catch {
+    // ignore cleanup errors
+  }
+  if (ui.gameCanvas) ui.gameCanvas.hidden = true;
+}
+
+function resetSuperResolutionUi() {
+  if (ui.stageSuperResSection) {
+    ui.stageSuperResSection.hidden = true;
+    ui.stageSuperResSection.classList.remove("mouse-locked");
+  }
+  if (ui.btnSuperRes) {
+    ui.btnSuperRes.disabled = true;
+    ui.btnSuperRes.classList.remove("active");
+    ui.btnSuperRes.setAttribute("aria-pressed", "false");
+  }
+  if (ui.superResLabel) ui.superResLabel.textContent = `${SUPER_RESOLUTION_LABEL}：关闭`;
+  if (ui.superResDetail) ui.superResDetail.textContent = "本地 WebGL2 锐化 · 不改变云端码率";
+}
+
+function updateSuperResolutionUi(rt) {
+  if (!isGameRole || !ui.stageSuperResSection) return;
+  if (!isLiveControlAvailable(rt) || !rt.superResolutionSupported) {
+    ui.stageSuperResSection.hidden = true;
+    ui.stageSuperResSection.classList.remove("mouse-locked");
+    return;
+  }
+  const locked = isRelativeMouseMode(rt);
+  const enabled = Boolean(rt.superResolutionEnabled);
+  ui.stageSuperResSection.hidden = false;
+  ui.stageSuperResSection.classList.toggle("mouse-locked", locked);
+  if (ui.btnSuperRes) {
+    ui.btnSuperRes.disabled = locked;
+    ui.btnSuperRes.classList.toggle("active", enabled);
+    ui.btnSuperRes.setAttribute("aria-pressed", enabled ? "true" : "false");
+    ui.btnSuperRes.title =
+      `${enabled ? "关闭" : "开启"}${SUPER_RESOLUTION_LABEL}（本地 WebGL2 超分，不改云端码率/帧率）。` +
+      "按 Win+Shift 释放鼠标后可切换";
+  }
+  if (ui.superResLabel) {
+    ui.superResLabel.textContent = `${SUPER_RESOLUTION_LABEL}：${enabled ? "开启" : "关闭"}`;
+  }
+  if (ui.superResDetail) {
+    ui.superResDetail.textContent = enabled
+      ? "已开启 · 本地 WebGL2 锐化（不改云端码率）"
+      : "本地 WebGL2 锐化 · 不改变云端码率";
+  }
+}
+
+function enableSuperResolution(rt, { persist = true } = {}) {
+  if (!isGameRole || !rt || rt.closed) return false;
+  if (!rt.superResolutionSupported) {
+    logLine(`${SUPER_RESOLUTION_LABEL}不可用：云端未允许 qualityEnhancement=1 或环境不支持 WebGL2`);
+    updateSuperResolutionUi(rt);
+    return false;
+  }
+  if (!rt.videoPlaying) {
+    updateSuperResolutionUi(rt);
+    return false;
+  }
+  const enhancer = getSuperResolutionEnhancer();
+  if (!enhancer.start()) {
+    if (rt.superResolutionSupported) {
+      handleSuperResolutionRuntimeFailure(rt, enhancer.lastError || "WebGL2 初始化失败");
+    }
+    updateSuperResolutionUi(rt);
+    return false;
+  }
+  const wasEnabled = Boolean(rt.superResolutionEnabled);
+  rt.superResolutionEnabled = true;
+  rt.superResolutionAutoTried = true;
+  if (persist) {
+    state.superResolutionPreference = true;
+    if (ui.optSuperResolution) ui.optSuperResolution.checked = true;
+    saveSettings();
+  }
+  if (!wasEnabled) {
+    logLine(
+      `已开启${SUPER_RESOLUTION_LABEL}：本地 WebGL2 锐化（云端 qualityEnhancement=1，不改变码率/帧率）`,
+    );
+    reportGameSuperResolution(true);
+  }
+  updateSuperResolutionUi(rt);
+  return true;
+}
+
+function disableSuperResolution(rt, { persist = true } = {}) {
+  const wasEnabled = Boolean(rt?.superResolutionEnabled);
+  stopSuperResolutionRenderer();
+  if (rt) {
+    rt.superResolutionEnabled = false;
+    rt.superResolutionAutoTried = true;
+  }
+  if (persist) {
+    state.superResolutionPreference = false;
+    if (ui.optSuperResolution) ui.optSuperResolution.checked = false;
+    saveSettings();
+  }
+  if (wasEnabled) {
+    logLine(`已关闭${SUPER_RESOLUTION_LABEL}：回退原画`);
+    reportGameSuperResolution(false);
+  }
+  if (rt) updateSuperResolutionUi(rt);
+  return true;
+}
+
+function applySuperResolutionOnPlaying(rt) {
+  if (!isGameRole || !rt || rt.closed) return;
+  if (!rt.superResolutionSupported) {
+    updateSuperResolutionUi(rt);
+    return;
+  }
+  if (rt.superResolutionEnabled) {
+    const enhancer = superResolutionEnhancer;
+    if (!enhancer || !enhancer.resume()) {
+      if (rt.superResolutionSupported) {
+        handleSuperResolutionRuntimeFailure(
+          rt,
+          enhancer?.lastError || "WebGL2 恢复失败",
+        );
+      }
+    }
+    updateSuperResolutionUi(rt);
+    return;
+  }
+  if (!state.superResolutionPreference || rt.superResolutionAutoTried) {
+    updateSuperResolutionUi(rt);
+    return;
+  }
+  rt.superResolutionAutoTried = true;
+  enableSuperResolution(rt, { persist: false });
+}
+
+function toggleSuperResolution() {
+  const rt = runtime;
+  if (!rt || rt.closed) return;
+  if (!isLiveControlAvailable(rt)) return;
+  if (isRelativeMouseMode(rt)) return;
+  blurStageUiFocus();
+  if (rt.superResolutionEnabled) disableSuperResolution(rt);
+  else enableSuperResolution(rt);
+  refreshStageStatus(rt);
+}
+
+function handleSuperResolutionRuntimeFailure(rt, reason) {
+  const safeReason = String(reason || "WebGL2 异常").slice(0, 160);
+  const wasEnabled = Boolean(rt?.superResolutionEnabled);
+  const hadSupport = Boolean(rt?.superResolutionSupported || wasEnabled);
+  stopSuperResolutionRenderer();
+  if (rt) {
+    rt.superResolutionEnabled = false;
+    rt.superResolutionSupported = false;
+    rt.superResolutionAutoTried = true;
+  }
+  state.superResolutionPreference = false;
+  if (ui.optSuperResolution) ui.optSuperResolution.checked = false;
+  saveSettings();
+  if (!hadSupport && !wasEnabled) return;
+  logLine(`${SUPER_RESOLUTION_LABEL}已自动关闭并回退原画：${safeReason}`);
+  reportGameSuperResolution(false);
+  if (rt && !rt.closed) refreshStageStatus(rt);
+  else resetSuperResolutionUi();
+}
+
 function isLiveControlAvailable(rt) {
   return Boolean(
     rt &&
@@ -1123,6 +1373,7 @@ function isLiveControlAvailable(rt) {
 }
 
 function updateQualityUi(rt, { closePanel = false } = {}) {
+  updateSuperResolutionUi(rt);
   if (!isGameRole || !ui.stageQuality) return;
   if (!isLiveControlAvailable(rt)) {
     ui.stageQuality.hidden = true;
@@ -1184,6 +1435,8 @@ function updateFpsUi(rt, { closePanel = false } = {}) {
 
 function cleanupStageUi() {
   resetMouseLockChord();
+  stopSuperResolutionRenderer();
+  resetSuperResolutionUi();
   try {
     ui.gameVideo.style.cursor = "";
   } catch {
@@ -1291,12 +1544,20 @@ function formatGsInfo(info) {
 }
 
 function createRuntime(options, sdkData, target, serverLabel = "") {
+  const superResolutionSupport = getSuperResolutionSupport(sdkData, {
+    webgl2: detectWebGl2Support(),
+  });
   return {
     options,
     sdkData,
     target,
     serverLabel: String(serverLabel || "云端游戏服务器").slice(0, 80),
     closed: false,
+    superResolutionEligible: superResolutionSupport.eligible,
+    superResolutionWebgl2: superResolutionSupport.webgl2,
+    superResolutionSupported: superResolutionSupport.supported,
+    superResolutionEnabled: false,
+    superResolutionAutoTried: false,
     connId: 0,
     pc: null,
     dc: null,
@@ -1898,6 +2159,9 @@ function teardownConnection(rt, { sendExit = false } = {}) {
   rt.resolutionRepeatSent = false;
   rt.playingStatsLogged = false;
   rt.videoPlaying = false;
+  stopSuperResolutionRenderer();
+  rt.superResolutionEnabled = false;
+  rt.superResolutionAutoTried = false;
   rt.videoTrack = null;
   rt.audioTrack = null;
   rt.lastStats = null;
@@ -2056,6 +2320,18 @@ function reportGameFps(fps) {
     if (pending && typeof pending.catch === "function") pending.catch(() => {});
   } catch {
     // fps reporting must never break gameplay
+  }
+}
+
+function reportGameSuperResolution(enabled) {
+  if (!isGameRole || !api || typeof api.reportGameSuperResolution !== "function") return;
+  try {
+    const pending = api.reportGameSuperResolution({
+      enabled: normalizeSuperResolutionEnabled(enabled),
+    });
+    if (pending && typeof pending.catch === "function") pending.catch(() => {});
+  } catch {
+    // super-resolution reporting must never break gameplay
   }
 }
 
@@ -4707,6 +4983,11 @@ async function connectBrowserStream(startResult, options) {
   reportGameStatus("connecting", `正在连接游戏服务器（${serverLabel}）`);
   refreshStageStatus(rt);
   logLine(
+    `画质增强 Beta 检测：云端 qualityEnhancement=${rt.superResolutionEligible ? "1（允许）" : "未允许"}，` +
+      `WebGL2=${rt.superResolutionWebgl2 ? "可用" : "不可用"}，` +
+      `本地超分=${rt.superResolutionSupported ? "可用" : "不可用"}`,
+  );
+  logLine(
     `云端已下发，目标服务器：${serverLabel}；` +
       `接收能力 video=${describeReceiverCodecs("video")} audio=${describeReceiverCodecs("audio")}`,
   );
@@ -5475,6 +5756,7 @@ function bindUiEvents() {
   ui.btnQualityToggle.addEventListener("click", toggleQualityPanel);
   ui.btnQualityGear1.addEventListener("click", () => selectQualityGear(1));
   ui.btnQualityGear2.addEventListener("click", () => selectQualityGear(2));
+  if (ui.btnSuperRes) ui.btnSuperRes.addEventListener("click", toggleSuperResolution);
   if (ui.btnFpsToggle) ui.btnFpsToggle.addEventListener("click", toggleFpsPanel);
   if (ui.btnFps30) ui.btnFps30.addEventListener("click", () => selectFps(30));
   if (ui.btnFps60) ui.btnFps60.addEventListener("click", () => selectFps(60));
@@ -5551,6 +5833,7 @@ function bindUiEvents() {
       );
     }
     maybeSendFirstFrameSetup(rt, "playing");
+    applySuperResolutionOnPlaying(rt);
     startGamepadLoop(rt);
     scheduleMouseLockRectSync();
     if (!rt.playingStatsLogged) {
@@ -5686,6 +5969,7 @@ function bindUiEvents() {
   window.addEventListener("beforeunload", () => {
     if (!isGameRole || gameExiting) return;
     gameExiting = true;
+    stopSuperResolutionRenderer();
     if (runtime) {
       try {
         closeRuntime(runtime, { sendExit: true });
@@ -5827,6 +6111,12 @@ function finishBoot(webrtcProbe = null) {
         ui.stageQualityPanel &&
         ui.btnQualityGear1 &&
         ui.btnQualityGear2 &&
+        ui.stageSuperResSection &&
+        ui.btnSuperRes &&
+        ui.superResLabel &&
+        ui.superResDetail &&
+        ui.gameCanvas &&
+        ui.optSuperResolution &&
         ui.stageFps &&
         ui.btnFpsToggle &&
         ui.stageFpsPanel &&
@@ -5899,6 +6189,8 @@ async function bootGameWindow() {
   const options =
     bootInfo.options && typeof bootInfo.options === "object" ? bootInfo.options : readSettings();
   state.currentOptions = options;
+  state.superResolutionPreference = normalizeSuperResolutionEnabled(options.superResolution);
+  if (ui.optSuperResolution) ui.optSuperResolution.checked = state.superResolutionPreference;
   const bootServerLabel =
     bootInfo.serverLabel ||
     formatServerLabel({
@@ -5928,6 +6220,9 @@ async function boot() {
   if (document.body) document.body.dataset.role = windowRole;
   bindUiEvents();
   loadSettings();
+  state.superResolutionPreference = normalizeSuperResolutionEnabled(
+    ui.optSuperResolution?.checked,
+  );
   renderPanels();
   renderWallet();
 
