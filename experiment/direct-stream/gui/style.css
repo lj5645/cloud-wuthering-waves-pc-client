@@ -645,3 +645,337 @@ main {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+/* ---------------------------------------------------------------------- */
+/* Window roles: launcher shows login/settings; game window shows only    */
+/* the stream stage.                                                      */
+/* ---------------------------------------------------------------------- */
+
+body[data-role="game"] {
+  background: #000;
+  overflow: hidden;
+}
+
+body[data-role="game"] .topbar {
+  display: none;
+}
+
+body[data-role="game"] main {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+body[data-role="game"] #booting,
+body[data-role="game"] #loginPanel,
+body[data-role="game"] #launcherPanel {
+  display: none !important;
+}
+
+body[data-role="launcher"] #stagePanel {
+  display: none !important;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Compact official-style H5 login card                                   */
+/* ---------------------------------------------------------------------- */
+
+.login-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 18px 0 8px;
+}
+
+.official-login-card {
+  width: min(376px, 100%);
+  background: #fff;
+  color: #2f2f2f;
+  border-radius: 4px;
+  padding: 28px 24px 20px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.38);
+  color-scheme: light;
+}
+
+.official-logo {
+  display: block;
+  width: 170px;
+  height: auto;
+  max-height: 54px;
+  object-fit: contain;
+  margin: 0 auto 20px;
+}
+
+.official-input-wrap {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 48px;
+  background: #f7f7f7;
+  border: 1px solid rgba(24, 24, 24, 0.1);
+  border-radius: 1px;
+  margin-bottom: 12px;
+  padding: 0 16px;
+  transition: border-color 0.15s;
+}
+
+.official-input-wrap:focus-within {
+  border-color: rgba(225, 187, 117, 0.9);
+}
+
+.official-input-wrap input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #333;
+  font-size: 14px;
+  font-family: inherit;
+}
+
+.official-input-wrap input::placeholder {
+  color: #b9b9b9;
+}
+
+.official-prefix {
+  color: #7e7e7e;
+  font-weight: 700;
+  font-size: 14px;
+  flex: none;
+}
+
+.official-wall {
+  width: 1px;
+  height: 16px;
+  background: #b9b9b9;
+  margin: 0 12px;
+  flex: none;
+}
+
+.official-code-row input {
+  width: calc(100% - 110px);
+  padding-right: 8px;
+}
+
+.official-code-btn {
+  flex: none;
+  min-width: 88px;
+  height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 4px;
+  background: #fff;
+  color: #e1bb75;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.15s, background 0.15s;
+}
+
+.official-code-btn:hover:not(:disabled) {
+  background: #faf3e6;
+}
+
+.official-code-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.official-inline-status {
+  margin: -4px 0 10px;
+  color: #b45309;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.official-agreement {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 2px 0 14px;
+  color: #333;
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.official-agreement input {
+  margin: 3px 0 0;
+  accent-color: #e1bb75;
+  flex: none;
+}
+
+.official-link {
+  color: #e1bb75;
+}
+
+.official-login-btn {
+  width: 100%;
+  height: 48px;
+  border: none;
+  border-radius: 2px;
+  background: #242424;
+  color: #faeed7;
+  font-size: 18px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s, opacity 0.15s;
+}
+
+.official-login-btn:hover:not(:disabled) {
+  background: #333;
+}
+
+.official-login-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.official-advanced {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid #ececec;
+  color: #7e7e7e;
+  font-size: 12px;
+}
+
+.official-advanced summary {
+  cursor: pointer;
+  color: #e1bb75;
+  font-size: 12px;
+  user-select: none;
+}
+
+.official-advanced-hint {
+  margin: 8px 0 0;
+  color: #7e7e7e;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.official-advanced code {
+  background: #f2f2f2;
+  color: #555;
+}
+
+.official-mini-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  color: #7e7e7e;
+  font-size: 11px;
+}
+
+.official-mini-field input,
+.official-import-text {
+  width: 100%;
+  background: #f7f7f7;
+  border: 1px solid rgba(24, 24, 24, 0.1);
+  border-radius: 1px;
+  padding: 8px 10px;
+  color: #333;
+  font-size: 12px;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  outline: none;
+}
+
+.official-mini-field input:focus,
+.official-import-text:focus {
+  border-color: rgba(225, 187, 117, 0.9);
+}
+
+.official-import-text {
+  margin-top: 8px;
+  resize: vertical;
+  min-height: 76px;
+}
+
+.official-import-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.official-small-btn {
+  border: none;
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: #297bff;
+  color: #fff;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.official-small-btn:hover:not(:disabled) {
+  background: #3d8bff;
+}
+
+.official-small-btn-ghost {
+  background: #f0f1f2;
+  color: #7e7e7e;
+}
+
+.official-small-btn-ghost:hover:not(:disabled) {
+  background: #e6e8ea;
+}
+
+.official-small-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.login-panel .privacy-note {
+  width: min(376px, 100%);
+  margin-top: 14px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Launcher progress / running state                                      */
+/* ---------------------------------------------------------------------- */
+
+.launcher-progress,
+.launcher-running {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #0d1521;
+}
+
+.launcher-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.launcher-progress-head strong {
+  font-size: 13px;
+}
+
+.launcher-progress .hint {
+  min-height: 19px;
+  word-break: break-word;
+}
+
+.launcher-game-status {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.launcher-running .row {
+  margin-bottom: 0;
+}

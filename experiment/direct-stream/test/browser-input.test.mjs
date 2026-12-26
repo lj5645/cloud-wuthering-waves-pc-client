@@ -275,6 +275,10 @@ test("resolveKeyCode prefers keyCode and falls back to event.code", () => {
   assert.equal(resolveKeyCode({ keyCode: 0, code: "Unknown", newKeyCode: 65 }), 65);
   assert.equal(resolveKeyCode({ keyCode: 0, code: "Unknown" }), 0);
   assert.equal(resolveKeyCode(null), 0);
+  assert.equal(resolveKeyCode({ key: "Escape", code: "Escape", keyCode: 27 }), 27);
+  assert.equal(resolveKeyCode({ keyCode: 0, code: "Escape" }), 27);
+  assert.equal(normalizeModifierKeyCode(resolveKeyCode({ key: "Alt", code: "AltLeft", keyCode: 18 }), "AltLeft"), 164);
+  assert.equal(normalizeModifierKeyCode(resolveKeyCode({ key: "Alt", code: "AltRight", keyCode: 18 }), "AltRight"), 165);
 });
 
 test("normalizeModifierKeyCode splits left/right modifiers", () => {

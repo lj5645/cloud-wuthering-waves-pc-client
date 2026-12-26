@@ -42,6 +42,7 @@ test("GUI files, icons and imports are present", () => {
     "gui/renderer.mjs",
     "gui/index.html",
     "gui/style.css",
+    "gui/assets/logo-pc.svg",
     "build/icon.ico",
     "build/icon.png",
     "src/browser-protocol.mjs",
@@ -50,6 +51,7 @@ test("GUI files, icons and imports are present", () => {
     "src/storage.mjs",
     "src/diagnostics.mjs",
     "src/log-sanitize.mjs",
+    "src/window-layout.mjs",
   ]) {
     assert.ok(exists(file), `missing ${file}`);
   }
@@ -61,6 +63,8 @@ test("GUI files, icons and imports are present", () => {
   assert.match(main, /setPermissionRequestHandler/);
   assert.match(main, /setPermissionCheckHandler/);
   assert.match(main, /wuwa:\/\/app\/gui\/index\.html/);
+  assert.match(main, /from "\.\.\/src\/window-layout\.mjs"/);
+  assert.match(main, /computeGameWindowLayout/);
 });
 
 test("data directory is stored beside the main program, not under the user profile", () => {
@@ -106,14 +110,28 @@ test("preload invoke/event channels are handled by the main process", () => {
   const sentFromPreload = matchAll(preload, /ipcRenderer\.send\("([^"]+)"/g);
   const handled = new Set(matchAll(main, /ipcMain\.handle\("([^"]+)"/g));
   const handledOn = new Set(matchAll(main, /ipcMain\.on\("([^"]+)"/g));
-  const sent = new Set(matchAll(main, /sendEvent\("([^"]+)"/g));
+  const sent = new Set(matchAll(main, /sendWindowEvent\([^,]+,\s*"([^"]+)"/g));
   assert.ok(invoked.length >= 10);
   assert.deepEqual(invoked.filter((channel) => !handled.has(channel)), []);
   assert.ok(listened.includes("game:event"));
   assert.ok(listened.includes("window:event"));
+  assert.ok(sent.has("game:event"));
+  assert.ok(sent.has("window:event"));
   assert.deepEqual(listened.filter((channel) => !sent.has(channel)), []);
   assert.ok(sentFromPreload.includes("app:log"));
+  assert.ok(sentFromPreload.includes("game:notify-closed"));
   assert.deepEqual(sentFromPreload.filter((channel) => !handledOn.has(channel)), []);
+  for (const channel of [
+    "game:get-bootstrap",
+    "game:report-status",
+    "game:focus-window",
+    "game:request-stop",
+    "game:cancel-start",
+    "window:set-fullscreen",
+  ]) {
+    assert.ok(handled.has(channel), `main must handle ${channel}`);
+  }
+  assert.ok(handledOn.has("game:notify-closed"));
 });
 
 test("runtime logs persist under data/logs/app.log and are visible in the stage overlay", () => {
@@ -129,7 +147,12 @@ test("runtime logs persist under data/logs/app.log and are visible in the stage 
   assert.match(main, /sanitizeLogText\(text, APP_LOG_TEXT_LIMIT\)/);
   assert.match(main, /ipcMain\.on\("app:log"/);
   assert.match(main, /event\.sender !== contents/);
-  assert.match(main, /frameUrl\.startsWith\("wuwa:\/\/app\/"\)/);
+  assert.match(main, /frame !== contents\.mainFrame/);
+  assert.match(main, /parseAppUrl\(frameUrl\)/);
+  assert.match(
+    main,
+    /const fromLauncher = isLauncherAppFrame\(event\);[\s\S]*?const fromGame = !fromLauncher && isGameAppFrame\(event\);[\s\S]*?appendAppLog\(fromGame \? "game" : "renderer", payload\.slice\(0, APP_LOG_TEXT_LIMIT\)\);/,
+  );
   assert.match(main, /logFileOk:/);
   assert.match(main, /webrtcProbe:/);
   assert.match(preload, /log:\s*\(line\)\s*=>\s*ipcRenderer\.send\("app:log"/);
@@ -165,7 +188,7 @@ test("renderer uses browser WebRTC/signaling modules without Node globals", () =
   assert.match(renderer, /dc\.send\("READY"\)/);
   assert.match(renderer, /HEARTBEAT_BYTES/);
   assert.match(renderer, /EXIT_BYTES/);
-  assert.match(renderer, /requestPointerLock/);
+  assert.ok(!/requestPointerLock|exitPointerLock|pointerLock(?:Element|Pending|ed)|pointerlock(?:change|error)/i.test(renderer));
   assert.match(renderer, /from "\.\.\/src\/diagnostics\.mjs"/);
   assert.match(renderer, /prepareOfferSdps/);
   assert.match(renderer, /scheduleStreamDiagnostics/);
@@ -180,6 +203,7 @@ test("renderer uses browser WebRTC/signaling modules without Node globals", () =
 test("renderer follows the official LocalIm/ChannelType handshake and sends input without requiring pointer lock", () => {
   const renderer = read("gui/renderer.mjs");
   const html = read("gui/index.html");
+  const css = read("gui/style.css");
   const proto = read("src/browser-protocol.mjs");
   const input = read("src/browser-input.mjs");
   assert.match(renderer, /buildLocalImCmdBytes/);
@@ -192,30 +216,39 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   assert.match(renderer, /function canSendGameInput/);
   assert.match(renderer, /function updateMouseFromEvent/);
   assert.match(renderer, /computeVideoContentRect/);
-  assert.match(renderer, /requestGamePointerLock\(\{\s*force:\s*true\s*\}\)/);
   assert.match(renderer, /case "no_input_notify"/);
   assert.match(renderer, /case "cursor"/);
   assert.match(renderer, /case "server_note"/);
   assert.match(renderer, /已开始向云端发送键鼠输入（CtrlMsg）/);
   assert.match(renderer, /键鼠输入已发送（最近 5 秒）/);
-  assert.match(renderer, /pointerLock|cursorStatus/);
+  assert.match(renderer, /cursorStatus/);
+  assert.match(renderer, /rt\.cursorStatus === "hide"/);
+  assert.ok(!/pointerLock/i.test(html));
+  assert.ok(!/btnStageLock|pointerLock/i.test(css));
   assert.match(proto, /export function parseCursorIcon/);
   assert.match(proto, /export function buildLocalImCmdBytes/);
   assert.match(proto, /export function buildChannelTypeCmdBytes/);
   assert.match(proto, /export function buildInterceptAppCmdBytes/);
   assert.match(input, /export function computeVideoContentRect/);
   assert.match(html, /id="gameVideo"/);
-  // Input handlers must be gated on playing/DataChannel/log drawer, not on
-  // document.pointerLockElement being present.
+  // Input handlers are gated on playing/DataChannel, not on Pointer Lock.
+  // F11 is the only host shortcut; Escape/Alt are forwarded as CtrlMsg keys.
   const inputSection = renderer.slice(
     renderer.indexOf("function onKeyDown(event)"),
-    renderer.indexOf("function onPointerLockChange()"),
+    renderer.indexOf("function onMouseMove(event)"),
   );
   assert.ok(inputSection.length > 1000);
-  assert.ok(!/pointerLockElement\s*!==\s*ui\.gameVideo\)\s*return/.test(inputSection));
+  assert.ok(!/requestPointerLock|exitPointerLock|pointerLock/i.test(inputSection));
   assert.match(inputSection, /canSendGameInput\(rt\)/);
   assert.match(inputSection, /sendInputEntries\(/);
-  assert.match(inputSection, /requestGamePointerLock\(\{\s*auto:\s*true\s*\}\)/);
+  assert.match(inputSection, /if \(event\.key === "F11"\)/);
+  assert.match(inputSection, /toggleFullscreen\(\)/);
+  assert.doesNotMatch(inputSection, /Escape|AltLeft|AltRight|event\.(?:altKey|ctrlKey|metaKey)/);
+  assert.match(renderer, /Esc\/Alt 原样发送给游戏/);
+  assert.match(input, /Escape:\s*27,/);
+  assert.match(input, /if \(code === "AltLeft"\) return 164;/);
+  assert.match(input, /if \(code === "AltRight"\) return 165;/);
+  assert.match(html, /Esc\/Alt 直接发送给游戏/);
 });
 
 test("host game login bridge is gated by main, persistent, and never logs credentials", () => {
@@ -224,8 +257,8 @@ test("host game login bridge is gated by main, persistent, and never logs creden
   assert.match(main, /GAME_BRIDGE_FILE = path\.join\(DATA_DIR, "game_bridge\.json"\)/);
   assert.match(main, /function getOrCreateGameTraceId\(\)/);
   assert.match(main, /ipcMain\.handle\("game:get-login-bridge"/);
-  assert.match(main, /if \(!isMainAppFrame\(event\)\)/);
-  assert.match(main, /if \(!gameLaunchGranted\)/);
+  assert.match(main, /if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);/);
+  assert.match(main, /if \(!gameLaunchGranted \|\| !activeGameSession\)/);
   assert.match(main, /const loginInfo = buildGameLoginInfo\(/);
   assert.match(main, /游戏登录桥接请求：已返回 OnCloudGameLogin 所需信息（内容不记录）/);
   assert.match(main, /ipcMain\.handle\("game:get-login-bridge"[\s\S]*?return \{ ok: true, loginInfo \}/);
@@ -280,4 +313,177 @@ test("renderer implements official host login replies, game app-data and first-f
   assert.match(renderer, /Number\(ui\.gameVideo\?\.clientWidth\)/);
   assert.match(renderer, /登录内容不记录/);
   assert.ok(!/logLine\([^)]*(?:loginInfo|\.Token|\.token|\.Uid|\.cuid)/.test(renderer));
+});
+
+test("launcher and dedicated game window are isolated, role-scoped and size to the target resolution", () => {
+  const main = read("gui/main.mjs");
+  const renderer = read("gui/renderer.mjs");
+  const preload = read("gui/preload.cjs");
+  const html = read("gui/index.html");
+  const css = read("gui/style.css");
+
+  // Role-scoped URLs and frame checks.
+  assert.match(main, /win\.loadURL\(`wuwa:\/\/app\/gui\/index\.html\?role=launcher\$\{query\}`\)/);
+  assert.match(main, /win\.loadURL\("wuwa:\/\/app\/gui\/index\.html\?role=game"\)/);
+  assert.match(main, /function isWindowAppFrame\(event, win, expectedRole\)/);
+  assert.match(main, /event\.sender !== contents/);
+  assert.match(main, /frame !== contents\.mainFrame/);
+  assert.match(main, /parseAppUrl\(frameUrl\)/);
+  assert.match(main, /return isWindowAppFrame\(event, launcherWindow, "launcher"\)/);
+  assert.match(main, /return isWindowAppFrame\(event, gameWindow, "game"\)/);
+
+  // Launcher state never includes WebRTC bootstrap secrets; only the game
+  // renderer may fetch them after a successful launch.
+  const stateHandler = main.slice(
+    main.indexOf('ipcMain.handle("app:get-state"'),
+    main.indexOf('ipcMain.on("app:log"'),
+  );
+  assert.match(stateHandler, /role: "launcher"/);
+  assert.match(stateHandler, /role: "game"/);
+  assert.doesNotMatch(stateHandler, /sdkData|\btarget\b/);
+  assert.match(
+    main,
+    /ipcMain\.handle\("game:get-bootstrap"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);[\s\S]*?if \(!gameLaunchGranted \|\| !activeGameSession\)[\s\S]*?return \{ ok: true, appVersion: EXPERIMENT_VERSION, sdkData, target, options \};/,
+  );
+  assert.match(main, /游戏窗口已读取本次启动信息（sdkData 内容不记录）/);
+  assert.match(main, /ipcMain\.handle\("game:report-status"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);/);
+  assert.match(main, /ipcMain\.handle\("game:focus-window"[\s\S]*?if \(!isLauncherAppFrame\(event\)\) return forbiddenError\(\);/);
+  assert.match(main, /ipcMain\.handle\("game:request-stop"[\s\S]*?if \(!isLauncherAppFrame\(event\)\) return forbiddenError\(\);/);
+  assert.match(main, /ipcMain\.on\("game:notify-closed"[\s\S]*?if \(!isGameAppFrame\(event\)\) return;/);
+
+  const startHandler = main.slice(
+    main.indexOf('ipcMain.handle("game:start"'),
+    main.indexOf('ipcMain.handle("game:cancel-start"'),
+  );
+  assert.ok(startHandler.length > 1000);
+  assert.match(startHandler, /activeGameSession = \{[\s\S]*?sdkData: started\.sdkData,[\s\S]*?target: started\.gs,/);
+  assert.match(startHandler, /created = createGameWindow\(activeGameSession\)/);
+  const startReturn = startHandler.slice(startHandler.indexOf("return {\n        ok: true,\n        mode: \"game-window\""));
+  assert.ok(startReturn.length > 100);
+  assert.match(startReturn, /mode: "game-window"/);
+  assert.match(startReturn, /gameWindow: \{/);
+  assert.doesNotMatch(startReturn, /sdkData|\btarget\b|packedData|token|cuid/i);
+
+  // Game window is measured against the display work area and the selected
+  // target resolution, using DIP content size and preserving aspect ratio.
+  assert.match(main, /const display = screen\.getDisplayMatching\(launcherWindow\.getBounds\(\)\);/);
+  assert.match(main, /useContentSize:\s*true/);
+  assert.match(main, /frameWidth = Math\.max\(0, bounds\.width - contentWidth\);/);
+  assert.match(main, /frameHeight = Math\.max\(0, bounds\.height - contentHeight\);/);
+  assert.match(main, /const layout = computeGameWindowLayout\(\{/);
+  assert.match(
+    main,
+    /win\.setBounds\(\{ x: layout\.x, y: layout\.y, width: layout\.width, height: layout\.height \}\);/,
+  );
+  assert.match(main, /if \(typeof win\.removeMenu === "function"\) win\.removeMenu\(\);/);
+  assert.match(main, /if \(typeof win\.setMenu === "function"\) win\.setMenu\(null\);/);
+  assert.match(main, /Menu\.setApplicationMenu\(null\);/);
+
+  // Launcher renderer only starts the game and hands status to the game
+  // window; it never creates a WebRTC stream itself.
+  assert.match(renderer, /const windowRole = queryParams\.get\("role"\) === "game" \? "game" : "launcher";/);
+  assert.match(renderer, /document\.body\.dataset\.role = windowRole;/);
+  const startBody = renderer.slice(
+    renderer.indexOf("async function handleStartGame()"),
+    renderer.indexOf("async function handleCancelStart()"),
+  );
+  assert.ok(startBody.length > 500);
+  assert.match(startBody, /res = await api\.startGame\(\{ options \}\);/);
+  assert.match(startBody, /state\.gameRunning = true/);
+  assert.match(startBody, /winInfo\.clamped/);
+  assert.doesNotMatch(startBody, /connectBrowserStream|getGameBootstrap|RTCPeerConnection/);
+
+  const bootBody = renderer.slice(
+    renderer.indexOf("async function bootGameWindow()"),
+    renderer.indexOf("async function boot()"),
+  );
+  assert.ok(bootBody.length > 500);
+  assert.match(bootBody, /bootInfo = await api\.getGameBootstrap\(\);/);
+  assert.match(bootBody, /await connectBrowserStream\(bootInfo, options\);/);
+  assert.match(bootBody, /sdkData 内容不记录/);
+  assert.match(renderer, /if \(isGameRole\) \{\s*await bootGameWindow\(\);\s*return;\s*\}/);
+
+  const exitBody = renderer.slice(
+    renderer.indexOf("function exitGameWindow("),
+    renderer.indexOf("function handleRuntimeLost("),
+  );
+  assert.match(exitBody, /reportGameStatus\(isError \? "error" : "stopped", finalReason\);/);
+  assert.match(exitBody, /api\.notifyGameClosed\(\{ reason: finalReason, isError \}\);/);
+  assert.match(renderer, /payload\.type === "stop-request"/);
+  assert.match(renderer, /payload\.type === "game-status"/);
+  assert.match(renderer, /payload\.type === "game-closed"/);
+
+  assert.match(preload, /getGameBootstrap: \(\) => invoke\("game:get-bootstrap"\)/);
+  assert.match(preload, /reportGameStatus: \(payload\) => invoke\("game:report-status", payload\)/);
+  assert.match(preload, /notifyGameClosed: \(payload\) => ipcRenderer\.send\("game:notify-closed", payload\)/);
+  assert.match(preload, /focusGameWindow: \(\) => invoke\("game:focus-window"\)/);
+  assert.match(preload, /requestStopGame: \(payload\) => invoke\("game:request-stop", payload\)/);
+
+  // Launcher-only controls exist for progress/running state; stage controls
+  // stay on the game window.
+  for (const id of [
+    "launcherStartProgress",
+    "launcherProgressTitle",
+    "launcherProgressMessage",
+    "btnCancelStart",
+    "launcherRunning",
+    "launcherGameStatus",
+    "btnFocusGame",
+    "btnStopLauncherGame",
+    "btnStopGame",
+    "btnStageFullscreen",
+    "btnStageLog",
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`), `missing #${id}`);
+  }
+  assert.match(css, /body\[data-role="game"\] #loginPanel/);
+  assert.match(css, /body\[data-role="game"\] #launcherPanel/);
+  assert.match(css, /body\[data-role="game"\] \.topbar/);
+  assert.match(css, /body\[data-role="launcher"\] #stagePanel\s*\{\s*display:\s*none !important;/);
+  assert.match(main, /launcherRole: info\.state\?\.role === "launcher"/);
+  assert.match(main, /bootstrapGated: info\.bootstrapGated === true/);
+  assert.match(main, /function normalizeGameOptions\(/);
+});
+
+test("login view uses a compact official-style card with bundled local assets", () => {
+  const html = read("gui/index.html");
+  const css = read("gui/style.css");
+  const renderer = read("gui/renderer.mjs");
+  const logo = read("gui/assets/logo-pc.svg");
+
+  assert.match(html, /<form id="phoneLoginForm" class="official-login-card"/);
+  assert.match(html, /<img class="official-logo" src="assets\/logo-pc\.svg" alt="云·鸣潮" width="170" height="54">/);
+  assert.match(html, /<span class="official-prefix">\+86<\/span>/);
+  assert.match(html, /<span class="official-wall" aria-hidden="true"><\/span>/);
+  assert.match(html, /id="phoneInput"[^>]*maxlength="11"[^>]*placeholder="请输入手机号"/);
+  assert.match(html, /id="codeInput"[^>]*maxlength="6"[^>]*placeholder="请输入验证码"/);
+  assert.match(html, /id="btnSendCode"[^>]*>获取验证码<\/button>/);
+  assert.match(html, /id="agreeCheckbox" type="checkbox"/);
+  assert.match(html, /《用户协议》[\s\S]*?《隐私政策》/);
+  assert.match(html, /id="btnVerify" class="official-login-btn" type="button">登录<\/button>/);
+  assert.match(html, /id="geetestDetails"/);
+  assert.match(html, /id="importDetails"/);
+  assert.match(html, /从不记录|不记录|只保存在本机/);
+  assert.doesNotMatch(html, /(?:src|href)=["']https?:\/\//i);
+  assert.doesNotMatch(html, /<iframe|<object|<embed/i);
+
+  assert.match(logo, /<svg\b/);
+  assert.ok(logo.length > 1000 && logo.length < 20000);
+  assert.doesNotMatch(logo, /<script|<foreignObject|\bon(?:load|error|click)=|\bhref=["']https?:/i);
+
+  assert.match(css, /\.official-login-card\s*\{[\s\S]*?width:\s*min\(376px,\s*100%\);[\s\S]*?background:\s*#fff;[\s\S]*?border-radius:\s*4px;/);
+  assert.match(css, /\.official-logo\s*\{[\s\S]*?width:\s*170px;/);
+  assert.match(css, /\.official-input-wrap\s*\{[\s\S]*?height:\s*48px;[\s\S]*?background:\s*#f7f7f7;[\s\S]*?border-radius:\s*1px;/);
+  assert.match(css, /\.official-prefix\s*\{[\s\S]*?color:\s*#7e7e7e;/);
+  assert.match(css, /\.official-wall\s*\{[\s\S]*?width:\s*1px;[\s\S]*?height:\s*16px;[\s\S]*?background:\s*#b9b9b9;/);
+  assert.match(css, /\.official-input-wrap input::placeholder\s*\{[\s\S]*?color:\s*#b9b9b9;/);
+  assert.match(css, /\.official-code-btn\s*\{[\s\S]*?background:\s*#fff;[\s\S]*?color:\s*#e1bb75;/);
+  assert.match(css, /\.official-login-btn\s*\{[\s\S]*?height:\s*48px;[\s\S]*?background:\s*#242424;[\s\S]*?color:\s*#faeed7;/);
+  assert.match(css, /\.official-small-btn\s*\{[\s\S]*?border-radius:\s*6px;[\s\S]*?background:\s*#297bff;[\s\S]*?color:\s*#fff;/);
+  assert.match(css, /\.official-small-btn-ghost\s*\{[\s\S]*?background:\s*#f0f1f2;[\s\S]*?color:\s*#7e7e7e;/);
+
+  assert.match(renderer, /if \(!ui\.agreeCheckbox\?\.checked\)\s*\{/);
+  assert.match(renderer, /请先阅读并勾选同意《用户协议》与《隐私政策》/);
+  assert.match(renderer, /ui\.sendCodeStatus\.hidden = !text/);
+  assert.match(renderer, /ui\.btnSendCode\.textContent = "重新获取"/);
 });

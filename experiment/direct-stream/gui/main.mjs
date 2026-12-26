@@ -1,6 +1,7 @@
 // Electron main process for the CloudWuwaDirect GUI experiment.
-// Account tokens stay in this process; the renderer only receives the
-// dispatch sdkData needed to run the browser WebRTC handshake itself.
+// Account tokens stay in this process; the launcher renderer only receives
+// sanitized session/wallet summaries, while the dedicated game window gets
+// the dispatch sdkData needed to run the browser WebRTC handshake itself.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -13,8 +14,9 @@ import {
   ipcMain,
   powerSaveBlocker,
   protocol,
+  screen,
 } from "electron";
-import { EXPERIMENT_VERSION, H5 } from "../src/constants.mjs";
+import { EXPERIMENT_VERSION, H5, WELINK } from "../src/constants.mjs";
 import { CloudApiError, CloudSelectionError } from "../src/cloud.mjs";
 import {
   H5AntiAddictionError,
@@ -43,6 +45,7 @@ import { isAbortError, uuidV7 } from "../src/util.mjs";
 import { resolveElectronDataDir, setDataDir } from "../src/storage.mjs";
 import { sanitizeLogText } from "../src/log-sanitize.mjs";
 import { buildGameLoginInfo } from "../src/browser-protocol.mjs";
+import { computeGameWindowLayout } from "../src/window-layout.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, "..");
@@ -147,11 +150,20 @@ for (let i = 0; i < process.argv.length; i++) {
   }
 }
 
-let mainWindow = null;
+let launcherWindow = null;
+let gameWindow = null;
 let powerBlockerId = null;
 let activeStart = null;
 let quitInProgress = false;
 let gameLaunchGranted = false;
+let activeGameSession = null;
+let gameCloseReason = "";
+let gameCloseIsError = false;
+let permissionHandlersInstalled = false;
+
+// The game window never requests Pointer Lock (Esc is the in-game menu key and
+// Alt is the in-game show-cursor key), so only fullscreen is allowed.
+const ALLOWED_PERMISSIONS = new Set(["fullscreen"]);
 
 // ---------------------------------------------------------------------------
 // App protocol: wuwa://app/gui/index.html serves files from the app root
@@ -207,15 +219,57 @@ function getOrCreateGameTraceId() {
   return traceId;
 }
 
-function isMainAppFrame(event) {
+function parseAppUrl(rawUrl) {
   try {
-    const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
-    if (!contents || event.sender !== contents) return false;
-    const frameUrl = String(event.senderFrame?.url || contents.getURL() || "");
-    return frameUrl.startsWith("wuwa://app/");
+    const url = new URL(String(rawUrl || ""));
+    if (url.protocol !== "wuwa:" || url.hostname !== "app") return null;
+    const roleParam = url.searchParams.get("role") || "launcher";
+    return { url, role: roleParam === "game" ? "game" : roleParam === "launcher" ? "launcher" : "" };
+  } catch {
+    return null;
+  }
+}
+
+function isAnyAppUrl(rawUrl) {
+  return Boolean(parseAppUrl(rawUrl));
+}
+
+function isAllowedAppPage(rawUrl, expectedRole) {
+  const page = parseAppUrl(rawUrl);
+  return Boolean(
+    page &&
+      page.role === expectedRole &&
+      page.url.pathname === "/gui/index.html",
+  );
+}
+
+// Verify an IPC event comes from the top-level wuwa://app page of the expected
+// application window and role (launcher vs. dedicated game window).
+function isWindowAppFrame(event, win, expectedRole) {
+  try {
+    if (!win || win.isDestroyed()) return false;
+    const contents = win.webContents;
+    if (!contents || contents.isDestroyed() || event.sender !== contents) return false;
+    const frame = event.senderFrame;
+    if (frame && contents.mainFrame && frame !== contents.mainFrame) return false;
+    const frameUrl = String(frame?.url || contents.getURL() || "");
+    const page = parseAppUrl(frameUrl);
+    return Boolean(page && page.role === expectedRole);
   } catch {
     return false;
   }
+}
+
+function isLauncherAppFrame(event) {
+  return isWindowAppFrame(event, launcherWindow, "launcher");
+}
+
+function isGameAppFrame(event) {
+  return isWindowAppFrame(event, gameWindow, "game");
+}
+
+function forbiddenError(message = "非法调用来源") {
+  return { ok: false, error: { kind: "forbidden", message } };
 }
 
 function loadSessionInfo() {
@@ -315,17 +369,51 @@ function cleanGeetest(input) {
   return geetestFields(source);
 }
 
+function normalizeGameOptions(input) {
+  const source = input && typeof input === "object" ? input : {};
+  const width = Math.max(320, Math.min(7680, Math.round(Number(source.width) || WELINK.launch.width)));
+  const height = Math.max(180, Math.min(4320, Math.round(Number(source.height) || WELINK.launch.height)));
+  const fps = Math.max(1, Math.min(240, Math.round(Number(source.fps) || WELINK.launch.fps)));
+  const bitrateGear = Number(source.bitrateGear) === 1 ? 1 : 2;
+  const payType = String(source.payType ?? "auto").slice(0, 24) || "auto";
+  const regionModelRaw = Number(source.regionModel);
+  const regionModel = Number.isFinite(regionModelRaw) ? regionModelRaw : 1;
+  return {
+    width,
+    height,
+    fps,
+    bitrateGear,
+    payType,
+    regionModel,
+    syncRegionModel: source.syncRegionModel !== false,
+  };
+}
+
+function gameBusy() {
+  return Boolean(
+    (gameWindow && !gameWindow.isDestroyed()) ||
+      activeGameSession ||
+      gameLaunchGranted,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Renderer events
 // ---------------------------------------------------------------------------
 
-function sendEvent(channel, payload) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send(channel, payload);
+function sendWindowEvent(win, channel, payload) {
+  try {
+    if (!win || win.isDestroyed()) return;
+    if (!win.webContents || win.webContents.isDestroyed()) return;
+    win.webContents.send(channel, payload);
+  } catch {
+    // ignore events for windows that are closing
+  }
 }
 
+// Start progress/log events belong to the launcher window.
 function sendGameEvent(payload) {
-  sendEvent("game:event", payload);
+  sendWindowEvent(launcherWindow, "game:event", payload);
 }
 
 function makeProgressLogger() {
@@ -340,40 +428,146 @@ function makeProgressLogger() {
 }
 
 // ---------------------------------------------------------------------------
+// Window permissions and lifecycle helpers
+// ---------------------------------------------------------------------------
+
+function currentAppContents() {
+  const list = [];
+  for (const win of [launcherWindow, gameWindow]) {
+    if (!win || win.isDestroyed()) continue;
+    if (!win.webContents || win.webContents.isDestroyed()) continue;
+    list.push(win.webContents);
+  }
+  return list;
+}
+
+function installPermissionHandlers(ses) {
+  if (permissionHandlersInstalled || !ses) return;
+  permissionHandlersInstalled = true;
+  ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const requestingUrl = String(details?.requestingUrl || webContents?.getURL?.() || "");
+    const own = currentAppContents().includes(webContents);
+    callback(own && isAnyAppUrl(requestingUrl) && ALLOWED_PERMISSIONS.has(permission));
+  });
+  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    const own = !webContents || currentAppContents().includes(webContents);
+    const requestingUrl = String(details?.requestingUrl || requestingOrigin || "");
+    const fromApp = !requestingUrl || isAnyAppUrl(requestingUrl);
+    return own && fromApp && ALLOWED_PERMISSIONS.has(permission);
+  });
+}
+
+function appIconPath() {
+  const iconFile = path.join(APP_ROOT, "build", process.platform === "win32" ? "icon.ico" : "icon.png");
+  return fs.existsSync(iconFile) ? iconFile : undefined;
+}
+
+function baseWebPreferences() {
+  return {
+    preload: path.join(__dirname, "preload.cjs"),
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: true,
+    spellcheck: false,
+    backgroundThrottling: false,
+    webSecurity: true,
+    autoplayPolicy: "no-user-gesture-required",
+  };
+}
+
+function attachWindowDiagnostics(win, roleLabel) {
+  const label = roleLabel === "game" ? "游戏窗口" : "启动器";
+  const contents = win.webContents;
+  contents.on("did-finish-load", () => {
+    appendAppLog("window", `${label}加载完成`);
+  });
+  contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+    appendAppLog(
+      "window",
+      `${label}加载失败 code=${code} ${String(description || "").slice(0, 80)} main=${Boolean(isMainFrame)} url=${String(url || "").slice(0, 160)}`,
+    );
+  });
+  contents.on("preload-error", (_event, preloadPath, error) => {
+    appendAppLog(
+      "window",
+      `${label} preload 错误 ${path.basename(String(preloadPath || "?"))}: ${error?.message || error}`,
+    );
+  });
+  contents.on("render-process-gone", (_event, details) => {
+    appendAppLog(
+      "window",
+      `${label}渲染进程退出 reason=${details?.reason || "?"} exitCode=${details?.exitCode ?? "?"}`,
+    );
+  });
+  contents.on("unresponsive", () => {
+    appendAppLog("window", `${label}无响应`);
+  });
+}
+
+function attachNavigationPolicy(win, role) {
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event, url) => {
+    if (!isAllowedAppPage(url, role)) event.preventDefault();
+  });
+}
+
+function attachFullscreenEvents(win) {
+  win.on("enter-full-screen", () => sendWindowEvent(win, "window:event", { type: "fullscreen", fullscreen: true }));
+  win.on("leave-full-screen", () => sendWindowEvent(win, "window:event", { type: "fullscreen", fullscreen: false }));
+}
+
+// ---------------------------------------------------------------------------
 // IPC handlers
 // ---------------------------------------------------------------------------
 
 function registerIpc() {
-  ipcMain.handle("app:get-state", () => ({
-    ok: true,
-    appVersion: EXPERIMENT_VERSION,
-    platform: process.platform,
-    fullscreen: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()),
-    session: loadSessionInfo(),
-  }));
+  ipcMain.handle("app:get-state", (event) => {
+    try {
+      if (isGameAppFrame(event)) {
+        return {
+          ok: true,
+          appVersion: EXPERIMENT_VERSION,
+          platform: process.platform,
+          role: "game",
+          fullscreen: Boolean(gameWindow && !gameWindow.isDestroyed() && gameWindow.isFullScreen()),
+        };
+      }
+      if (!isLauncherAppFrame(event)) return forbiddenError();
+      return {
+        ok: true,
+        appVersion: EXPERIMENT_VERSION,
+        platform: process.platform,
+        role: "launcher",
+        fullscreen: Boolean(launcherWindow && !launcherWindow.isDestroyed() && launcherWindow.isFullScreen()),
+        session: loadSessionInfo(),
+      };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
 
   // Renderer log lines are persisted (sanitized) to <data>/logs/app.log.
-  // Only accept messages from this window's own wuwa://app frame.
+  // Only accept messages from a known window's top-level wuwa://app page.
   ipcMain.on("app:log", (event, payload) => {
     try {
-      const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
-      if (!contents || event.sender !== contents) return;
-      const frameUrl = String(event.senderFrame?.url || contents.getURL() || "");
-      if (!frameUrl.startsWith("wuwa://app/")) return;
+      const fromLauncher = isLauncherAppFrame(event);
+      const fromGame = !fromLauncher && isGameAppFrame(event);
+      if (!fromLauncher && !fromGame) return;
       if (typeof payload !== "string" || !payload) return;
-      appendAppLog("renderer", payload.slice(0, APP_LOG_TEXT_LIMIT));
+      appendAppLog(fromGame ? "game" : "renderer", payload.slice(0, APP_LOG_TEXT_LIMIT));
     } catch {
       // ignore log messages from unexpected senders
     }
   });
 
-  // Game host bridge: only after this GUI has started a cloud session may the
-  // renderer fetch the minimal login fields required by OnCloudGameLogin.
-  // The payload is returned over IPC, never written to app.log.
+  // Game host bridge: only the dedicated game window, after this GUI has
+  // successfully started a cloud session, may fetch the minimal login fields
+  // required by OnCloudGameLogin. The payload is returned over IPC, never
+  // written to app.log.
   ipcMain.handle("game:get-login-bridge", (event) => {
     try {
-      if (!isMainAppFrame(event)) return { ok: false, error: { kind: "forbidden", message: "非法调用来源" } };
-      if (!gameLaunchGranted) {
+      if (!isGameAppFrame(event)) return forbiddenError();
+      if (!gameLaunchGranted || !activeGameSession) {
         return { ok: false, error: { kind: "not_started", message: "尚未成功启动游戏" } };
       }
       const session = requireSession();
@@ -394,9 +588,111 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle("session:logout", () => {
+  // The dedicated game window asks main for the dispatch info created by the
+  // last successful launch. sdkData/target stay out of the launcher renderer.
+  ipcMain.handle("game:get-bootstrap", (event) => {
+    try {
+      if (!isGameAppFrame(event)) return forbiddenError();
+      if (!gameLaunchGranted || !activeGameSession) {
+        return { ok: false, error: { kind: "not_started", message: "没有可用的启动会话" } };
+      }
+      const { sdkData, target, options } = activeGameSession;
+      if (!sdkData || !target?.ip || !target?.port) {
+        return { ok: false, error: { kind: "error", message: "启动信息不完整" } };
+      }
+      appendAppLog("main", "游戏窗口已读取本次启动信息（sdkData 内容不记录）");
+      return { ok: true, appVersion: EXPERIMENT_VERSION, sdkData, target, options };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
+  ipcMain.handle("game:report-status", (event, payload) => {
+    try {
+      if (!isGameAppFrame(event)) return forbiddenError();
+      const allowedPhases = new Set(["connecting", "streaming", "error", "stopped", "info"]);
+      const phase = allowedPhases.has(String(payload?.phase)) ? String(payload.phase) : "info";
+      const message = String(payload?.message ?? "").slice(0, 300);
+      if (launcherWindow && !launcherWindow.isDestroyed()) {
+        sendWindowEvent(launcherWindow, "window:event", { type: "game-status", phase, message });
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
+  ipcMain.handle("game:focus-window", (event) => {
+    if (!isLauncherAppFrame(event)) return forbiddenError();
+    if (!gameWindow || gameWindow.isDestroyed()) {
+      return { ok: false, error: { kind: "not_open", message: "游戏窗口未打开" } };
+    }
+    try {
+      if (gameWindow.isMinimized()) gameWindow.restore();
+      gameWindow.show();
+      gameWindow.focus();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
+    }
+  });
+
+  // Launcher asks the game window to stop gracefully (send EXIT / close
+  // WebRTC), with a fallback close if its renderer is stuck.
+  ipcMain.handle("game:request-stop", (event, payload) => {
+    if (!isLauncherAppFrame(event)) return forbiddenError();
+    if (!gameWindow || gameWindow.isDestroyed()) {
+      return { ok: true, requested: false };
+    }
+    const targetWin = gameWindow;
+    const reason = String(payload?.reason ?? "已从启动器停止游戏").slice(0, 200);
+    sendWindowEvent(targetWin, "window:event", { type: "stop-request", reason });
+    setTimeout(() => {
+      if (gameWindow === targetWin && targetWin && !targetWin.isDestroyed()) {
+        gameCloseReason = reason || "已停止游戏";
+        gameCloseIsError = false;
+        try {
+          targetWin.close();
+        } catch {
+          // ignore
+        }
+      }
+    }, 2000);
+    return { ok: true, requested: true };
+  });
+
+  // Sent by the game renderer after it cleaned up the WebRTC session.
+  ipcMain.on("game:notify-closed", (event, payload) => {
+    try {
+      if (!isGameAppFrame(event)) return;
+      const reason = String(payload?.reason ?? "游戏窗口已关闭").slice(0, 300) || "游戏窗口已关闭";
+      const isError = Boolean(payload?.isError);
+      const win = gameWindow;
+      if (!win || win.isDestroyed()) return;
+      gameCloseReason = reason;
+      gameCloseIsError = isError;
+      setTimeout(() => {
+        if (win && !win.isDestroyed()) {
+          try {
+            win.close();
+          } catch {
+            // ignore
+          }
+        }
+      }, 0);
+    } catch {
+      // ignore
+    }
+  });
+
+  ipcMain.handle("session:logout", (event) => {
+    if (!isLauncherAppFrame(event)) return forbiddenError();
+    if (gameBusy()) {
+      return { ok: false, error: { kind: "busy", message: "游戏运行中，请先停止游戏再退出登录" } };
+    }
     try {
       gameLaunchGranted = false;
+      activeGameSession = null;
       clearSession(defaultSessionPath());
       appendAppLog("main", "已退出登录并删除本机会话");
       return { ok: true, session: loadSessionInfo() };
@@ -405,7 +701,11 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle("session:import-json", (_, payload) => {
+  ipcMain.handle("session:import-json", (event, payload) => {
+    if (!isLauncherAppFrame(event)) return forbiddenError();
+    if (gameBusy()) {
+      return { ok: false, error: { kind: "busy", message: "游戏运行中，请先停止游戏再导入登录信息" } };
+    }
     try {
       const text = String(payload?.text ?? "").trim();
       if (!text) throw new Error("请粘贴登录信息 JSON");
@@ -419,16 +719,21 @@ function registerIpc() {
       const imported = normalizeImportedLogin(parsed);
       saveLoginSession(imported.sdkLogin);
       gameLaunchGranted = false;
+      activeGameSession = null;
       return { ok: true, session: loadSessionInfo() };
     } catch (err) {
       return { ok: false, error: serializeError(err) };
     }
   });
 
-  ipcMain.handle("session:import-file", async () => {
+  ipcMain.handle("session:import-file", async (event) => {
+    if (!isLauncherAppFrame(event)) return forbiddenError();
+    if (gameBusy()) {
+      return { ok: false, error: { kind: "busy", message: "游戏运行中，请先停止游戏再导入登录信息" } };
+    }
     try {
-      if (!mainWindow) throw new Error("窗口不可用");
-      const picked = await dialog.showOpenDialog(mainWindow, {
+      if (!launcherWindow || launcherWindow.isDestroyed()) throw new Error("窗口不可用");
+      const picked = await dialog.showOpenDialog(launcherWindow, {
         title: "选择登录信息 JSON 文件",
         properties: ["openFile"],
         filters: [{ name: "JSON", extensions: ["json"] }],
@@ -437,13 +742,15 @@ function registerIpc() {
       const imported = importSessionFile(picked.filePaths[0]);
       saveLoginSession(imported.sdkLogin);
       gameLaunchGranted = false;
+      activeGameSession = null;
       return { ok: true, session: loadSessionInfo() };
     } catch (err) {
       return { ok: false, error: serializeError(err) };
     }
   });
 
-  ipcMain.handle("login:send-code", async (_, payload) => {
+  ipcMain.handle("login:send-code", async (event, payload) => {
+    if (!isLauncherAppFrame(event)) return forbiddenError();
     try {
       const phone = String(payload?.phone ?? "").trim();
       if (!phone) throw new Error("请输入手机号");
@@ -455,7 +762,11 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle("login:verify", async (_, payload) => {
+  ipcMain.handle("login:verify", async (event, payload) => {
+    if (!isLauncherAppFrame(event)) return forbiddenError();
+    if (gameBusy()) {
+      return { ok: false, error: { kind: "busy", message: "游戏运行中，请先停止游戏再登录" } };
+    }
     try {
       const phone = String(payload?.phone ?? "").trim();
       const code = String(payload?.code ?? "").trim();
@@ -469,13 +780,15 @@ function registerIpc() {
       });
       const session = saveLoginSession(login.sdkLogin);
       gameLaunchGranted = false;
+      activeGameSession = null;
       return { ok: true, session, warnings: login.warnings || [] };
     } catch (err) {
       return { ok: false, error: serializeError(err) };
     }
   });
 
-  ipcMain.handle("wallet:get", async () => {
+  ipcMain.handle("wallet:get", async (event) => {
+    if (!isLauncherAppFrame(event)) return forbiddenError();
     try {
       const session = requireSession();
       const cloud = await createCloudClient(session);
@@ -490,29 +803,34 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle("game:start", async (_, payload) => {
+  ipcMain.handle("game:start", async (event, payload) => {
+    if (!isLauncherAppFrame(event)) return forbiddenError();
     if (activeStart) {
       return { ok: false, error: { kind: "busy", message: "已有启动流程正在进行" } };
+    }
+    if (gameBusy()) {
+      return { ok: false, error: { kind: "busy", message: "游戏窗口已打开，请先停止或关闭游戏窗口" } };
     }
     const controller = new AbortController();
     const entry = { controller, startedAt: Date.now() };
     activeStart = entry;
     gameLaunchGranted = false;
+    activeGameSession = null;
     let resolveDone;
     entry.done = new Promise((resolve) => {
       resolveDone = resolve;
     });
     const { log, onProgress } = makeProgressLogger();
     try {
-      const options = payload?.options || {};
+      const options = normalizeGameOptions(payload?.options);
       appendAppLog(
         "main",
-        `请求启动：${Number(options.width) || "?"}x${Number(options.height) || "?"}@${Number(options.fps) || "?"}fps bitrateGear=${options.bitrateGear ?? "?"} payType=${String(options.payType ?? "?").slice(0, 16)} regionModel=${options.regionModel ?? "?"}`,
+        `请求启动：${options.width}x${options.height}@${options.fps}fps bitrateGear=${options.bitrateGear} payType=${options.payType} regionModel=${options.regionModel}`,
       );
       const session = requireSession();
       const prepared = await prepareGame({
         session,
-        options: payload?.options || {},
+        options,
         signal: controller.signal,
         log,
         onProgress,
@@ -523,14 +841,50 @@ function registerIpc() {
         log,
         onProgress,
       });
+      if (!launcherWindow || launcherWindow.isDestroyed()) {
+        appendAppLog("main", "云端已下发成功，但启动器窗口已关闭，未打开游戏窗口");
+        return { ok: false, error: { kind: "aborted", message: "启动器窗口已关闭" } };
+      }
       const summary = publicStartSummary(prepared, started);
-      appendAppLog("main", "云端下发成功，准备在渲染进程建立 WebRTC 直连");
-      gameLaunchGranted = true;
-      return {
-        ok: true,
+      activeGameSession = {
         sdkData: started.sdkData,
         target: started.gs,
-        ...summary,
+        options,
+        summary,
+        startedAt: Date.now(),
+      };
+      gameLaunchGranted = true;
+      let created;
+      try {
+        created = createGameWindow(activeGameSession);
+      } catch (createErr) {
+        activeGameSession = null;
+        gameLaunchGranted = false;
+        appendAppLog("main", `创建游戏窗口失败：${createErr?.message || createErr}`);
+        return {
+          ok: false,
+          error: { kind: "error", message: `创建游戏窗口失败：${createErr?.message || createErr}` },
+        };
+      }
+      const layout = created.layout;
+      appendAppLog(
+        "main",
+        `云端下发成功，已打开独立游戏窗口（目标 ${options.width}×${options.height}，` +
+          `窗口内容 ${layout.contentWidth}×${layout.contentHeight} DIP，scale=${layout.scaleFactor}` +
+          `${layout.clamped ? "，受屏幕可用区域限制已等比缩小" : ""}；sdkData 内容不记录）`,
+      );
+      return {
+        ok: true,
+        mode: "game-window",
+        options,
+        gameWindow: {
+          targetWidth: layout.targetWidth,
+          targetHeight: layout.targetHeight,
+          contentWidth: layout.contentWidth,
+          contentHeight: layout.contentHeight,
+          scaleFactor: layout.scaleFactor,
+          clamped: layout.clamped,
+        },
       };
     } catch (err) {
       const error = serializeError(err);
@@ -543,25 +897,31 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle("game:cancel-start", () => {
+  ipcMain.handle("game:cancel-start", (event) => {
+    if (!isLauncherAppFrame(event)) return forbiddenError();
     if (!activeStart) return { ok: true, aborted: false };
     activeStart.controller.abort();
     return { ok: true, aborted: true };
   });
 
-  ipcMain.handle("window:set-fullscreen", (_, payload) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, fullscreen: false };
-    mainWindow.setFullScreen(Boolean(payload?.flag));
-    return { ok: true, fullscreen: mainWindow.isFullScreen() };
+  ipcMain.handle("window:set-fullscreen", (event, payload) => {
+    const win = isGameAppFrame(event)
+      ? gameWindow
+      : isLauncherAppFrame(event)
+        ? launcherWindow
+        : null;
+    if (!win || win.isDestroyed()) return { ok: false, fullscreen: false };
+    win.setFullScreen(Boolean(payload?.flag));
+    return { ok: true, fullscreen: win.isFullScreen() };
   });
 }
 
 // ---------------------------------------------------------------------------
-// Window
+// Windows
 // ---------------------------------------------------------------------------
 
-function registerMenu() {
-  const template = [
+function launcherMenuTemplate() {
+  return [
     {
       label: "编辑",
       submenu: [
@@ -579,100 +939,170 @@ function registerMenu() {
       submenu: [{ role: "minimize" }, { role: "close" }],
     },
   ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function createWindow() {
-  const iconFile = path.join(APP_ROOT, "build", process.platform === "win32" ? "icon.ico" : "icon.png");
-  const icon = fs.existsSync(iconFile) ? iconFile : undefined;
-  registerMenu();
-  mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 860,
-    minWidth: 980,
-    minHeight: 660,
+function createLauncherWindow() {
+  const win = new BrowserWindow({
+    width: 1000,
+    height: 740,
+    minWidth: 860,
+    minHeight: 620,
     title: APP_TITLE,
     backgroundColor: "#0b1018",
     autoHideMenuBar: true,
     show: false,
-    icon,
-    webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      spellcheck: false,
-      backgroundThrottling: false,
-      webSecurity: true,
-      autoplayPolicy: "no-user-gesture-required",
-    },
+    icon: appIconPath(),
+    webPreferences: baseWebPreferences(),
   });
-
-  if (typeof mainWindow.setMenuBarVisibility === "function") {
-    mainWindow.setMenuBarVisibility(false);
+  launcherWindow = win;
+  installPermissionHandlers(win.webContents.session);
+  try {
+    if (typeof win.setMenu === "function") {
+      win.setMenu(Menu.buildFromTemplate(launcherMenuTemplate()));
+    } else {
+      Menu.setApplicationMenu(Menu.buildFromTemplate(launcherMenuTemplate()));
+    }
+  } catch {
+    // menu is optional
   }
-  const windowContents = mainWindow.webContents;
-  windowContents.on("did-finish-load", () => {
-    appendAppLog("window", "主界面加载完成");
+  if (typeof win.setMenuBarVisibility === "function") {
+    win.setMenuBarVisibility(false);
+  }
+  attachWindowDiagnostics(win, "launcher");
+  attachNavigationPolicy(win, "launcher");
+  attachFullscreenEvents(win);
+  win.once("ready-to-show", () => {
+    if (!smokeFile && !win.isDestroyed()) win.show();
   });
-  windowContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
-    appendAppLog(
-      "window",
-      `界面加载失败 code=${code} ${String(description || "").slice(0, 80)} main=${Boolean(isMainFrame)} url=${String(url || "").slice(0, 160)}`,
-    );
-  });
-  windowContents.on("preload-error", (_event, preloadPath, error) => {
-    appendAppLog(
-      "window",
-      `preload 错误 ${path.basename(String(preloadPath || "?"))}: ${error?.message || error}`,
-    );
-  });
-  windowContents.on("render-process-gone", (_event, details) => {
-    appendAppLog(
-      "window",
-      `渲染进程退出 reason=${details?.reason || "?"} exitCode=${details?.exitCode ?? "?"}`,
-    );
-  });
-  windowContents.on("unresponsive", () => {
-    appendAppLog("window", "窗口无响应");
-  });
-
-  // Chromium asks the embedder before granting pointer lock (mouse capture for
-  // the game). Only allow pointer lock/fullscreen for this window's wuwa page.
-  const allowedPermissions = new Set(["pointerLock", "fullscreen"]);
-  const ownContents = mainWindow.webContents;
-  const ses = ownContents.session;
-  ses.setPermissionRequestHandler((webContents, permission, callback) => {
-    callback(webContents === ownContents && allowedPermissions.has(permission));
-  });
-  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
-    const own = !webContents || webContents === ownContents;
-    const requestingUrl = String(details?.requestingUrl || requestingOrigin || "");
-    const fromApp =
-      !requestingUrl ||
-      requestingUrl === "wuwa://app" ||
-      requestingUrl.startsWith("wuwa://app/");
-    return own && fromApp && allowedPermissions.has(permission);
-  });
-
-  mainWindow.once("ready-to-show", () => {
-    if (!smokeFile && mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
-  });
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  mainWindow.webContents.on("will-navigate", (event, url) => {
-    if (!String(url).startsWith("wuwa://app/")) event.preventDefault();
-  });
-  mainWindow.on("enter-full-screen", () => sendEvent("window:event", { type: "fullscreen", fullscreen: true }));
-  mainWindow.on("leave-full-screen", () => sendEvent("window:event", { type: "fullscreen", fullscreen: false }));
-  mainWindow.on("closed", () => {
-    appendAppLog("window", "主窗口已关闭");
+  win.on("closed", () => {
+    appendAppLog("window", "启动器窗口已关闭");
     if (activeStart) activeStart.controller.abort();
-    if (mainWindow) mainWindow = null;
+    if (launcherWindow === win) launcherWindow = null;
+    // If a game window is still open it stays usable; closing it later ends
+    // the app through window-all-closed.
   });
 
-  const query = smokeFile ? "?smoke=1" : "";
-  mainWindow.loadURL(`wuwa://app/gui/index.html${query}`);
-  return mainWindow;
+  const query = smokeFile ? "&smoke=1" : "";
+  win.loadURL(`wuwa://app/gui/index.html?role=launcher${query}`);
+  return win;
+}
+
+function pickDisplayForGameWindow() {
+  try {
+    if (launcherWindow && !launcherWindow.isDestroyed()) {
+      const display = screen.getDisplayMatching(launcherWindow.getBounds());
+      if (display) return display;
+    }
+  } catch {
+    // fall through to primary display
+  }
+  try {
+    const point = screen.getCursorScreenPoint();
+    return screen.getDisplayNearestPoint(point) || screen.getPrimaryDisplay();
+  } catch {
+    try {
+      return screen.getPrimaryDisplay();
+    } catch {
+      return null;
+    }
+  }
+}
+
+function createGameWindow(sessionEntry) {
+  if (gameWindow && !gameWindow.isDestroyed()) throw new Error("游戏窗口已打开");
+  const options = sessionEntry.options || {};
+  const targetWidth = Math.max(1, Math.round(Number(options.width) || WELINK.launch.width));
+  const targetHeight = Math.max(1, Math.round(Number(options.height) || WELINK.launch.height));
+  const display = pickDisplayForGameWindow();
+  const workArea = display?.workArea || { x: 0, y: 0, width: targetWidth, height: targetHeight };
+  const scaleFactor = Number(display?.scaleFactor) || 1;
+  const initialWidth = Math.max(320, Math.round(targetWidth / scaleFactor));
+  const initialHeight = Math.max(180, Math.round(targetHeight / scaleFactor));
+
+  const win = new BrowserWindow({
+    width: initialWidth,
+    height: initialHeight,
+    minWidth: 320,
+    minHeight: 180,
+    useContentSize: true,
+    title: `${APP_TITLE} - 游戏画面`,
+    backgroundColor: "#000000",
+    autoHideMenuBar: true,
+    show: false,
+    icon: appIconPath(),
+    webPreferences: baseWebPreferences(),
+  });
+  gameWindow = win;
+  gameCloseReason = "";
+  gameCloseIsError = false;
+  installPermissionHandlers(win.webContents.session);
+
+  // No menu on the game window: Alt is the in-game show-cursor key and Esc is
+  // the in-game menu key, so Electron must not consume them as menu shortcuts.
+  try {
+    if (typeof win.removeMenu === "function") win.removeMenu();
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof win.setMenu === "function") win.setMenu(null);
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof win.setMenuBarVisibility === "function") win.setMenuBarVisibility(false);
+  } catch {
+    // ignore
+  }
+
+  let frameWidth = 0;
+  let frameHeight = 0;
+  try {
+    const bounds = win.getBounds();
+    const [contentWidth, contentHeight] = win.getContentSize();
+    frameWidth = Math.max(0, bounds.width - contentWidth);
+    frameHeight = Math.max(0, bounds.height - contentHeight);
+  } catch {
+    // fall back to zero frame size
+  }
+  const layout = computeGameWindowLayout({
+    width: targetWidth,
+    height: targetHeight,
+    workArea,
+    scaleFactor,
+    frameWidth,
+    frameHeight,
+  });
+  try {
+    win.setBounds({ x: layout.x, y: layout.y, width: layout.width, height: layout.height });
+  } catch {
+    // keep created size if setBounds fails
+  }
+
+  attachWindowDiagnostics(win, "game");
+  attachNavigationPolicy(win, "game");
+  attachFullscreenEvents(win);
+  win.once("ready-to-show", () => {
+    if (win.isDestroyed()) return;
+    win.show();
+    win.focus();
+  });
+  win.on("closed", () => {
+    const reason = gameCloseReason || "游戏窗口已关闭";
+    const isError = Boolean(gameCloseIsError);
+    appendAppLog("window", `游戏窗口已关闭：${reason}`);
+    if (gameWindow === win) gameWindow = null;
+    activeGameSession = null;
+    gameLaunchGranted = false;
+    gameCloseReason = "";
+    gameCloseIsError = false;
+    if (launcherWindow && !launcherWindow.isDestroyed()) {
+      sendWindowEvent(launcherWindow, "window:event", { type: "game-closed", reason, isError });
+    }
+  });
+
+  win.loadURL("wuwa://app/gui/index.html?role=game");
+  return { window: win, layout };
 }
 
 // ---------------------------------------------------------------------------
@@ -731,10 +1161,21 @@ async function runSmokeTest(win, file) {
       const api = window.wuwaDirect;
       let state = null;
       let stateError = null;
+      let bootstrapGated = false;
       try {
         state = api && typeof api.getState === "function" ? await api.getState() : null;
       } catch (err) {
         stateError = String((err && err.message) || err);
+      }
+      try {
+        if (api && typeof api.getGameBootstrap === "function") {
+          const boot = await api.getGameBootstrap();
+          bootstrapGated = Boolean(
+            boot && boot.ok === false && boot.error && boot.error.kind === "forbidden",
+          );
+        }
+      } catch {
+        bootstrapGated = false;
       }
       return {
         ready: window.__wuwaReady === true,
@@ -744,10 +1185,12 @@ async function runSmokeTest(win, file) {
         hasRequire: typeof window.require,
         hasProcess: typeof window.process,
         apiKeys: api ? Object.keys(api) : [],
+        bootstrapGated,
         state: state
           ? {
               ok: Boolean(state.ok),
               appVersion: state.appVersion,
+              role: state.role || "",
               found: Boolean(state.session && state.session.found),
               summaryKeys:
                 state.session && state.session.summary ? Object.keys(state.session.summary) : [],
@@ -766,6 +1209,11 @@ async function runSmokeTest(win, file) {
       "logout",
       "getWallet",
       "getGameLoginBridge",
+      "getGameBootstrap",
+      "reportGameStatus",
+      "notifyGameClosed",
+      "focusGameWindow",
+      "requestStopGame",
       "startGame",
       "cancelStart",
       "setFullscreen",
@@ -789,6 +1237,8 @@ async function runSmokeTest(win, file) {
       noNodeGlobals: info.hasRequire === "undefined" && info.hasProcess === "undefined",
       state: Boolean(info.state && info.state.ok),
       appVersion: info.state?.appVersion === EXPERIMENT_VERSION,
+      launcherRole: info.state?.role === "launcher",
+      bootstrapGated: info.bootstrapGated === true,
       sessionShape: Boolean(info.state && typeof info.state.found === "boolean" && !info.stateError),
       noSecretInSummary: forbiddenSummaryKeys.length === 0,
       dataDirOk:
@@ -822,6 +1272,7 @@ async function runSmokeTest(win, file) {
       protocol: info.protocol,
       title: info.title,
       sessionFound: info.state?.found ?? null,
+      stateRole: info.state?.role ?? null,
       stateError: info.stateError || null,
       logFile: APP_LOG_FILE,
       logFileBytes: fileHasContent(APP_LOG_FILE) ? fs.statSync(APP_LOG_FILE).size : 0,
@@ -855,9 +1306,10 @@ app.whenReady().then(() => {
     "main",
     `应用启动 v${EXPERIMENT_VERSION} electron=${process.versions.electron || "?"} chrome=${process.versions.chrome || "?"} node=${process.versions.node || "?"} platform=${process.platform}/${process.arch} packaged=${Boolean(app.isPackaged)}`,
   );
+  Menu.setApplicationMenu(null);
   registerAppProtocol();
   registerIpc();
-  const win = createWindow();
+  const win = createLauncherWindow();
   if (smokeFile) {
     runSmokeTest(win, smokeFile);
   } else {

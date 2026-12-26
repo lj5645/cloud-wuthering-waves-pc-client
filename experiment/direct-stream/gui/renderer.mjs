@@ -51,7 +51,13 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const api = window.wuwaDirect;
-const isSmoke = new URLSearchParams(location.search).has("smoke");
+const queryParams = new URLSearchParams(location.search);
+const isSmoke = queryParams.has("smoke");
+// The app runs in two windows sharing one URL: the compact launcher
+// (login/wallet/start settings) and the dedicated game window (video/input).
+const windowRole = queryParams.get("role") === "game" ? "game" : "launcher";
+const isGameRole = windowRole === "game";
+if (document.body) document.body.dataset.role = windowRole;
 
 const ui = {
   appVersion: $("appVersion"),
@@ -67,12 +73,14 @@ const ui = {
   btnSendCode: $("btnSendCode"),
   sendCodeStatus: $("sendCodeStatus"),
   codeInput: $("codeInput"),
+  agreeCheckbox: $("agreeCheckbox"),
   btnVerify: $("btnVerify"),
   geetestDetails: $("geetestDetails"),
   gtLot: $("gtLot"),
   gtCaptchaOutput: $("gtCaptchaOutput"),
   gtPassToken: $("gtPassToken"),
   gtGenTime: $("gtGenTime"),
+  importDetails: $("importDetails"),
   importText: $("importText"),
   btnImportJson: $("btnImportJson"),
   btnImportFile: $("btnImportFile"),
@@ -97,6 +105,14 @@ const ui = {
   optRegionModel: $("optRegionModel"),
   optSyncRegionModel: $("optSyncRegionModel"),
   btnStart: $("btnStart"),
+  launcherStartProgress: $("launcherStartProgress"),
+  launcherProgressTitle: $("launcherProgressTitle"),
+  launcherProgressMessage: $("launcherProgressMessage"),
+  btnCancelStart: $("btnCancelStart"),
+  launcherRunning: $("launcherRunning"),
+  launcherGameStatus: $("launcherGameStatus"),
+  btnFocusGame: $("btnFocusGame"),
+  btnStopLauncherGame: $("btnStopLauncherGame"),
   btnClearLog: $("btnClearLog"),
   logOutput: $("logOutput"),
   stagePanel: $("stagePanel"),
@@ -115,24 +131,30 @@ const ui = {
   btnCloseStageLog: $("btnCloseStageLog"),
   inputHint: $("inputHint"),
   btnStopGame: $("btnStopGame"),
-  btnStageLock: $("btnStageLock"),
   btnStageFullscreen: $("btnStageFullscreen"),
   stageStatus: $("stageStatus"),
 };
 
 const state = {
+  role: windowRole,
+  appVersion: "",
   session: { found: false },
   fullscreen: false,
   wallet: null,
   walletErrorText: "",
   walletBusy: false,
   gamePhase: "idle",
+  gameRunning: false,
+  gameStopping: false,
+  gameStatusText: "",
+  gameWindow: null,
   currentOptions: null,
 };
 
 let runtime = null;
 let startAttempt = 0;
 let walletRequestId = 0;
+let gameExiting = false;
 const logLines = [];
 const MAX_LOG_LINES = 400;
 const MAX_LOG_LINE_CHARS = 1000;
@@ -377,22 +399,79 @@ function updateAccountUi() {
 
 function updateFullscreenUi() {
   const label = state.fullscreen ? "退出全屏 (F11)" : "全屏 (F11)";
-  ui.btnFullscreen.textContent = label;
-  ui.btnStageFullscreen.textContent = label;
-  ui.btnFullscreen.hidden = !(state.gamePhase === "idle" && state.session?.found);
+  if (ui.btnFullscreen) ui.btnFullscreen.textContent = label;
+  if (ui.btnStageFullscreen) ui.btnStageFullscreen.textContent = label;
+  if (ui.btnFullscreen) {
+    ui.btnFullscreen.hidden =
+      isGameRole ||
+      !(
+        state.session?.found &&
+        state.gamePhase === "idle" &&
+        !state.gameRunning &&
+        !state.gameStopping
+      );
+  }
+}
+
+function settingsControls() {
+  return [
+    ui.optResolution,
+    ui.optFps,
+    ui.optBitrateGear,
+    ui.optPayType,
+    ui.optRegionModel,
+    ui.optSyncRegionModel,
+  ].filter(Boolean);
 }
 
 function updateStartButton() {
-  ui.btnStart.disabled = state.gamePhase !== "idle" || !state.session?.found;
+  if (!ui.btnStart) return;
+  const starting = state.gamePhase === "starting";
+  const busy = starting || state.gameRunning || state.gameStopping;
+  ui.btnStart.disabled = busy || !state.session?.found;
+  ui.btnStart.textContent = starting
+    ? "正在启动..."
+    : state.gameRunning
+      ? "游戏运行中（独立窗口）"
+      : "开始游戏";
+
+  if (ui.launcherStartProgress) {
+    const showProgress = !isGameRole && starting;
+    ui.launcherStartProgress.hidden = !showProgress;
+  }
+  if (ui.btnCancelStart) ui.btnCancelStart.disabled = !starting;
+  if (ui.launcherRunning) {
+    ui.launcherRunning.hidden = isGameRole || !state.gameRunning;
+  }
+  if (ui.launcherGameStatus) {
+    ui.launcherGameStatus.textContent =
+      state.gameStatusText ||
+      (state.gameStopping ? "正在通知游戏窗口停止..." : "独立游戏窗口已打开");
+  }
+  if (ui.btnFocusGame) ui.btnFocusGame.disabled = !state.gameRunning;
+  if (ui.btnStopLauncherGame) {
+    ui.btnStopLauncherGame.disabled = state.gameStopping;
+    ui.btnStopLauncherGame.textContent = state.gameStopping ? "正在停止..." : "停止游戏";
+  }
+  for (const el of settingsControls()) el.disabled = busy;
+  if (ui.btnLogout) ui.btnLogout.disabled = busy;
 }
 
 function renderPanels() {
   const loggedIn = Boolean(state.session?.found);
   const idle = state.gamePhase === "idle";
-  ui.booting.hidden = true;
-  ui.loginPanel.hidden = !(idle && !loggedIn);
-  ui.launcherPanel.hidden = !(idle && loggedIn);
-  ui.stagePanel.hidden = idle;
+  if (ui.booting) ui.booting.hidden = true;
+  if (isGameRole) {
+    if (ui.loginPanel) ui.loginPanel.hidden = true;
+    if (ui.launcherPanel) ui.launcherPanel.hidden = true;
+    if (ui.stagePanel) ui.stagePanel.hidden = false;
+  } else {
+    if (ui.stagePanel) ui.stagePanel.hidden = true;
+    if (ui.loginPanel) {
+      ui.loginPanel.hidden = !(idle && !loggedIn && !state.gameRunning && !state.gameStopping);
+    }
+    if (ui.launcherPanel) ui.launcherPanel.hidden = !loggedIn;
+  }
   updateFullscreenUi();
   updateStartButton();
 }
@@ -484,6 +563,12 @@ async function refreshWallet() {
 // Login actions
 // ---------------------------------------------------------------------------
 
+function setSendCodeStatus(text) {
+  if (!ui.sendCodeStatus) return;
+  ui.sendCodeStatus.textContent = text || "";
+  ui.sendCodeStatus.hidden = !text;
+}
+
 async function handleSendCode() {
   if (!api) return;
   clearError();
@@ -494,21 +579,22 @@ async function handleSendCode() {
   }
   const geetest = collectGeetest();
   ui.btnSendCode.disabled = true;
-  ui.sendCodeStatus.textContent = "正在发送...";
+  setSendCodeStatus("正在发送...");
   try {
     const res = await api.loginSendCode({ phone, ...(geetest ? { geetest } : {}) });
     if (res?.ok) {
-      ui.sendCodeStatus.textContent = "验证码已发送，请查看短信";
+      setSendCodeStatus("验证码已发送，请查看短信");
+      ui.btnSendCode.textContent = "重新获取";
       logLine("[登录] 短信验证码已发送");
     } else {
-      ui.sendCodeStatus.textContent = "";
+      setSendCodeStatus("");
       const message = errorText(res?.error);
       showError(`发送验证码失败：${message}`);
       logLine(`[登录] 发送验证码失败：${message}`);
       if (res?.error?.kind === "geetest") ui.geetestDetails.open = true;
     }
   } catch (err) {
-    ui.sendCodeStatus.textContent = "";
+    setSendCodeStatus("");
     showError(`发送验证码失败：${err?.message || err}`);
   } finally {
     ui.btnSendCode.disabled = false;
@@ -520,6 +606,10 @@ async function handleVerify() {
   clearError();
   const phone = ui.phoneInput.value.trim();
   const code = ui.codeInput.value.trim();
+  if (!ui.agreeCheckbox?.checked) {
+    showError("请先阅读并勾选同意《用户协议》与《隐私政策》");
+    return;
+  }
   if (!phone) {
     showError("请输入手机号");
     return;
@@ -530,11 +620,11 @@ async function handleVerify() {
   }
   const geetest = collectGeetest();
   ui.btnVerify.disabled = true;
-  ui.sendCodeStatus.textContent = "正在登录...";
+  setSendCodeStatus("正在登录...");
   try {
     const res = await api.loginVerify({ phone, code, ...(geetest ? { geetest } : {}) });
     if (res?.ok) {
-      ui.sendCodeStatus.textContent = "";
+      setSendCodeStatus("");
       ui.codeInput.value = "";
       clearGeetest();
       if (Array.isArray(res.warnings)) {
@@ -545,14 +635,14 @@ async function handleVerify() {
       setStatus("登录成功，正在查询时长...", "ok");
       await refreshWallet();
     } else {
-      ui.sendCodeStatus.textContent = "";
+      setSendCodeStatus("");
       const message = errorText(res?.error);
       showError(`登录失败：${message}`);
       logLine(`[登录] 登录失败：${message}`);
       if (res?.error?.kind === "geetest") ui.geetestDetails.open = true;
     }
   } catch (err) {
-    ui.sendCodeStatus.textContent = "";
+    setSendCodeStatus("");
     showError(`登录失败：${err?.message || err}`);
   } finally {
     ui.btnVerify.disabled = false;
@@ -652,9 +742,65 @@ async function toggleFullscreen() {
 }
 
 function handleWindowEvent(payload) {
-  if (payload?.type === "fullscreen") {
+  if (!payload || typeof payload !== "object") return;
+  if (payload.type === "fullscreen") {
     state.fullscreen = Boolean(payload.fullscreen);
     updateFullscreenUi();
+    return;
+  }
+  if (isGameRole) {
+    if (payload.type === "stop-request") {
+      logLine(`[游戏窗口] 收到启动器停止请求：${payload.reason || "停止游戏"}`);
+      stopGame(payload.reason || "已从启动器停止游戏");
+    }
+    return;
+  }
+  if (payload.type === "game-status") {
+    applyLauncherGameStatus(payload.phase, payload.message);
+    return;
+  }
+  if (payload.type === "game-closed") {
+    handleLauncherGameClosed(payload);
+  }
+}
+
+function applyLauncherGameStatus(phase, message) {
+  const text = String(message ?? "").slice(0, 300);
+  if (text) state.gameStatusText = text;
+  updateStartButton();
+  if (phase === "error") {
+    setStatus(text ? `游戏窗口异常：${text}` : "游戏窗口异常", "error");
+  } else if (phase === "stopped") {
+    setStatus("游戏已结束", "ok");
+  } else if (phase === "streaming") {
+    setStatus("游戏画面运行中（独立窗口）", "ok");
+  } else if (phase === "connecting") {
+    setStatus("游戏窗口正在连接...", "busy");
+  } else if (text) {
+    setStatus(text, "");
+  }
+}
+
+function handleLauncherGameClosed(payload) {
+  const reason = String(payload?.reason || "游戏窗口已关闭");
+  const isError = Boolean(payload?.isError);
+  const wasStarting = state.gamePhase === "starting";
+  if (wasStarting) startAttempt += 1;
+  state.gamePhase = "idle";
+  state.currentOptions = null;
+  state.gameRunning = false;
+  state.gameStopping = false;
+  state.gameWindow = null;
+  state.gameStatusText = "";
+  renderPanels();
+  updateStartButton();
+  renderWallet();
+  logLine(`[游戏窗口] 已关闭：${reason}`);
+  if (isError) {
+    setStatus("游戏窗口异常结束", "error");
+    showError(`游戏窗口已关闭：${reason}`);
+  } else {
+    setStatus("游戏已结束", "ok");
   }
 }
 
@@ -694,33 +840,26 @@ function updateStreamingWaitingOverlay(title, message) {
 
 function refreshStageStatus(rt) {
   if (!rt || rt.closed) return;
-  const locked = document.pointerLockElement === ui.gameVideo;
   const parts = [`${rt.target.ip}:${rt.target.port}`];
   if (rt.videoPlaying) parts.push("画面已连接");
   else if (rt.videoTrack) parts.push("已收到视频轨道，等待画面");
   else parts.push("等待画面");
   if (!rt.dcOpen) parts.push("等待数据通道");
-  else if (locked) parts.push("键鼠已锁定");
-  else if (rt.cursorStatus === "show") parts.push("游戏光标模式");
-  else parts.push("点击画面锁定键鼠");
+  else if (rt.cursorStatus === "show") parts.push("游戏显示光标");
+  else if (rt.cursorStatus === "hide") parts.push("系统光标已隐藏");
+  else parts.push("键鼠直通（未锁定）");
   ui.stageStatus.textContent = parts.join(" · ");
   const showHint = Boolean(rt.videoPlaying && rt.dcOpen);
   ui.inputHint.hidden = !showHint;
   if (showHint) {
-    ui.inputHint.textContent = locked
-      ? "键鼠已锁定 · 按 Esc 释放鼠标 · F11 全屏"
-      : rt.cursorStatus === "show"
-        ? "游戏显示光标：直接点击/拖动画面 · 「锁定键鼠」可强制锁定 · F11 全屏"
-        : "点击画面锁定鼠标和键盘（未锁定时也会发送键鼠） · Esc 释放 · F11 全屏";
+    ui.inputHint.textContent =
+      rt.cursorStatus === "show"
+        ? "游戏显示光标 · Esc/Alt 原样发送给游戏 · F11 全屏"
+        : "键鼠输入已启用（未锁定指针）· Esc/Alt 原样发送给游戏 · F11 全屏";
   }
 }
 
 function cleanupStageUi() {
-  try {
-    if (document.pointerLockElement) document.exitPointerLock();
-  } catch {
-    // ignore
-  }
   try {
     ui.gameVideo.style.cursor = "";
   } catch {
@@ -797,7 +936,6 @@ function createRuntime(options, sdkData, target) {
     readyTimer: null,
     heartbeatTimer: null,
     inputStatsTimer: null,
-    cursorExitTimer: null,
     readyLogged: false,
     keepLiveLogged: false,
     heartbeatAckLogged: false,
@@ -810,9 +948,6 @@ function createRuntime(options, sdkData, target) {
     pressedButtons: new Set(),
     mouseRaf: 0,
     pendingMouse: null,
-    pointerLocked: false,
-    pointerLockPending: false,
-    pointerLockPendingAt: 0,
     cursorStatus: "",
     cursorIconUrl: "",
     cursorXHotspot: 0,
@@ -896,10 +1031,9 @@ function flushInputStats(rt) {
   }
   stats.pending = false;
   if (parts.length === 0) return;
-  const locked = document.pointerLockElement === ui.gameVideo ? "是" : "否";
   logLine(
     `键鼠输入已发送（最近 5 秒）：${parts.join(" ")}；累计 ${stats.total} 包/${stats.bytes}B；` +
-      `指针锁定=${locked}，云端光标=${rt.cursorStatus || "未知"}`,
+      `云端光标=${rt.cursorStatus || "未知"}，Esc/Alt 透传`,
   );
 }
 
@@ -972,7 +1106,7 @@ function syncMouseStateGameSize(rt) {
   );
 }
 
-function updateMouseFromEvent(rt, event, pointerLocked) {
+function updateMouseFromEvent(rt, event) {
   const rect = getGameVideoContentRect();
   const size = getGameVideoResolution(rt);
   const next = updateMouseState(rt.mouseState, {
@@ -986,7 +1120,6 @@ function updateMouseFromEvent(rt, event, pointerLocked) {
     clientY: event.clientY,
     movementX: event.movementX,
     movementY: event.movementY,
-    pointerLocked: Boolean(pointerLocked),
   });
   rt.mouseState = next;
   return next;
@@ -996,7 +1129,10 @@ function applyGameCursorStyle(rt) {
   const el = ui.gameVideo;
   if (!el) return;
   try {
-    if (
+    if (rt && rt.cursorStatus === "hide") {
+      // The game hides the OS cursor and expects game-rendered cursor data.
+      el.style.cursor = "none";
+    } else if (
       rt &&
       rt.cursorStatus === "show" &&
       rt.cursorIconUrl &&
@@ -1056,11 +1192,6 @@ function releaseAllInputs(rt) {
 function closeRuntime(rt, { sendExit = true } = {}) {
   if (!rt || rt.closed) return;
   releaseAllInputs(rt);
-  try {
-    if (document.pointerLockElement === ui.gameVideo) document.exitPointerLock();
-  } catch {
-    // ignore
-  }
   rt.closed = true;
   if (rt.rejectSignal) {
     const reject = rt.rejectSignal;
@@ -1097,16 +1228,11 @@ function closeRuntime(rt, { sendExit = true } = {}) {
   if (rt.hostMessageIgnoredSeen instanceof Set) rt.hostMessageIgnoredSeen.clear();
   if (rt.gameDataSpecialSeen instanceof Set) rt.gameDataSpecialSeen.clear();
   rt.loginBridgeChain = null;
-  if (rt.cursorExitTimer) {
-    clearTimeout(rt.cursorExitTimer);
-    rt.cursorExitTimer = null;
-  }
   if (rt.mouseRaf) {
     cancelAnimationFrame(rt.mouseRaf);
     rt.mouseRaf = 0;
   }
   rt.pendingMouse = null;
-  rt.pointerLockPending = false;
 
   const dc = rt.dc;
   const remoteDc = rt.remoteDc;
@@ -1191,36 +1317,50 @@ function closeRuntime(rt, { sendExit = true } = {}) {
   if (runtime === rt) runtime = null;
 }
 
-function finishToLauncher(reason, { isError = true } = {}) {
-  if (runtime) {
-    const rt = runtime;
-    closeRuntime(rt, { sendExit: false });
+function reportGameStatus(phase, message) {
+  if (!isGameRole || !api || typeof api.reportGameStatus !== "function") return;
+  try {
+    const pending = api.reportGameStatus({
+      phase: String(phase || "info"),
+      message: String(message ?? "").slice(0, 300),
+    });
+    if (pending && typeof pending.catch === "function") pending.catch(() => {});
+  } catch {
+    // status reporting must never break gameplay
   }
+}
+
+// Close the dedicated game window: clean up WebRTC/CtrlMsg state, tell the
+// launcher why (error or normal stop), then let main close this window.
+function exitGameWindow(reason, { isError = false } = {}) {
+  if (!isGameRole || gameExiting) return;
+  gameExiting = true;
+  if (runtime) closeRuntime(runtime, { sendExit: false });
   state.gamePhase = "idle";
   state.currentOptions = null;
   cleanupStageUi();
-  renderPanels();
-  updateStartButton();
-  renderWallet();
-  if (reason) logLine(reason);
-  if (isError) {
-    setStatus("连接已断开", "error");
-    if (reason) showError(reason);
-  } else {
-    setStatus("就绪", "ok");
+  const finalReason = String(reason || (isError ? "游戏异常结束" : "游戏已结束")).slice(0, 300);
+  reportGameStatus(isError ? "error" : "stopped", finalReason);
+  logLine(`[游戏窗口] 即将关闭：${finalReason}`);
+  try {
+    if (api && typeof api.notifyGameClosed === "function") {
+      api.notifyGameClosed({ reason: finalReason, isError });
+    }
+  } catch {
+    // main also closes the window if the renderer disappears
   }
 }
 
 function handleRuntimeLost(rt, reason) {
   if (!isRuntimeActive(rt)) return;
-  finishToLauncher(reason, { isError: true });
+  exitGameWindow(reason, { isError: true });
 }
 
 function handleServerExit(rt, result) {
   if (!isRuntimeActive(rt)) return;
   const parts = [`云端结束游戏 (code=${result.code})`];
   if (result.message) parts.push(String(result.message).slice(0, 160));
-  finishToLauncher(parts.join("："), { isError: false });
+  exitGameWindow(parts.join("："), { isError: false });
 }
 
 // ---------------------------------------------------------------------------
@@ -1875,24 +2015,6 @@ function handleCursorCommand(rt, result) {
       logLine("云端光标模式：隐藏（键鼠操作游戏画面）");
     }
   }
-  if (status === "show") {
-    if (document.pointerLockElement === ui.gameVideo) {
-      if (rt.cursorExitTimer) clearTimeout(rt.cursorExitTimer);
-      rt.cursorExitTimer = setTimeout(() => {
-        rt.cursorExitTimer = null;
-        if (!isRuntimeActive(rt) || rt.cursorStatus !== "show") return;
-        try {
-          document.exitPointerLock();
-        } catch {
-          // ignore
-        }
-      }, 0);
-    }
-  } else if (prev !== "hide") {
-    if (canSendGameInput(rt) && document.pointerLockElement !== ui.gameVideo) {
-      requestGamePointerLock({ auto: true });
-    }
-  }
   refreshStageStatus(rt);
 }
 
@@ -2192,12 +2314,11 @@ function mediaNote(rt, key, text) {
 function rtcStatusPlain(rt) {
   if (!rt || !rt.pc) return "pc=unavailable";
   const pc = rt.pc;
-  const locked = document.pointerLockElement === ui.gameVideo ? "yes" : "no";
   return (
     `conn=${pc.connectionState || "?"} ice=${pc.iceConnectionState || "?"} ` +
     `gather=${pc.iceGatheringState || "?"} sig=${pc.signalingState || "?"} ` +
     `dc=${rt.dc?.readyState || "none"} remoteDc=${rt.remoteDc?.readyState || "none"} localCand=${rt.localCandidateCount || 0} ` +
-    `lock=${locked} cursor=${rt.cursorStatus || "unknown"} localIm=${rt.localImSent ? "yes" : "no"} ` +
+    `input=direct cursor=${rt.cursorStatus || "unknown"} localIm=${rt.localImSent ? "yes" : "no"} ` +
     `channelType=${rt.channelTypeSent ? "yes" : "no"} intercept=${rt.interceptAppSent ? "yes" : "no"} ` +
     `preopen=${rt.isPreopen || 0} loginReply=${rt.cloudLoginReplyLogged || rt.prelaunchReplyLogged ? "yes" : "no"} ` +
     `firstFrame=${rt.firstFrameSettingsSent ? "yes" : "no"} pendingGameData=${rt.pendingGameData?.size || 0}`
@@ -2468,8 +2589,9 @@ async function connectBrowserStream(startResult, options) {
   showStageOverlay(
     "正在连接游戏服务器",
     `目标 ${target.ip}:${target.port}，正在建立 WebRTC 连接...`,
-    { spinner: true, cancelLabel: "取消连接" },
+    { spinner: true, cancelLabel: "停止并关闭" },
   );
+  reportGameStatus("connecting", `正在连接游戏服务器 ${target.ip}:${target.port}`);
   refreshStageStatus(rt);
   logLine(
     `云端已下发，目标服务器 ${target.ip}:${target.port} (${target.source || "unknown"})；` +
@@ -2660,6 +2782,7 @@ async function connectBrowserStream(startResult, options) {
   rt.remoteSet = true;
   state.gamePhase = "streaming";
   setStatus("已进入游戏会话，等待画面...", "busy");
+  reportGameStatus("streaming", "已进入游戏会话，正在等待画面...");
   renderPanels();
   if (!rt.videoPlaying) {
     showStageOverlay("等待游戏画面", "WebRTC 握手已完成，正在等待视频流到达...", {
@@ -2680,11 +2803,30 @@ async function connectBrowserStream(startResult, options) {
 // Start / stop actions
 // ---------------------------------------------------------------------------
 
-function returnToIdleFromStart(message) {
-  if (runtime) closeRuntime(runtime, { sendExit: false });
+const LAUNCH_PROGRESS_TITLES = {
+  wallet: "正在查询可用时长",
+  speed: "正在测速并选择区服",
+  dispatch: "正在申请云端启动",
+  queue: "正在排队等待",
+  waiting: "正在等待云端就绪",
+  ready: "正在打开独立游戏窗口",
+  cancelled: "正在取消启动",
+};
+
+function updateLauncherProgress(title, message) {
+  if (isGameRole) return;
+  if (ui.launcherProgressTitle && title) ui.launcherProgressTitle.textContent = title;
+  if (ui.launcherProgressMessage) {
+    ui.launcherProgressMessage.textContent = String(message ?? "").slice(0, 300);
+  }
+}
+
+function returnToLauncherIdle(message) {
   state.gamePhase = "idle";
   state.currentOptions = null;
-  cleanupStageUi();
+  state.gameRunning = false;
+  state.gameStopping = false;
+  state.gameStatusText = "";
   renderPanels();
   updateStartButton();
   renderWallet();
@@ -2692,14 +2834,12 @@ function returnToIdleFromStart(message) {
   if (message) logLine(message);
 }
 
-function failStart(message) {
-  if (runtime) {
-    const rt = runtime;
-    closeRuntime(rt, { sendExit: false });
-  }
+function failLauncherStart(message) {
   state.gamePhase = "idle";
   state.currentOptions = null;
-  cleanupStageUi();
+  state.gameRunning = false;
+  state.gameStopping = false;
+  state.gameStatusText = "";
   renderPanels();
   updateStartButton();
   renderWallet();
@@ -2709,24 +2849,23 @@ function failStart(message) {
 }
 
 async function handleStartGame() {
-  if (!api || state.gamePhase !== "idle" || !state.session?.found) return;
+  if (!api || isGameRole) return;
+  if (state.gamePhase !== "idle" || state.gameRunning || state.gameStopping || !state.session?.found) return;
   clearError();
   const options = readSettings();
   saveSettings();
   const attempt = ++startAttempt;
   state.currentOptions = options;
   state.gamePhase = "starting";
-  cleanupStageUi();
+  state.gameRunning = false;
+  state.gameStopping = false;
+  state.gameStatusText = "正在启动云游戏...";
   renderPanels();
   updateStartButton();
+  updateLauncherProgress("正在启动云游戏", "正在登录云端并申请启动...");
   setStatus("正在启动云游戏...", "busy");
-  showStageOverlay("正在启动云游戏", "正在登录云端并申请启动...", {
-    spinner: true,
-    cancelLabel: "取消启动",
-  });
-  ui.stageStatus.textContent = `${options.width}×${options.height} · ${options.fps} FPS`;
   logLine(
-    `开始启动：${options.width}×${options.height} @${options.fps}FPS，码率档位 ${options.bitrateGear}，扣费方式 ${options.payType}，区服策略 ${options.regionModel}`,
+    `[启动] 开始启动：${options.width}×${options.height} @${options.fps}FPS，码率档位 ${options.bitrateGear}，扣费方式 ${options.payType}，区服策略 ${options.regionModel}`,
   );
 
   let res;
@@ -2734,7 +2873,7 @@ async function handleStartGame() {
     res = await api.startGame({ options });
   } catch (err) {
     if (attempt === startAttempt && state.gamePhase === "starting") {
-      failStart(`启动请求失败：${err?.message || err}`);
+      failLauncherStart(`启动请求失败：${err?.message || err}`);
     }
     return;
   }
@@ -2742,103 +2881,131 @@ async function handleStartGame() {
   if (!res?.ok) {
     const err = res?.error;
     if (err?.kind === "aborted") {
-      returnToIdleFromStart("启动已取消");
+      returnToLauncherIdle("启动已取消");
     } else {
-      failStart(`启动失败：${errorText(err)}`);
+      failLauncherStart(`启动失败：${errorText(err)}`);
     }
     return;
   }
+
+  // Main opened the dedicated game window; the launcher does not own the
+  // WebRTC stream anymore. It only tracks the window and receives status.
+  const winInfo = res.gameWindow || {};
+  const layoutText = winInfo.contentWidth
+    ? `${winInfo.contentWidth}×${winInfo.contentHeight} DIP（目标 ${winInfo.targetWidth}×${winInfo.targetHeight}${
+        winInfo.clamped ? "，受屏幕可用区域限制已等比缩小" : ""
+      }）`
+    : "独立窗口";
+  state.gamePhase = "idle";
+  state.currentOptions = null;
+  state.gameRunning = true;
+  state.gameStopping = false;
+  state.gameWindow = winInfo;
+  state.gameStatusText = `游戏窗口已打开：${layoutText}`;
+  updateLauncherProgress("游戏窗口已打开", state.gameStatusText);
+  renderPanels();
+  updateStartButton();
+  setStatus("游戏运行中（独立窗口）", "ok");
+  logLine(`[启动] 已打开独立游戏窗口：${layoutText}；Esc/Alt 将原样发送给游戏`);
+}
+
+async function handleCancelStart() {
+  if (!api || isGameRole || state.gamePhase !== "starting") return;
+  if (ui.btnCancelStart) ui.btnCancelStart.disabled = true;
+  logLine("[启动] 正在取消启动...");
+  updateLauncherProgress("正在取消启动", "正在通知云端取消排队/启动...");
   try {
-    await connectBrowserStream(res, options);
+    await api.cancelStart();
+  } catch {
+    // main promise will also resolve; ignore invoke error
+  }
+  setTimeout(() => {
+    if (state.gamePhase === "starting") {
+      startAttempt += 1;
+      returnToLauncherIdle("启动已取消");
+    }
+  }, 5000);
+}
+
+async function requestStopFromLauncher() {
+  if (!api || isGameRole || !state.gameRunning || state.gameStopping) return;
+  state.gameStopping = true;
+  state.gameStatusText = "正在通知游戏窗口停止...";
+  updateStartButton();
+  setStatus("正在停止游戏...", "busy");
+  logLine("[启动] 正在请求独立游戏窗口停止游戏...");
+  let res;
+  try {
+    res = await api.requestStopGame({ reason: "已从启动器停止游戏" });
   } catch (err) {
-    if (attempt !== startAttempt) return;
-    if (err?.cancelled || state.gamePhase === "idle") return;
-    failStart(`连接游戏服务器失败：${err?.message || err}`);
+    state.gameStopping = false;
+    state.gameStatusText = "停止请求发送失败";
+    updateStartButton();
+    setStatus("停止失败", "error");
+    showError(`请求停止游戏失败：${err?.message || err}`);
+    return;
+  }
+  if (res && res.ok === false) {
+    state.gameStopping = false;
+    state.gameStatusText = "停止请求失败";
+    updateStartButton();
+    setStatus("停止失败", "error");
+    showError(`请求停止游戏失败：${errorText(res.error)}`);
+    return;
+  }
+  setTimeout(() => {
+    if (state.gameRunning && state.gameStopping) {
+      state.gameStopping = false;
+      state.gameStatusText = "尚未收到游戏窗口关闭，可点击「切换到游戏窗口」手动关闭";
+      updateStartButton();
+      setStatus("游戏仍在运行", "");
+    }
+  }, 4000);
+}
+
+async function handleFocusGame() {
+  if (!api || isGameRole || !state.gameRunning) return;
+  try {
+    const res = await api.focusGameWindow();
+    if (res && res.ok === false) {
+      showError(`切换到游戏窗口失败：${errorText(res.error)}`);
+    }
+  } catch (err) {
+    showError(`切换到游戏窗口失败：${err?.message || err}`);
   }
 }
 
-async function stopGame(reason = "已停止游戏") {
-  if (state.gamePhase === "starting") {
-    logLine("正在取消启动...");
-    showStageOverlay("正在取消启动", "正在通知云端取消排队/启动...", {
-      spinner: true,
-      cancelLabel: null,
-    });
-    try {
-      await api.cancelStart();
-    } catch {
-      // main promise will also resolve; ignore invoke error
-    }
-    setTimeout(() => {
-      if (state.gamePhase === "starting") {
-        startAttempt += 1;
-        returnToIdleFromStart("已取消启动");
-      }
-    }, 5000);
+function failStart(message) {
+  if (!isGameRole) {
+    failLauncherStart(message);
     return;
   }
-  if (state.gamePhase === "idle") return;
+  if (runtime) {
+    const rt = runtime;
+    closeRuntime(rt, { sendExit: false });
+  }
+  state.gamePhase = "idle";
+  state.currentOptions = null;
+  logLine(`[错误] ${message}`);
+  exitGameWindow(message, { isError: true });
+}
+
+async function stopGame(reason = "已停止游戏") {
+  if (!isGameRole) {
+    if (state.gamePhase === "starting") await handleCancelStart();
+    return;
+  }
+  if (gameExiting) return;
   if (runtime) {
     const rt = runtime;
     closeRuntime(rt, { sendExit: true });
   }
-  state.gamePhase = "idle";
-  state.currentOptions = null;
-  cleanupStageUi();
-  clearError();
-  renderPanels();
-  updateStartButton();
-  renderWallet();
-  setStatus("就绪", "ok");
-  logLine(reason);
+  exitGameWindow(reason, { isError: false });
 }
 
 // ---------------------------------------------------------------------------
-// Game input (legacy Welink CtrlMsg protocol)
+// Game input (Welink CtrlMsg protocol, no Pointer Lock)
 // ---------------------------------------------------------------------------
-
-function notePointerLockError(rt, detail) {
-  if (rt) {
-    rt.pointerLockPending = false;
-    const now = Date.now();
-    if (rt.lastPointerLockErrorAt && now - rt.lastPointerLockErrorAt < 3000) return;
-    rt.lastPointerLockErrorAt = now;
-  }
-  logLine(detail ? `请求锁定鼠标失败：${detail}` : "浏览器拒绝了鼠标锁定请求");
-}
-
-function requestGamePointerLock(options = {}) {
-  const rt = runtime;
-  if (!rt || rt.closed || !isRuntimeActive(rt)) return false;
-  const force = Boolean(options?.force);
-  if (document.pointerLockElement === ui.gameVideo) return false;
-  if (!rt.videoPlaying || !canCaptureInput(rt)) return false;
-  if (!force && rt.cursorStatus === "show") return false;
-  if (isStageLogDrawerOpen()) return false;
-  const now = Date.now();
-  if (rt.pointerLockPending && now - Number(rt.pointerLockPendingAt || 0) < 1500) return false;
-  rt.pointerLockPending = true;
-  rt.pointerLockPendingAt = now;
-  setTimeout(() => {
-    if (rt.pointerLockPending && rt.pointerLockPendingAt === now) {
-      rt.pointerLockPending = false;
-    }
-  }, 1600);
-  try {
-    const result = ui.gameVideo.requestPointerLock();
-    if (result && typeof result.then === "function") {
-      result.then(
-        () => {},
-        (err) => notePointerLockError(rt, err?.message || String(err)),
-      );
-    } else if (result && typeof result.catch === "function") {
-      result.catch((err) => notePointerLockError(rt, err?.message || String(err)));
-    }
-  } catch (err) {
-    notePointerLockError(rt, err?.message || String(err));
-  }
-  return true;
-}
 
 function isStageUiEventTarget(target) {
   if (!(target instanceof Element)) return false;
@@ -2855,6 +3022,9 @@ function keyIdForEvent(event, rawKeyCode) {
 }
 
 function onKeyDown(event) {
+  // F11 is the only host shortcut in the game window. Esc (in-game menu) and
+  // Alt (in-game show-cursor) are never intercepted; they fall through to the
+  // normal CtrlMsg key path below and are sent to the game.
   if (event.key === "F11") {
     event.preventDefault();
     toggleFullscreen();
@@ -2905,20 +3075,15 @@ function onKeyUp(event) {
 function onMouseMove(event) {
   const rt = runtime;
   if (!rt || rt.closed || !canSendGameInput(rt)) return;
-  const locked = document.pointerLockElement === ui.gameVideo;
-  if (!locked && event.target !== ui.gameVideo) return;
-  const next = updateMouseFromEvent(rt, event, locked);
+  if (event.target !== ui.gameVideo) return;
+  const next = updateMouseFromEvent(rt, event);
   rt.pendingMouse = next;
-  rt.pendingMouseLocked = locked;
   if (rt.mouseRaf) return;
   rt.mouseRaf = requestAnimationFrame(() => {
     rt.mouseRaf = 0;
     const pending = rt.pendingMouse;
-    const pendingLocked = Boolean(rt.pendingMouseLocked);
     rt.pendingMouse = null;
     if (!pending || !isRuntimeActive(rt) || !canSendGameInput(rt)) return;
-    const nowLocked = document.pointerLockElement === ui.gameVideo;
-    if (pendingLocked !== nowLocked) return;
     sendInputEntries(
       rt,
       [
@@ -2937,12 +3102,11 @@ function onMouseMove(event) {
 function onMouseDown(event) {
   const rt = runtime;
   if (!rt || rt.closed || !canSendGameInput(rt)) return;
-  const locked = document.pointerLockElement === ui.gameVideo;
-  if (!locked) updateMouseFromEvent(rt, event, false);
+  updateMouseFromEvent(rt, event);
   const entry = makeMouseButtonEntry(rt, event.button, INPUT_STATE.DOWN);
   if (!entry) return;
   event.preventDefault();
-  if (!locked && document.activeElement instanceof HTMLElement) {
+  if (document.activeElement instanceof HTMLElement) {
     try {
       document.activeElement.blur();
     } catch {
@@ -2950,7 +3114,6 @@ function onMouseDown(event) {
     }
   }
   if (sendInputEntries(rt, [entry], "mouseDown")) rt.pressedButtons.add(event.button);
-  if (!locked && event.button === 0) requestGamePointerLock({ auto: true });
 }
 
 function onMouseUp(event) {
@@ -2959,7 +3122,7 @@ function onMouseUp(event) {
   const button = event.button;
   if (!rt.pressedButtons.has(button)) return;
   rt.pressedButtons.delete(button);
-  if (document.pointerLockElement !== ui.gameVideo) updateMouseFromEvent(rt, event, false);
+  if (event.target === ui.gameVideo) updateMouseFromEvent(rt, event);
   const entry = makeMouseButtonEntry(rt, button, INPUT_STATE.UP);
   if (entry && rt.dc && rt.dc.readyState === "open") {
     if (sendInputEntries(rt, [entry], "mouseUp")) event.preventDefault();
@@ -2969,8 +3132,7 @@ function onMouseUp(event) {
 function onMouseWheel(event) {
   const rt = runtime;
   if (!rt || rt.closed || !canSendGameInput(rt)) return;
-  const locked = document.pointerLockElement === ui.gameVideo;
-  if (!locked) updateMouseFromEvent(rt, event, false);
+  updateMouseFromEvent(rt, event);
   event.preventDefault();
   const value = normalizeWheelValue(event);
   if (!value) return;
@@ -2990,30 +3152,6 @@ function onMouseWheel(event) {
   );
 }
 
-function onPointerLockChange() {
-  const rt = runtime;
-  if (!rt || rt.closed) return;
-  const locked = document.pointerLockElement === ui.gameVideo;
-  if (locked) {
-    rt.pointerLockPending = false;
-    if (rt.pointerLocked !== true) {
-      rt.pointerLocked = true;
-      logLine("键鼠已锁定到游戏画面（按 Esc 释放鼠标）");
-    }
-  } else {
-    const wasLocked = rt.pointerLocked === true;
-    rt.pointerLocked = false;
-    rt.pointerLockPending = false;
-    if (wasLocked) logLine("键鼠锁定已释放");
-    releaseAllInputs(rt);
-  }
-  refreshStageStatus(rt);
-}
-
-function onPointerLockError() {
-  notePointerLockError(runtime, "");
-}
-
 // ---------------------------------------------------------------------------
 // Main-process events
 // ---------------------------------------------------------------------------
@@ -3024,24 +3162,29 @@ function handleGameEvent(event) {
     logLine(event.line);
     return;
   }
-  if (event.type === "progress") {
-    if (state.gamePhase !== "starting") return;
-    if (event.phase === "wallet" && event.wallet) {
-      state.wallet = event.wallet;
-      state.walletErrorText = "";
-      renderWallet();
+  if (event.type !== "progress") return;
+  if (isGameRole) return;
+  if (event.phase === "wallet" && event.wallet) {
+    state.wallet = event.wallet;
+    state.walletErrorText = "";
+    renderWallet();
+  }
+  if (event.phase === "cancelled") {
+    if (state.gamePhase === "starting") {
+      startAttempt += 1;
+      returnToLauncherIdle("启动已取消");
     }
-    if (event.phase === "cancelled") {
-      returnToIdleFromStart("启动已取消");
-      return;
-    }
-    showStageOverlay("正在启动云游戏", event.message || "", {
-      spinner: true,
-      cancelLabel: "取消启动",
-    });
-    if (event.phase === "dispatch" && event.providerType !== undefined && event.providerType !== null) {
-      logLine(`云端下发通道 providerType=${event.providerType}`);
-    }
+    return;
+  }
+  if (state.gamePhase !== "starting") return;
+  if (event.phase === "dispatch" && event.providerType !== undefined && event.providerType !== null) {
+    logLine(`云端下发通道 providerType=${event.providerType}`);
+  }
+  const title = LAUNCH_PROGRESS_TITLES[event.phase] || "正在启动云游戏";
+  updateLauncherProgress(title, event.message || "正在启动...");
+  if (event.message) {
+    state.gameStatusText = String(event.message);
+    setStatus(String(event.message), "busy");
   }
 }
 
@@ -3061,34 +3204,28 @@ function bindUiEvents() {
   ui.btnRefreshWallet.addEventListener("click", () => refreshWallet());
   ui.btnLogout.addEventListener("click", handleLogout);
   ui.btnStart.addEventListener("click", handleStartGame);
+  ui.btnCancelStart.addEventListener("click", handleCancelStart);
+  ui.btnFocusGame.addEventListener("click", handleFocusGame);
+  ui.btnStopLauncherGame.addEventListener("click", requestStopFromLauncher);
   ui.btnClearLog.addEventListener("click", () => {
     logLines.length = 0;
     renderLogViews();
   });
   ui.btnFullscreen.addEventListener("click", toggleFullscreen);
   ui.btnStageFullscreen.addEventListener("click", toggleFullscreen);
-  ui.btnStageLock.addEventListener("click", () => requestGamePointerLock({ force: true }));
   ui.btnStageLog.addEventListener("click", () => setStageLogOpen(ui.stageLogPanel.hidden));
   ui.btnCloseStageLog.addEventListener("click", () => setStageLogOpen(false));
   ui.btnOverlayLog.addEventListener("click", () => setStageLogOpen(true));
   ui.btnStopGame.addEventListener("click", () => stopGame("已停止游戏"));
   ui.btnCancelConnect.addEventListener("click", () => {
     if (state.gamePhase === "starting") stopGame("已取消启动");
-    else stopGame("已取消连接");
+    else stopGame("已停止并关闭");
   });
-  for (const el of [
-    ui.optResolution,
-    ui.optFps,
-    ui.optBitrateGear,
-    ui.optPayType,
-    ui.optRegionModel,
-    ui.optSyncRegionModel,
-  ]) {
-    el.addEventListener("change", saveSettings);
-  }
+  for (const el of settingsControls()) el.addEventListener("change", saveSettings);
 
   ui.gameVideo.muted = true;
-  ui.gameVideo.addEventListener("click", () => requestGamePointerLock({ auto: true }));
+  // No click-to-lock: mouse movement/buttons are sent directly from the
+  // unlocked game video and Esc/Alt remain normal game keys.
   ui.gameVideo.addEventListener("playing", () => {
     const rt = runtime;
     if (!rt || rt.closed) return;
@@ -3100,6 +3237,7 @@ function bindUiEvents() {
     logLine(
       `游戏画面已开始播放（${ui.gameVideo.videoWidth || "?"}×${ui.gameVideo.videoHeight || "?"}，readyState=${ui.gameVideo.readyState}）`,
     );
+    reportGameStatus("streaming", "游戏画面已到达");
     maybeSendInterceptApp(rt);
     applyFirstFrameSettings(rt);
     if (!rt.playingStatsLogged) {
@@ -3208,13 +3346,29 @@ function bindUiEvents() {
   document.addEventListener("mousemove", onMouseMove);
   document.addEventListener("keydown", onKeyDown, true);
   document.addEventListener("keyup", onKeyUp, true);
-  document.addEventListener("pointerlockchange", onPointerLockChange);
-  document.addEventListener("pointerlockerror", onPointerLockError);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && runtime) releaseAllInputs(runtime);
   });
   window.addEventListener("blur", () => {
     if (runtime) releaseAllInputs(runtime);
+  });
+  window.addEventListener("beforeunload", () => {
+    if (!isGameRole || gameExiting) return;
+    gameExiting = true;
+    if (runtime) {
+      try {
+        closeRuntime(runtime, { sendExit: true });
+      } catch {
+        // ignore teardown errors during unload
+      }
+    }
+    try {
+      if (api && typeof api.notifyGameClosed === "function") {
+        api.notifyGameClosed({ reason: "游戏窗口已由用户关闭", isError: false });
+      }
+    } catch {
+      // ignore
+    }
   });
 }
 
@@ -3329,13 +3483,17 @@ function finishBoot(webrtcProbe = null) {
         ui.launcherPanel &&
         ui.stagePanel &&
         ui.phoneInput &&
+        ui.agreeCheckbox &&
         ui.btnStart &&
+        ui.btnCancelStart &&
+        ui.btnFocusGame &&
         ui.gameVideo &&
         ui.stageLogPanel &&
         ui.stageLogOutput &&
         ui.btnStageLog &&
         ui.btnOverlayLog,
     ),
+    role: windowRole,
     smoke: isSmoke,
     sessionFound: Boolean(state.session?.found),
     apiAvailable: Boolean(api),
@@ -3356,11 +3514,77 @@ async function completeBoot() {
   finishBoot(webrtcProbe);
 }
 
+async function bootGameWindow() {
+  if (!api || typeof api.getGameBootstrap !== "function") {
+    setStatus("初始化失败", "error");
+    if (api) exitGameWindow("预加载接口不可用：getGameBootstrap 缺失", { isError: true });
+    await completeBoot();
+    return;
+  }
+  api.onGameEvent(handleGameEvent);
+  api.onWindowEvent(handleWindowEvent);
+
+  try {
+    const st = await api.getState();
+    if (st?.ok) {
+      state.fullscreen = Boolean(st.fullscreen);
+      state.appVersion = st.appVersion || "";
+      if (ui.appVersion) ui.appVersion.textContent = state.appVersion || "-";
+    }
+  } catch {
+    // version/fullscreen info is optional for the game window
+  }
+  renderPanels();
+  setStatus("正在读取启动信息...", "busy");
+  showStageOverlay(
+    "正在读取启动信息",
+    "正在从启动器获取本次云端会话...",
+    { spinner: true, cancelLabel: "停止并关闭" },
+  );
+  logLine(`[游戏窗口] 已打开${state.appVersion ? ` v${state.appVersion}` : ""}`);
+
+  let bootInfo;
+  try {
+    bootInfo = await api.getGameBootstrap();
+  } catch (err) {
+    failStart(`获取启动信息失败：${err?.message || err}`);
+    await completeBoot();
+    return;
+  }
+  if (!bootInfo?.ok) {
+    failStart(`获取启动信息失败：${errorText(bootInfo?.error)}`);
+    await completeBoot();
+    return;
+  }
+  const options =
+    bootInfo.options && typeof bootInfo.options === "object" ? bootInfo.options : readSettings();
+  state.currentOptions = options;
+  logLine(
+    `[游戏窗口] 本次启动目标：${options.width}×${options.height} @${options.fps || "?"}FPS（sdkData 内容不记录）`,
+  );
+  try {
+    await connectBrowserStream(bootInfo, options);
+  } catch (err) {
+    if (err?.cancelled || gameExiting || state.gamePhase === "idle") {
+      await completeBoot();
+      return;
+    }
+    failStart(`连接游戏服务器失败：${err?.message || err}`);
+  }
+  await completeBoot();
+}
+
 async function boot() {
+  if (document.body) document.body.dataset.role = windowRole;
   bindUiEvents();
   loadSettings();
   renderPanels();
   renderWallet();
+
+  if (isGameRole) {
+    await bootGameWindow();
+    return;
+  }
 
   if (!api || typeof api.getState !== "function") {
     showError("预加载接口不可用：window.wuwaDirect 未注入");
@@ -3375,9 +3599,10 @@ async function boot() {
   try {
     const res = await api.getState();
     if (res?.ok) {
+      state.appVersion = res.appVersion || "";
       state.session = res.session || { found: false };
       state.fullscreen = Boolean(res.fullscreen);
-      ui.appVersion.textContent = res.appVersion || "-";
+      ui.appVersion.textContent = state.appVersion || "-";
     } else {
       showError(`初始化失败：${errorText(res?.error)}`);
     }
@@ -3401,7 +3626,11 @@ async function boot() {
 }
 
 boot().catch(async (err) => {
-  showError(`界面初始化失败：${err?.message || err}`);
-  setStatus("初始化失败", "error");
+  if (isGameRole && !gameExiting) {
+    failStart(`游戏窗口初始化失败：${err?.message || err}`);
+  } else {
+    showError(`界面初始化失败：${err?.message || err}`);
+    setStatus("初始化失败", "error");
+  }
   await completeBoot();
 });

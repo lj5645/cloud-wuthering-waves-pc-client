@@ -7,7 +7,7 @@
   <title>云·鸣潮直连（实验）</title>
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body data-role="boot">
   <div id="app">
     <header class="topbar">
       <div class="brand">
@@ -31,63 +31,55 @@
       <div id="errorBanner" class="error-banner" hidden></div>
       <div id="booting" class="booting">正在加载界面...</div>
 
-      <section id="loginPanel" class="panel" hidden>
-        <div class="panel-title">
-          <h2>登录云·鸣潮账号</h2>
-          <p class="hint">登录信息和会话只保存在本机；不会上传到其它地方。也可以直接导入 CLI 已保存的会话。</p>
-        </div>
-        <div class="login-grid">
-          <form id="phoneLoginForm" class="card" autocomplete="off">
-            <h3>手机号登录</h3>
-            <label class="field">
-              <span>手机号</span>
-              <input id="phoneInput" type="tel" inputmode="numeric" maxlength="20" placeholder="11 位手机号">
-            </label>
-            <div class="row">
-              <button id="btnSendCode" class="btn" type="button">发送验证码</button>
-              <span id="sendCodeStatus" class="hint"></span>
-            </div>
-            <label class="field">
-              <span>短信验证码</span>
-              <input id="codeInput" type="text" inputmode="numeric" maxlength="12" placeholder="短信验证码">
-            </label>
-            <button id="btnVerify" class="btn btn-primary btn-block" type="button">验证并登录</button>
-            <details id="geetestDetails" class="advanced">
-              <summary>验证码参数（GeeTest v4，出现 code=41000 时需要）</summary>
-              <p class="hint">本工具不自动破解验证码。如果发送验证码或登录时提示需要 GeeTest 验证码，请先在官方云·鸣潮页面完成验证，再把页面/抓包返回的结果参数填到这里。</p>
-              <label class="field">
-                <span>lot_number</span>
-                <input id="gtLot" type="text" spellcheck="false" placeholder="lot_number">
-              </label>
-              <label class="field">
-                <span>captcha_output</span>
-                <input id="gtCaptchaOutput" type="text" spellcheck="false" placeholder="captcha_output">
-              </label>
-              <label class="field">
-                <span>pass_token</span>
-                <input id="gtPassToken" type="text" spellcheck="false" placeholder="pass_token">
-              </label>
-              <label class="field">
-                <span>gen_time</span>
-                <input id="gtGenTime" type="text" spellcheck="false" placeholder="gen_time">
-              </label>
-            </details>
-          </form>
-
-          <div class="card">
-            <h3>导入已有登录信息</h3>
-            <p class="hint">支持 CLI 的 session.json，或包含 <code>token</code>/<code>access_token</code>、<code>cuid</code>/<code>userId</code>、<code>sdk_openid</code>/<code>openid</code>/<code>id</code> 的 JSON。本机已保存的会话会自动识别，无需重复导入。</p>
-            <label class="field">
-              <span>粘贴登录信息 JSON</span>
-              <textarea id="importText" rows="6" spellcheck="false" placeholder='{"sdkLogin":{"token":"...","cuid":"..."}}'></textarea>
-            </label>
-            <div class="row">
-              <button id="btnImportJson" class="btn" type="button">导入粘贴的 JSON</button>
-              <button id="btnImportFile" class="btn" type="button">从文件导入...</button>
-            </div>
+      <section id="loginPanel" class="panel login-panel" hidden>
+        <form id="phoneLoginForm" class="official-login-card" autocomplete="off">
+          <img class="official-logo" src="assets/logo-pc.svg" alt="云·鸣潮" width="170" height="54">
+          <div class="official-input-wrap">
+            <span class="official-prefix">+86</span>
+            <span class="official-wall" aria-hidden="true"></span>
+            <input id="phoneInput" type="tel" inputmode="numeric" maxlength="11" placeholder="请输入手机号" aria-label="手机号">
           </div>
-        </div>
-        <p class="privacy-note">个人学习/实验原型，与库洛游戏无关，未经官方授权。请只用自己的账号，并遵守云·鸣潮用户协议。没有验证码绕过、外挂、注入或风控绕过逻辑。</p>
+          <div class="official-input-wrap official-code-row">
+            <input id="codeInput" type="text" inputmode="numeric" maxlength="6" placeholder="请输入验证码" aria-label="短信验证码">
+            <button id="btnSendCode" class="official-code-btn" type="button">获取验证码</button>
+          </div>
+          <p id="sendCodeStatus" class="official-inline-status" hidden></p>
+          <label class="official-agreement">
+            <input id="agreeCheckbox" type="checkbox">
+            <span>我已阅读并同意 <span class="official-link">《用户协议》</span> 与 <span class="official-link">《隐私政策》</span></span>
+          </label>
+          <button id="btnVerify" class="official-login-btn" type="button">登录</button>
+          <details id="geetestDetails" class="official-advanced">
+            <summary>验证码参数（GeeTest v4，出现 code=41000 时）</summary>
+            <p class="official-advanced-hint">本工具不自动破解验证码。提示需要 GeeTest 验证码时，请先在官方云·鸣潮页面完成验证，再把返回参数填到这里。</p>
+            <label class="official-mini-field">
+              <span>lot_number</span>
+              <input id="gtLot" type="text" spellcheck="false" placeholder="lot_number">
+            </label>
+            <label class="official-mini-field">
+              <span>captcha_output</span>
+              <input id="gtCaptchaOutput" type="text" spellcheck="false" placeholder="captcha_output">
+            </label>
+            <label class="official-mini-field">
+              <span>pass_token</span>
+              <input id="gtPassToken" type="text" spellcheck="false" placeholder="pass_token">
+            </label>
+            <label class="official-mini-field">
+              <span>gen_time</span>
+              <input id="gtGenTime" type="text" spellcheck="false" placeholder="gen_time">
+            </label>
+          </details>
+          <details id="importDetails" class="official-advanced official-import">
+            <summary>导入已有登录信息</summary>
+            <p class="official-advanced-hint">支持 CLI 的 session.json，或包含 <code>token</code>/<code>access_token</code>、<code>cuid</code>/<code>userId</code>、<code>sdk_openid</code>/<code>openid</code>/<code>id</code> 的 JSON。本机已保存的会话会自动识别。</p>
+            <textarea id="importText" class="official-import-text" rows="4" spellcheck="false" placeholder='{"sdkLogin":{"token":"...","cuid":"..."}}'></textarea>
+            <div class="official-import-actions">
+              <button id="btnImportJson" class="official-small-btn" type="button">导入粘贴的 JSON</button>
+              <button id="btnImportFile" class="official-small-btn official-small-btn-ghost" type="button">从文件导入...</button>
+            </div>
+          </details>
+        </form>
+        <p class="privacy-note">登录信息只保存在本机 data 目录；个人学习/实验原型，与库洛游戏无关，未经官方授权。请只用自己的账号并遵守云·鸣潮用户协议；没有验证码绕过、外挂、注入或风控绕过逻辑。</p>
       </section>
 
       <section id="launcherPanel" class="panel" hidden>
@@ -184,7 +176,21 @@
               </label>
             </div>
             <button id="btnStart" class="btn btn-primary btn-large btn-block" type="button">开始游戏</button>
-            <p class="hint">开始后将自动完成：测速 → 获取区服 → 申请启动 → （如需要）排队 → WebRTC 直连。游玩时点击画面即可锁定鼠标和键盘，按 Esc 释放鼠标，F11 切换全屏。</p>
+            <div id="launcherStartProgress" class="launcher-progress" hidden>
+              <div class="launcher-progress-head">
+                <strong id="launcherProgressTitle">正在启动游戏...</strong>
+                <button id="btnCancelStart" class="btn btn-small" type="button">取消启动</button>
+              </div>
+              <p id="launcherProgressMessage" class="hint"></p>
+            </div>
+            <div id="launcherRunning" class="launcher-running" hidden>
+              <p id="launcherGameStatus" class="launcher-game-status">游戏窗口已打开</p>
+              <div class="row">
+                <button id="btnFocusGame" class="btn" type="button">切换到游戏窗口</button>
+                <button id="btnStopLauncherGame" class="btn btn-danger" type="button">停止游戏</button>
+              </div>
+            </div>
+            <p class="hint">启动器只负责登录与启动；开始后会自动展开独立的游戏窗口，窗口画面按所选分辨率展开。游戏窗口内键鼠直接操作，Esc（游戏菜单）与 Alt（显示光标）都会发送给游戏，F11 切换全屏。</p>
           </div>
         </div>
 
@@ -207,7 +213,7 @@
               <h2 id="stageTitle">正在连接云端...</h2>
               <p id="stageMessage" class="stage-message"></p>
               <div class="overlay-actions">
-                <button id="btnCancelConnect" class="btn" type="button">取消</button>
+                <button id="btnCancelConnect" class="btn" type="button">停止并关闭</button>
                 <button id="btnOverlayLog" class="btn btn-ghost" type="button">查看运行日志</button>
               </div>
             </div>
@@ -219,11 +225,10 @@
             </div>
             <pre id="stageLogOutput" class="stage-log-output"></pre>
           </div>
-          <div id="inputHint" class="input-hint" hidden>点击画面锁定鼠标和键盘 · Esc 释放鼠标 · F11 全屏</div>
+          <div id="inputHint" class="input-hint" hidden>Esc/Alt 直接发送给游戏 · 鼠标点击画面即可操作 · F11 全屏</div>
         </div>
         <div class="stage-toolbar">
-          <button id="btnStopGame" class="btn btn-danger" type="button">停止游戏</button>
-          <button id="btnStageLock" class="btn" type="button" title="强制请求指针锁定（Esc 释放）">锁定键鼠</button>
+          <button id="btnStopGame" class="btn btn-danger" type="button">停止并关闭</button>
           <button id="btnStageFullscreen" class="btn" type="button">全屏 (F11)</button>
           <button id="btnStageLog" class="btn" type="button">运行日志</button>
           <span id="stageStatus" class="stage-status"></span>
