@@ -26,8 +26,8 @@ export function describeServerSource(source) {
   return SOURCE_LABELS[key] || "已分配线路";
 }
 
-export function formatServerRegion({ region } = {}) {
-  const safeRegion = sanitizeServerRegion(region);
+export function formatServerRegion(options) {
+  const safeRegion = sanitizeServerRegion(options?.region);
   return safeRegion ? `区服 ${safeRegion}` : "云端游戏服务器";
 }
 
