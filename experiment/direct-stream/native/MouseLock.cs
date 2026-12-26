@@ -6,7 +6,7 @@
 //       confine the cursor to the game video content rect (normalized client
 //       fractions, excluding the 48px toolbar and any letterbox), center the
 //       cursor, and stream raw relative mouse deltas on stdout
-//   release           release clip/capture (Win+Shift+Alt toggle / window close)
+//   release           release clip/capture (Win+Shift toggle / window close)
 //   quit              release and exit
 // Raw Input (WM_INPUT) keeps reporting relative lLastX/lLastY even when the
 // clipped OS cursor reaches a video-rect edge, so camera movement never stops

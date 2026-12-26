@@ -1,7 +1,7 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
 实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**（当前版本 0.3.10）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+桌面窗口程序**（当前版本 0.3.11）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
 查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
 直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
 仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
@@ -13,6 +13,13 @@
 H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按启动器设置的分辨率贯穿全部游戏协议、
 隐藏服务器 IP/端口且仅显示区服/线路标签。
 
+0.3.11 将鼠标锁定解锁/重新锁定快捷键由 `Win+Shift+Alt` 改为 `Win+Shift`（去掉 Alt）：
+- 同时按下 `Win+Shift` 两个键的瞬间切换锁定/释放，无需长按；释放时立即解除系统光标限位并在
+  视频画面内显示系统光标，再按一次立即重新锁定并隐藏。
+- `Ctrl` 与 `Alt` 都不参与组合键：Ctrl 组合键和单按 Alt（游戏内显示鼠标）原样发送给游戏，
+  Esc（游戏菜单）保持不变，F11 仍仅切换游戏窗口全屏。右上角画质按钮与全部提示文字同步为
+  「按 Win+Shift 释放鼠标」；0.3.10 的默认超清与实时画质切换不变。
+
 0.3.10 为游戏内实时画质切换（默认超清）：
 - **默认画质改为「超清」**：官方前端画质面板把档位 1 显示为「超清」（UI key `SD`，码率上限/下限
   10000/5000 kbps，约 40MB/分钟），档位 2 显示为「均衡」（`HD`，8000/2000 kbps，约 24MB/分钟）。
@@ -22,7 +29,7 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 - **游戏窗口右上角浮动画质按钮**：视频画面（`#videoStage`）右上角新增「画质：超清 ▾」按钮与
   「画质选择」面板（超清 / 均衡），固定 48px 底部工具栏与分辨率/锁定矩形计算不变。流已播放、
   DataChannel 打开且首帧设置已发送后显示；鼠标锁定（相对模式）时按钮变淡、选项禁用并收起面板，
-  按一次 **Win+Shift+Alt** 释放鼠标并在画面内显示光标后即可点击。
+  按一次 **Win+Shift** 释放鼠标并在画面内显示光标后即可点击。
 - **按官方流程实时切换，不重连**：官方宿主页面切画质只调用 `setBitrateRange(lower, upper)`，
   SDK 在当前 DataChannel 依次发送 `ResetVideoBitrate(新上限)` → `autoBitrateAdjust(新下限)`，
   无需重连、重新建 PeerConnection、重发 `intercept_app` 或 `SetFps`/`SetGameResolution`。
@@ -31,13 +38,13 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 - 官方「画质增强 Beta」是客户端超分/后处理开关，与超清/均衡码率档位是两件事，本实验未实现。
 
 0.3.9 根据实机反馈（0.3.8 的居中锁定和视角转动已正常）继续修复：
-- **解锁快捷键改为 `Win+Shift+Alt`**：避免原 `Ctrl+Alt` 中的 Ctrl 与游戏内快捷键冲突；
-  `Ctrl` 恢复原样发送给游戏。Win+Shift+Alt 在三个键按下的瞬间切换锁定（无需长按），
+- **解锁快捷键改为 `Win+Shift+Alt`**（0.3.11 起进一步改为 `Win+Shift`）：避免原 `Ctrl+Alt`
+  中的 Ctrl 与游戏内快捷键冲突；`Ctrl` 恢复原样发送给游戏。Win+Shift+Alt 在三个键按下的瞬间切换锁定（无需长按），
   释放时立即解除系统光标限位，并在视频实际画面内立刻显示系统光标（即使云端 `OnCursorData`
   仍为 `hide`，不必把鼠标移到画面外才看见）；再按一次立即重新锁定/隐藏光标。
 - **移除启动器大段说明**：删除启动器面板底部从“启动器只负责登录与启动”到“运行日志只写入
   程序目录 data\logs\app.log”的整段提示文字；底部工具栏仍保留一行状态/快捷键提示（更新为
-  `Win+Shift+Alt`）。
+  `Win+Shift+Alt`，0.3.11 起为 `Win+Shift`）。
 
 0.3.8 针对实机反馈继续修复：
 - **重做默认鼠标锁定（解决视角转不动）**：0.3.7 用 `ClipCursor` 限制系统光标后，系统光标到达
@@ -49,7 +56,7 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   继续左右上下旋转。锁定/画面区域变化时把系统光标**居中并限制在视频实际内容矩形内**
   （由渲染进程按 `getGameVideoContentRect` 计算，扣除 48px 底部工具栏与 letterbox 黑边，再以
   归一化比例发给主进程/辅助程序），不再把游戏画面下方工具栏算进锁定区域。0.3.8 曾使用
-  Ctrl+Alt 释放/重新锁定（0.3.9 改为 Win+Shift+Alt 并在释放瞬间显示画面内光标），Esc/Alt
+  Ctrl+Alt 释放/重新锁定（0.3.9 改为 Win+Shift+Alt，0.3.11 起改为 Win+Shift，并在释放瞬间显示画面内光标），Esc/Alt
   原样发送、F11 游戏窗口全屏保持不变。
 - **日志只落盘不显示**：移除启动器运行日志卡片/清空按钮，移除游戏窗口的「运行日志」按钮和
   日志抽屉；`logLine` 只脱敏追加到 `data\logs\app.log`。
@@ -67,9 +74,9 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 >   必须由你在官方页面正常完成后把结果参数填入界面或命令行。
 > - 整套“真实账号 + 真机直播 + 键鼠输入”的链路**尚未在 CI 实测验证**（见文末“未验证项”）；
 >   使用者已反馈 0.3.5“可以进游戏了”，并确认 0.3.8 的鼠标居中锁定与视角连续转动正常；
->   0.3.6 的双窗口分离/分辨率展开/Esc/Alt 直通、0.3.7 的默认锁定与隐藏地址、0.3.9 的
->   Win+Shift+Alt 按下即释放并立刻在画面内显示光标/Ctrl 透传/移除启动器说明文字后的界面，
->   以及 **0.3.10 的默认超清首帧与右上角浮动画质按钮实时切换/启动器同步**仍待真实账号实机确认。
+>   0.3.6 的双窗口分离/分辨率展开/Esc/Alt 直通、0.3.7 的默认锁定与隐藏地址，**0.3.11 的
+>   Win+Shift 按下即释放/重新锁定、释放瞬间画面内显示光标、Ctrl/Alt 透传**，以及
+>   **0.3.10 的默认超清首帧与右上角浮动画质按钮实时切换/启动器同步**仍待真实账号实机确认。
 >   离线单元测试和 Electron 界面离线冒烟（含原生鼠标锁定辅助程序 `--self-test` 与 WebRTC
 >   本机协商探针）不能代替真机验证；请以实验心态使用。
 
@@ -123,7 +130,7 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   ├─ 运行诊断：脱敏 SDP/候选/ICE/DataChannel/轨道/媒体事件/WebRTC 统计快照、输入包统计，
   │    只落盘到 data\logs\app.log（界面不显示日志）
   ├─ 键鼠输入：CtrlMsg SimpleCmd + InputOPData，画面播放后即可发送；无 Pointer Lock；
-  │    Win+Shift+Alt 按下即切换原生鼠标画面内锁定（默认锁定/居中在视频内容区；释放时立即解除
+  │    Win+Shift 按下即切换原生鼠标画面内锁定（默认锁定/居中在视频内容区；释放时立即解除
   │    限位并在视频画面内显示系统光标，不依赖云端光标 show；再按重新锁定并隐藏；Ctrl 原样透传）。
   │    锁定且云端光标非 show 时进入相对模式：忽略 DOM 绝对坐标，改由 mouse-delta 批量相对位移经
   │    updateLockedMouseState 拆成 ±127 步持续累加 mouseX/mouseY；未锁定或光标 show 时按 DOM
@@ -131,14 +138,14 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   │    界面/日志只显示服务器线路标签，不显示 IP/端口
   └─ 窗口底部固定 48px 工具栏：停止并关闭 / 全屏 (F11) / 提示与状态；
      画面提示不叠在视频区域，工具栏高度不参与目标分辨率计算；视频区域右上角另有浮动画质
-     按钮/画质选择面板（超清/均衡），鼠标锁定时禁用并提示先按 Win+Shift+Alt 释放；无日志按钮/抽屉
+     按钮/画质选择面板（超清/均衡），鼠标锁定时禁用并提示先按 Win+Shift 释放；无日志按钮/抽屉
 ```
 
 ## 目录
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.10，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.11，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/角色窗口/IPC/菜单/自定义协议/冒烟，
@@ -184,7 +191,7 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.10-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.11-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
@@ -195,7 +202,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   或鼠标/视角异常，请把 `data\logs\app.log` 脱敏后发给开发者排查（**不要**发送
   `data\session.json`、短信验证码、token 或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.10-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.11-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -242,7 +249,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
      当前 DataChannel 先发 `ResetVideoBitrate(新上限)`、再发 `autoBitrateAdjust(新下限)`，
      无需重连或重新启动游戏；切完后启动器下拉框与保存的设置同步更新。流播放、DataChannel
      打开且首帧设置发送后才显示；鼠标居中锁定期间按钮变淡、选项禁用并自动收起面板，先按一次
-     **Win+Shift+Alt** 释放鼠标并在画面内显示光标，再点击按钮选择画质。该开关不同于官方
+     **Win+Shift** 释放鼠标并在画面内显示光标，再点击按钮选择画质。该开关不同于官方
      「画质增强 Beta」（客户端超分，本实验未实现）。
    - **鼠标锁定（Raw Input 相对位移 + 视频内容区居中限位）**：游戏启动后默认锁定鼠标并隐藏
      系统光标；随包的主进程辅助程序登记 Raw Input，持续读取相对移动 `dx/dy`（不依赖系统光标
@@ -250,11 +257,11 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
      与黑边）。锁定状态且云端光标不是 `show` 时，游戏窗口进入相对模式：不再用 DOM 鼠标坐标，
      而是把辅助程序发来的批量相对位移拆成 ±127 的官方事件步长并持续累加，因此左右上下移动
      都能持续旋转视角，不会在画面边缘被“限定死”。需要把鼠标移出游戏画面时按一次
-     **Win+Shift+Alt**（Win 键 + Shift + Alt，三个键按下的瞬间触发，无需长按）：立即解除系统
+     **Win+Shift**（Win 键 + Shift，两个键按下的瞬间触发，无需长按）：立即解除系统
      光标限位并在视频实际画面内显示系统光标（即使云端 `OnCursorData` 仍为 `hide`，不必先把鼠标
-     移到画面外才看见）；再按一次 **Win+Shift+Alt** 立即重新锁定（重新居中、恢复限制、隐藏
-     光标），不请求浏览器 Pointer Lock。`Ctrl` 不再作为锁定组合键，按原样发送给游戏；Esc 与单按
-     Alt 也保持不变。窗口大小变化、视频元数据/开始播放或全屏切换时会重新同步内容矩形。游戏窗口
+     移到画面外才看见）；再按一次 **Win+Shift** 立即重新锁定（重新居中、恢复限制、隐藏
+     光标），不请求浏览器 Pointer Lock。`Ctrl` 与 `Alt` 都不参与锁定组合键，Ctrl 组合键与单按
+     Alt 均按原样发送给游戏，Esc 与 F11 也保持不变。窗口大小变化、视频元数据/开始播放或全屏切换时会重新同步内容矩形。游戏窗口
      失焦、最小化、隐藏、关闭或程序退出时辅助程序自动停止捕获并释放限制；切换时先释放已按住的
      键鼠状态，避免按键卡住。
    - **Esc/Alt/F11**：**Esc** 作为游戏内菜单键、**Alt** 作为游戏内显示光标键均原样发送给游戏
@@ -263,7 +270,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
    - **光标显示**：云端 `OnCursorData` 为 `hide` 时隐藏系统光标并使用相对鼠标模式；`show` 时
      显示系统光标或官方下发的自定义 `.ico` 光标（含热点），鼠标改为按画面内绝对坐标映射。
    - **固定底部工具栏**：从左到右为「停止并关闭」、全屏 (F11)、画面操作提示（鼠标居中锁定在
-     画面内 / Win+Shift+Alt 释放或重新锁定 / Esc、Alt 原样发送 / F11 全屏）与当前连接状态；
+     画面内 / Win+Shift 释放或重新锁定 / Esc、Alt 原样发送 / F11 全屏）与当前连接状态；
      没有运行日志按钮或日志抽屉，提示只在工具栏显示，不叠在视频画面上；启动器面板不再显示
      大段用法说明文字。
    - **服务器信息**：界面、覆盖层、进度与日志只显示区服和线路类型标签（如「区服 B · 直连线路」、
@@ -294,9 +301,10 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
 - 键盘：按 `event.code` 区分按键，`keyCode` 经官方规则把左右 Ctrl/Shift/Alt 规范成
   162/163、160/161、164/165；重复按键忽略；发 `keydown`/`keyup` 对应的 DOWN/UP。
   **Esc（27，游戏菜单）与单按 Alt（164/165，游戏内显示光标）不绑定任何本地动作，原样发送给游戏**；
-  游戏窗口已移除 Electron 菜单；游戏窗口内仅 F11 作为本地全屏快捷键被拦截。同时按下 **Win+Shift+Alt**
-  作为本地鼠标锁定切换组合键（三个键按下的瞬间触发，先释放当前按键状态，组合键松开前不再发送
-  输入）；**Ctrl** 不参与锁定组合键，Ctrl 组合键会原样发给游戏，不再与游戏内 Ctrl 快捷键冲突。
+  游戏窗口已移除 Electron 菜单；游戏窗口内仅 F11 作为本地全屏快捷键被拦截。同时按下 **Win+Shift**
+  作为本地鼠标锁定切换组合键（两个键按下的瞬间触发，先释放当前按键状态，组合键松开前不再发送
+  输入）；**Ctrl 与 Alt** 不参与锁定组合键，Ctrl 组合键与单按 Alt 会原样发给游戏，不与游戏内
+  快捷键冲突。
 - 鼠标：左/中/右/后退/前进对应 action 512/513/514/518/519；不请求 Pointer Lock。
   - **相对模式（默认锁定且云端光标不是 `show`）**：忽略 DOM 绝对坐标，使用主进程转发的 Raw Input
     相对位移。每批 `dx/dy` 由 `updateLockedMouseState` 拆分为每步不超过 ±127 的移动，逐步累计
@@ -308,7 +316,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   - 滚轮统一为 ±120（MOUSE_WHEEL 515）。点击/滚轮在相对模式下不重算绝对坐标，避免视角跳变。
 - 光标模式：处理官方 `OnCursorData` 的 `show`/`hide` 状态；`show` 时显示系统光标或官方下发的
   自定义 `.ico` 光标与热点（校验 base64，异常值忽略）并切回绝对坐标；`hide` 时仅在鼠标保持锁定
-  状态隐藏系统光标并切回相对鼠标模式，按下 **Win+Shift+Alt** 释放锁定后会立即在视频画面内显示
+  状态隐藏系统光标并切回相对鼠标模式，按下 **Win+Shift** 释放锁定后会立即在视频画面内显示
   系统光标，直到再次锁定。
 - 云端提示：`NoInputNotify` 只记录一次日志并标记，下次用户输入时记录“已重新发送用户输入”；
   `OnAuthResult`/`ginput_level`/`BitrateChange`/`swap_gs_info`/`GameState` 等只记去重日志；
@@ -316,8 +324,8 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   回复预登录；重复 `protoVersion` 记录一次且暂不重复发送 `PackedData`。
 - 失焦、切到后台、切换鼠标锁定、停止游戏时自动补发 UP（已按下的键/按钮）。
 - **不包含手柄支持**（Gamepad API 尚未接入）、触摸或移动端输入。所有输入协议为官方 H5 SDK
-  静态还原；使用者已确认 0.3.8 的 Raw Input 居中锁定与视角连续转动正常，0.3.9 的
-  Win+Shift+Alt 按下即释放并在画面内立刻显示光标、Ctrl 原样透传、启动器删除大段说明后的界面
+  静态还原；使用者已确认 0.3.8 的 Raw Input 居中锁定与视角连续转动正常，0.3.11 的
+  Win+Shift 按下即释放并在画面内立刻显示光标、Ctrl/Alt 原样透传、启动器删除大段说明后的界面
   **仍待真实游戏实机验证**。
 
 ## 从源码运行 / 开发
@@ -408,6 +416,17 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 
 ## 修复与版本记录
 
+- **0.3.11**：根据要求将鼠标锁定解锁/重新锁定快捷键从 `Win+Shift+Alt` 改为 `Win+Shift`
+  （不再需要 Alt）：
+  - `src/browser-input.mjs` 的 `normalizeChordModifierKey` 不再跟踪 Alt（只识别 Shift 左右与
+    Meta/OS/Win 左右），`isMouseLockChordHeld` 只要求 Meta+Shift 同时按住；Ctrl 与单按 Alt
+    都不参与组合键，按原样经 `CtrlMsg` 发送给游戏，Esc 与 F11 行为不变。
+  - 渲染进程日志、底部工具栏提示、全屏/鼠标锁定说明及右上角画质按钮/面板提示统一改为
+    「Win+Shift 释放/重新锁定」；原生辅助程序注释同步；锁定释放瞬间显示系统光标、再按重新锁定、
+    画质实时切换等其他行为不变。
+  - 单元测试：`browser-input` 更新为 Win+Shift 组合键用例，断言 Alt 左右/单按 Alt 不进入
+    锁定组合键、Meta+Shift 触发、仅单键或 Ctrl+Shift 等不触发；`gui-package` 更新提示文字与
+    组合键静态断言。真实桌面下 Win+Shift 的组合键拦截、释放后画面内光标与再锁定**仍待实机验证**。
 - **0.3.10**：根据反馈（进入游戏默认偏糊，官方网页画面右上角有浮动画质按钮可切高清）：
   - **官方画质档位与切换流程**：静态核对官方 `modal-0a071ac8.js` / `WelinkCloudGame.min.js`
     (5.15.2)：`超清`=档位 1（`SD`，10000/5000 kbps，约 40MB/分钟）、`均衡`=档位 2（`HD`，
@@ -425,7 +444,7 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
     浮动按钮（「画质：超清 ▾」）与 `#stageQualityPanel` 画质选择面板（超清/均衡），不进入
     固定 48px 工具栏、不影响窗口尺寸/锁定矩形计算。渲染进程 `updateQualityUi` 仅在画面播放、
     `rt.dc` 打开、`rt.dcOpen` 且 `rt.firstFrameSettingsSent` 后显示；`isRelativeMouseMode(rt)`
-    时按钮变淡、选项禁用并收起面板，释放鼠标（Win+Shift+Alt）后按钮可用。
+    时按钮变淡、选项禁用并收起面板，释放鼠标（0.3.11 起为 Win+Shift）后按钮可用。
   - **实时切换与启动器同步**：`applyQualityGear` 校验未关闭、已知档位、DataChannel open、
     画面播放且首帧设置已发，用 `buildQualitySwitchPackets` 在当前 DataChannel 依次发送
     `ResetVideoBitrate` → `autoBitrateAdjust`（与官方 `setBitrateRange` 一致），更新
@@ -693,8 +712,8 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
    Esc/Alt 原样发送以及官方风格登录卡片**仍待进一步实机验证**；0.3.7 把全部游戏内分辨率参数
    改为取启动器设置、固定工具栏排除在视频尺寸外并隐藏服务器地址。0.3.8 的 Raw Input 相对
    鼠标捕获、视频内容区（不含底部工具栏）居中限位与视角连续旋转已由使用者实机确认正常；
-   0.3.8 的日志纯文件化、启动器自动隐藏/恢复和干净区服标签仍需结合实机确认。0.3.9 的
-   Win+Shift+Alt 按下即释放/重新锁定、释放瞬间画面内显示光标、Ctrl 透传和启动器大段说明删除
+   0.3.8 的日志纯文件化、启动器自动隐藏/恢复和干净区服标签仍需结合实机确认。0.3.11 的
+   Win+Shift 按下即释放/重新锁定、释放瞬间画面内显示光标、Ctrl/Alt 透传和启动器大段说明删除
    **尚未实机验证**；若解锁时鼠标/光标显示、组合键冲突或界面仍有异常，请反馈
    `data\logs\app.log` 对应片段和现象。0.3.10 的默认「超清」首帧参数、右上角浮动画质按钮
    在真实游戏画面/鼠标锁定/释放/全屏下的点击交互、云端是否即时采纳
@@ -707,8 +726,8 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
    `updateLockedMouseState` 拆分累积（`native/MouseLock.cs` 仅在 CI 做编译、`--self-test`，
    本机静态检查与离线冒烟未在真实 DX 游戏窗口中验证 Raw Input / `ClipCursor` / 居中 /
    多显示器 / 前台焦点切换行为）。使用者已反馈 0.3.8 的鼠标居中锁定与游戏画面转动正常；
-   0.3.9 的 Win+Shift+Alt 组合键在真实桌面环境是否被系统 Win 快捷键拦截、按下即释放后画面内
-   光标是否立即可见、重新锁定及 Ctrl 原样透传是否完全符合预期**未实测**；**没有手柄/Gamepad
+   0.3.11 的 Win+Shift 组合键在真实桌面环境是否被系统 Win 快捷键拦截、按下即释放后画面内
+   光标是否立即可见、重新锁定及 Ctrl/Alt 原样透传是否完全符合预期**未实测**；**没有手柄/Gamepad
    支持**（`OnGamePadDeviceChange` 仅按官方无手柄回复）。
 7. **功能范围**：没有断线重连、没有 `GameRestart` 自动处理（只记录日志）、没有 `keepLive` 回复、
    没有 Fe 统计上报、没有移动端/触摸；收到 `restart` / `exit` 后按版本记录并回到启动器或停止。
@@ -727,7 +746,8 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   预登录/手柄载荷与消息名白名单）、`browser-input`（InputOPData 编码/键鼠归一化/鼠标状态；
   0.3.4 增补 `computeVideoContentRect` 去黑边；0.3.6 增补 Esc 27/左右 Alt 164/165 归一化断言；
   0.3.8 增补 `updateLockedMouseState` 批量位移拆分、边缘持续累积、渲染矩形缩放与空输入复用
-  状态用例；0.3.9 增补 Win+Shift+Alt 组合键识别与 Ctrl 不参与用例）、`game-flow`（启动流程/排队/取消/摘要脱敏；0.3.7 增补进度与启动摘要只含区服/
+  状态用例；0.3.9 增补 Win+Shift+Alt 组合键识别与 Ctrl 不参与用例；0.3.11 更新为 Win+Shift
+  并断言 Alt 不参与组合键）、`game-flow`（启动流程/排队/取消/摘要脱敏；0.3.7 增补进度与启动摘要只含区服/
   线路标签、不出现 IP/端口）、`window-layout`（0.3.6 新增：目标分辨率内容区、高 DPI DIP 换算、
   超大分辨率在 workArea 内等比缩小、窗框扣除与默认 1080p 回退；0.3.7 增补固定 48px 工具栏
   位于视频区之外、极大分辨率缩放与极小工作区工具栏压缩用例）、`server-label`（0.3.7 新增：
@@ -741,6 +761,7 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   stdout `delta`/重置/视频内容区 ClipCursor 与居中、`updateMouseLockRect` IPC、渲染进程
   内容区归一化矩形同步、相对鼠标模式与纯逻辑辅助程序断言；0.3.9 更新为 Win+Shift+Alt
   组合键、按下即释放、释放后画面内显示系统光标、移除启动器大段说明并更新工具栏提示；
+  0.3.11 将组合键与各处提示更新为 Win+Shift、Alt 不参与；
   0.3.10 增补默认超清画质、旧设置迁移、`#videoStage` 内浮动画质按钮与锁定禁用、实时切换包
   顺序/不重连、`game:report-quality` 角色门禁与启动器同步断言），以及 0.3.2 新增的
   `diagnostics`（脱敏 SDP/WebRTC 统计摘要与不泄漏地址/凭据）和 `log-sanitize`（日志脱敏、

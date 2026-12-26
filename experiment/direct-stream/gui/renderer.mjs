@@ -920,9 +920,9 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
     if (!state.mouseLockAnnounced || actual !== previous) {
       state.mouseLockAnnounced = true;
       if (actual) {
-        logLine("鼠标已居中锁定在游戏画面内（按 Win+Shift+Alt 可释放鼠标，再按一次重新锁定）");
+        logLine("鼠标已居中锁定在游戏画面内（按 Win+Shift 可释放鼠标，再按一次重新锁定）");
       } else {
-        logLine("鼠标锁定已释放（按 Win+Shift+Alt 可重新锁定在游戏画面内）");
+        logLine("鼠标锁定已释放（按 Win+Shift 可重新锁定在游戏画面内）");
       }
     }
   } else {
@@ -983,8 +983,8 @@ function refreshStageStatus(rt) {
     const lockText = !state.mouseLockSupported
       ? "鼠标锁定不可用"
       : state.mouseLocked
-        ? "鼠标已居中锁定在画面内（Win+Shift+Alt 释放）"
-        : "鼠标已释放（Win+Shift+Alt 重新锁定）";
+        ? "鼠标已居中锁定在画面内（Win+Shift 释放）"
+        : "鼠标已释放（Win+Shift 重新锁定）";
     ui.inputHint.textContent = `${lockText} · Esc/Alt 原样发送给游戏 · F11 全屏`;
   }
   updateQualityUi(rt);
@@ -1032,7 +1032,7 @@ function updateQualityUi(rt, { closePanel = false } = {}) {
     ui.btnQualityToggle.textContent = `画质：${info.label} ▾`;
     ui.btnQualityToggle.title =
       `当前画质：${info.label}（约 ${info.estimatedMBPerMinute}MB/分钟）。` +
-      "按 Win+Shift+Alt 释放鼠标后可切换";
+      "按 Win+Shift 释放鼠标后可切换";
   }
   for (const option of ui.stageQuality.querySelectorAll("[data-quality-gear]")) {
     const active = Number(option.dataset.qualityGear) === info.gear;
@@ -1403,7 +1403,7 @@ function applyGameCursorStyle(rt) {
       el.style.cursor =
         `url("${rt.cursorIconUrl}") ${Number(rt.cursorXHotspot) || 0} ${Number(rt.cursorYHotspot) || 0}, auto`;
     } else if (rt && (rt.cursorStatus === "show" || !state.mouseLocked)) {
-      // Released by the Win+Shift+Alt chord: show the cursor inside the video
+      // Released by the Win+Shift chord: show the cursor inside the video
       // picture immediately even while OnCursorData still reports hide.
       el.style.cursor = "default";
     } else {
@@ -3262,7 +3262,7 @@ async function handleStartGame() {
   updateStartButton();
   setStatus("游戏运行中（独立窗口）", "ok");
   logLine(
-    `[启动] 已打开独立游戏窗口：${layoutText}；默认将鼠标居中锁定在游戏画面内（Win+Shift+Alt 释放/重新锁定），Esc/Alt 将原样发送给游戏`,
+    `[启动] 已打开独立游戏窗口：${layoutText}；默认将鼠标居中锁定在游戏画面内（Win+Shift 释放/重新锁定），Esc/Alt 将原样发送给游戏`,
   );
 }
 
@@ -3361,7 +3361,7 @@ async function stopGame(reason = "已停止游戏") {
 }
 
 // ---------------------------------------------------------------------------
-// Game input (Welink CtrlMsg protocol; native Win+Shift+Alt mouse lock, no Pointer Lock)
+// Game input (Welink CtrlMsg protocol; native Win+Shift mouse lock, no Pointer Lock)
 // ---------------------------------------------------------------------------
 
 function isStageUiEventTarget(target) {
@@ -3410,8 +3410,8 @@ function onKeyDown(event) {
   // F11 is the only host shortcut, and only in the game window. Esc (in-game
   // menu) and Alt (in-game show-cursor) are never intercepted; they fall
   // through to the normal CtrlMsg key path below and are sent to the game.
-  // Win+Shift+Alt is the mouse-lock toggle handled above on keydown; Ctrl
-  // passes through normally so in-game Ctrl shortcuts do not conflict.
+  // Win+Shift is the mouse-lock toggle handled above on keydown; Ctrl and
+  // single Alt pass through normally so in-game shortcuts do not conflict.
   if (isGameRole && event.key === "F11") {
     event.preventDefault();
     toggleFullscreen();
@@ -3657,7 +3657,7 @@ function bindUiEvents() {
 
   ui.gameVideo.muted = true;
   // Mouse confinement is native (main-process helper), not browser Pointer
-  // Lock: locked by default, Win+Shift+Alt releases/re-locks; Esc/Alt remain normal
+  // Lock: locked by default, Win+Shift releases/re-locks; Esc/Alt remain normal
   // game keys and F11 is the only local host shortcut.
   ui.gameVideo.addEventListener("playing", () => {
     const rt = runtime;
@@ -4013,7 +4013,7 @@ async function bootGameWindow() {
     `[游戏窗口] 本次启动目标：${options.width}×${options.height} @${options.fps || "?"}FPS；` +
       `服务器：${bootServerLabel}（sdkData 内容不记录）`,
   );
-  // Confine the OS cursor to the game window by default; Win+Shift+Alt releases
+  // Confine the OS cursor to the game window by default; Win+Shift releases
   // and re-locks it. The native helper is driven by main over IPC.
   void setMouseLockState(true, { reason: "启动游戏默认锁定" });
   try {

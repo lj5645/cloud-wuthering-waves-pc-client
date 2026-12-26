@@ -502,15 +502,14 @@ export function updateLockedMouseState(state, input = {}) {
   return current;
 }
 
-// Native mouse-lock unlock/relock chord is Win+Shift+Alt. Ctrl is deliberately
-// not tracked so in-game Ctrl shortcuts pass through unchanged.
+// Native mouse-lock unlock/relock chord is Win+Shift. Ctrl and Alt are
+// deliberately not tracked so in-game Ctrl shortcuts and Alt cursor toggle
+// pass through unchanged.
 export function normalizeChordModifierKey(event) {
   const code = String(event?.code || "");
   if (
     code === "ShiftLeft" ||
     code === "ShiftRight" ||
-    code === "AltLeft" ||
-    code === "AltRight" ||
     code === "MetaLeft" ||
     code === "MetaRight"
   ) {
@@ -520,7 +519,6 @@ export function normalizeChordModifierKey(event) {
   if (code === "OSRight") return "MetaRight";
   const key = String(event?.key || "");
   if (key === "Shift") return "ShiftLeft";
-  if (key === "Alt") return "AltLeft";
   if (key === "Meta" || key === "OS" || key === "Win") return "MetaLeft";
   return "";
 }
@@ -528,12 +526,10 @@ export function normalizeChordModifierKey(event) {
 export function isMouseLockChordHeld(heldKeys) {
   const held = heldKeys && typeof heldKeys[Symbol.iterator] === "function" ? heldKeys : [];
   let shift = false;
-  let alt = false;
   let meta = false;
   for (const id of held) {
     if (id === "ShiftLeft" || id === "ShiftRight") shift = true;
-    else if (id === "AltLeft" || id === "AltRight") alt = true;
     else if (id === "MetaLeft" || id === "MetaRight") meta = true;
   }
-  return meta && shift && alt;
+  return meta && shift;
 }

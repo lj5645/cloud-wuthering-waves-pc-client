@@ -262,7 +262,7 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   assert.match(html, /id="gameVideo"/);
   // Input handlers are gated on playing/DataChannel, not on Pointer Lock.
   // F11 is the only host shortcut; Escape/Alt are forwarded as CtrlMsg keys,
-  // while Win+Shift+Alt is the deliberate native mouse-lock toggle chord.
+  // while Win+Shift is the deliberate native mouse-lock toggle chord.
   const inputSection = renderer.slice(
     renderer.indexOf("function onKeyDown(event)"),
     renderer.indexOf("function onMouseMove(event)"),
@@ -553,7 +553,7 @@ test("launcher auto-hides while the game window runs and returns when it exits; 
   assert.doesNotMatch(html, /id="btnFullscreen"/);
 });
 
-test("game mouse confinement uses raw input centered in the video content rect with Win+Shift+Alt toggle", () => {
+test("game mouse confinement uses raw input centered in the video content rect with Win+Shift toggle", () => {
   const main = read("gui/main.mjs");
   const renderer = read("gui/renderer.mjs");
   const preload = read("gui/preload.cjs");
@@ -618,7 +618,7 @@ test("game mouse confinement uses raw input centered in the video content rect w
   assert.match(renderer, /function toggleMouseLockFromChord\(\)/);
   assert.match(renderer, /const next = !state\.mouseLocked;/);
   assert.match(renderer, /if \(payload\.type === "mouse-lock" && payload\.locked === false\)/);
-  assert.match(renderer, /Win\+Shift\+Alt 可重新锁定在游戏画面内/);
+  assert.match(renderer, /Win\+Shift 可重新锁定在游戏画面内/);
   assert.ok(!/Ctrl\+Alt/.test(renderer));
   assert.ok(!/requestPointerLock|exitPointerLock|pointerLock/i.test(renderer));
 

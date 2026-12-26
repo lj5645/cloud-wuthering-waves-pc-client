@@ -298,29 +298,31 @@ test("normalizeModifierKeyCode splits left/right modifiers", () => {
   assert.equal(normalizeModifierKeyCode(0, "KeyW"), 0);
 });
 
-test("mouse-lock chord is Win+Shift+Alt and leaves Ctrl to the game", () => {
+test("mouse-lock chord is Win+Shift and leaves Ctrl and Alt to the game", () => {
   assert.equal(normalizeChordModifierKey({ code: "MetaLeft", key: "Meta" }), "MetaLeft");
   assert.equal(normalizeChordModifierKey({ code: "MetaRight", key: "Meta" }), "MetaRight");
   assert.equal(normalizeChordModifierKey({ code: "OSLeft", key: "OS" }), "MetaLeft");
   assert.equal(normalizeChordModifierKey({ key: "Win" }), "MetaLeft");
   assert.equal(normalizeChordModifierKey({ code: "ShiftLeft", key: "Shift" }), "ShiftLeft");
   assert.equal(normalizeChordModifierKey({ code: "ShiftRight", key: "Shift" }), "ShiftRight");
-  assert.equal(normalizeChordModifierKey({ code: "AltLeft", key: "Alt" }), "AltLeft");
-  assert.equal(normalizeChordModifierKey({ code: "AltRight", key: "Alt" }), "AltRight");
+  assert.equal(normalizeChordModifierKey({ code: "AltLeft", key: "Alt" }), "");
+  assert.equal(normalizeChordModifierKey({ code: "AltRight", key: "Alt" }), "");
+  assert.equal(normalizeChordModifierKey({ key: "Alt" }), "");
   assert.equal(normalizeChordModifierKey({ code: "ControlLeft", key: "Control" }), "");
   assert.equal(normalizeChordModifierKey({ code: "ControlRight", key: "Control" }), "");
   assert.equal(normalizeChordModifierKey({ key: "Control" }), "");
   assert.equal(normalizeChordModifierKey({ code: "KeyW", key: "w" }), "");
   assert.equal(normalizeChordModifierKey(null), "");
 
-  assert.equal(isMouseLockChordHeld(["MetaLeft", "ShiftLeft", "AltLeft"]), true);
-  assert.equal(isMouseLockChordHeld(new Set(["MetaRight", "ShiftRight", "AltRight"])), true);
-  assert.equal(isMouseLockChordHeld(["MetaLeft", "ShiftLeft"]), false);
+  assert.equal(isMouseLockChordHeld(["MetaLeft", "ShiftLeft"]), true);
+  assert.equal(isMouseLockChordHeld(new Set(["MetaRight", "ShiftRight"])), true);
+  assert.equal(isMouseLockChordHeld(["MetaLeft"]), false);
+  assert.equal(isMouseLockChordHeld(["ShiftLeft"]), false);
   assert.equal(isMouseLockChordHeld(["ShiftLeft", "AltLeft"]), false);
   assert.equal(isMouseLockChordHeld(["MetaLeft", "AltLeft"]), false);
-  assert.equal(isMouseLockChordHeld(["ControlLeft", "AltLeft"]), false);
-  assert.equal(isMouseLockChordHeld(["ControlLeft", "ShiftLeft", "AltLeft"]), false);
-  assert.equal(isMouseLockChordHeld(["ControlLeft", "MetaLeft", "ShiftLeft", "AltLeft"]), true);
+  assert.equal(isMouseLockChordHeld(["ControlLeft", "ShiftLeft"]), false);
+  assert.equal(isMouseLockChordHeld(["ControlLeft", "MetaLeft", "ShiftLeft"]), true);
+  assert.equal(isMouseLockChordHeld(["MetaLeft", "ShiftLeft", "AltLeft"]), true);
   assert.equal(isMouseLockChordHeld([]), false);
   assert.equal(isMouseLockChordHeld(null), false);
 });
