@@ -509,6 +509,7 @@ test("startAndWait submits CommonStartGame and returns GS details", async () => 
     port: "14441",
     source: "direct",
     isSingleLineModel: false,
+    gsIpList: [],
   });
   const dispatchProgress = progress.filter((event) => event.phase === "dispatch");
   assert.ok(
@@ -539,13 +540,23 @@ test("startAndWait polls through a queue and reports waiting time", async () => 
   const started = await startAndWait({
     prepared,
     onProgress: (event) => progress.push(event),
-    resolveGsIpImpl: async () => ({ ip: "10.9.8.7", source: "isp-match", isSingleLineModel: true }),
+    resolveGsIpImpl: async () => ({
+      ip: "10.9.8.7",
+      source: "isp-match",
+      isSingleLineModel: true,
+      gsIpList: [
+        { type: " line1 ", lineIp: " 203.0.113.10 " },
+        { type: "bad", lineIp: "has space" },
+        "junk",
+      ],
+    }),
   });
   assert.equal(started.queued, true);
   assert.equal(started.startCode, CLOUD.codes.queuing);
   assert.equal(started.gs.port, "14441");
   assert.equal(started.gs.source, "isp-match");
   assert.equal(started.gs.isSingleLineModel, true);
+  assert.deepEqual(started.gs.gsIpList, [{ type: "line1", lineIp: "203.0.113.10" }]);
   const queueMessages = progress.filter((event) => event.phase === "queue").map((event) => event.message);
   assert.ok(queueMessages.some((m) => /预计等待/.test(m) && /20/.test(m)));
   assert.ok(queueMessages.some((m) => /仍在排队/.test(m) && /12/.test(m)));

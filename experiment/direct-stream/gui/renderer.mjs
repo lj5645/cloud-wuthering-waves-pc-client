@@ -15,6 +15,8 @@ import {
   normalizeFps,
 } from "../src/quality.mjs";
 import {
+  buildAuthCmdBytes,
+  buildAuthV2CmdBytes,
   buildAutoBitrateAdjustCmdBytes,
   buildBusinessDataConfirmCmdBytes,
   buildChannelTypeCmdBytes,
@@ -25,6 +27,7 @@ import {
   buildPackedDataCmdBytes,
   buildPreLaunchLoginPayload,
   buildResetVideoBitrateCmdBytes,
+  buildRestartGameCmdBytes,
   buildSdkHeartbeatCmdBytes,
   buildSetFpsCmdBytes,
   buildSetGameResolutionCmdBytes,
@@ -35,6 +38,7 @@ import {
   detectGamePlatformFormat,
   detectOsFromUserAgent,
   interpretServerCommand,
+  isInternalRawGameDataKind,
   parseBusinessDataPayload,
   prepareOfferSdps,
   rewriteAnswerCandidatesBrowser,
@@ -45,7 +49,10 @@ import {
   computeVideoContentRect,
   createMouseState,
   encodeCtrlMsg,
+  encodeCtrlMsgV2,
+  gamepadConnectV2Entry,
   isMouseLockChordHeld,
+  keepAliveEntry,
   keyboardEntry,
   mouseButtonEntry,
   mouseMoveEntry,
@@ -53,10 +60,48 @@ import {
   normalizeChordModifierKey,
   normalizeModifierKeyCode,
   normalizeWheelValue,
+  ps4CtrlMsgV2Entry,
   resolveKeyCode,
   updateLockedMouseState,
   updateMouseState,
+  xinputEntry,
+  xboxCtrlMsgV2Entry,
 } from "../src/browser-input.mjs";
+import {
+  GAME_PAD_TYPE,
+  buildVibrationPlayEffectOptions,
+  collectGamepads,
+  computeLegacyPs4Transitions,
+  computeLegacyXboxTransitions,
+  createZeroPs4State,
+  createZeroXboxState,
+  detectGamepadDeviceType,
+  isPs4GamepadId,
+  normalizeGamepad,
+  parseVibrationEffect,
+  readPs4NewState,
+  readXboxNewState,
+  sameGamepadState,
+} from "../src/gamepad.mjs";
+import {
+  addFeGameData,
+  buildFeReport,
+  createFeStats,
+  formatFeReportLog,
+  recordFeIncomingData,
+  recordFeInternalData,
+  removeFeGameData,
+} from "../src/fe-stats.mjs";
+import {
+  RECONNECT_POLICY,
+  beginReconnectTracker,
+  createReconnectTracker,
+  markReconnectAttemptStarted,
+  pickNextLine,
+  planNextReconnectAttempt,
+  resetReconnectTracker,
+  sanitizeGsIpList,
+} from "../src/reconnect-policy.mjs";
 import {
   formatSdpSummary,
   formatStatsSummary,
@@ -136,6 +181,7 @@ const ui = {
   stageTitle: $("stageTitle"),
   stageMessage: $("stageMessage"),
   btnCancelConnect: $("btnCancelConnect"),
+  btnRetryConnect: $("btnRetryConnect"),
   inputHint: $("inputHint"),
   btnStopGame: $("btnStopGame"),
   btnStageFullscreen: $("btnStageFullscreen"),
@@ -850,13 +896,21 @@ function handleLauncherGameClosed(payload) {
 // Stage overlay helpers
 // ---------------------------------------------------------------------------
 
-function showStageOverlay(title, message, { spinner = true, cancelLabel = null } = {}) {
+function showStageOverlay(
+  title,
+  message,
+  { spinner = true, cancelLabel = null, retryLabel = null } = {},
+) {
   ui.stageTitle.textContent = sanitizeServerAddressText(String(title || ""));
   ui.stageMessage.textContent = sanitizeServerAddressText(String(message || ""));
   ui.stageSpinner.hidden = !spinner;
   ui.stageSpinner.classList.toggle("static", !spinner);
   ui.btnCancelConnect.hidden = !cancelLabel;
   if (cancelLabel) ui.btnCancelConnect.textContent = cancelLabel;
+  if (ui.btnRetryConnect) {
+    ui.btnRetryConnect.hidden = !retryLabel;
+    if (retryLabel) ui.btnRetryConnect.textContent = retryLabel;
+  }
   ui.stageOverlay.classList.remove("hidden-for-stream");
 }
 
@@ -865,7 +919,16 @@ function hideStageOverlay() {
 }
 
 function updateStreamingWaitingOverlay(title, message) {
-  if (!runtime || state.gamePhase !== "streaming" || runtime.videoPlaying) return;
+  if (
+    !runtime ||
+    state.gamePhase !== "streaming" ||
+    runtime.videoPlaying ||
+    runtime.reconnectActive ||
+    runtime.restartActive ||
+    runtime.reconnectFailed
+  ) {
+    return;
+  }
   showStageOverlay(title, message, { spinner: true, cancelLabel: null });
 }
 
@@ -1041,7 +1104,9 @@ function isLiveControlAvailable(rt) {
       rt.dc &&
       rt.dc.readyState === "open" &&
       rt.dcOpen &&
-      rt.firstFrameSettingsSent,
+      rt.firstFrameSettingsSent &&
+      !rt.reconnectActive &&
+      !rt.restartActive,
   );
 }
 
@@ -1156,6 +1221,63 @@ function createInputStats() {
   return { counts: {}, total: 0, bytes: 0, pending: false, firstLogged: false };
 }
 
+const FE_REPORT_INTERVAL_MS = 20000;
+
+function createGamepadRuntimeState() {
+  return {
+    loopRunning: false,
+    rafId: 0,
+    rawByIndex: new Map(),
+    normalizedByIndex: new Map(),
+    connectedSeen: new Set(),
+    connectedInfo: new Map(),
+    newPs4Cache: {},
+    newXboxCache: {},
+    legacyPs4Cache: {},
+    legacyXboxCache: {},
+    deviceType: null,
+    deviceTypeLogged: "",
+    deviceTypeSent: "",
+    pollErrorLogged: false,
+    vibrationLoggedSeen: new Set(),
+    vibrationIgnoredSeen: new Set(),
+    vibrationErrorLogged: false,
+  };
+}
+
+function normalizeGsInfo(source) {
+  const raw = source && typeof source === "object" ? source : {};
+  const flag = (value) =>
+    value === true ||
+    value === 1 ||
+    value === "1" ||
+    value === "true" ||
+    (typeof value === "number" && value > 0);
+  const rawVer = raw.input_ver ?? raw.inputVer;
+  const parsedVer =
+    rawVer === undefined || rawVer === null || rawVer === "" ? NaN : Number(rawVer);
+  return {
+    ps4: flag(raw.ps4),
+    ps5: flag(raw.ps5),
+    input_ver: Number.isFinite(parsedVer) ? parsedVer : null,
+    camera: flag(raw.camera),
+  };
+}
+
+function initGsInfo(sdkData) {
+  if (!sdkData || typeof sdkData !== "object") return normalizeGsInfo(null);
+  if (sdkData.gsInfo && typeof sdkData.gsInfo === "object") return normalizeGsInfo(sdkData.gsInfo);
+  if ("ps4" in sdkData || "ps5" in sdkData || "input_ver" in sdkData || "camera" in sdkData) {
+    return normalizeGsInfo(sdkData);
+  }
+  return normalizeGsInfo(null);
+}
+
+function formatGsInfo(info) {
+  const ver = info?.input_ver === null || info?.input_ver === undefined ? "?" : info.input_ver;
+  return `ps4=${info?.ps4 ? 1 : 0} ps5=${info?.ps5 ? 1 : 0} input_ver=${ver} camera=${info?.camera ? 1 : 0}`;
+}
+
 function createRuntime(options, sdkData, target, serverLabel = "") {
   return {
     options,
@@ -1163,6 +1285,7 @@ function createRuntime(options, sdkData, target, serverLabel = "") {
     target,
     serverLabel: String(serverLabel || "云端游戏服务器").slice(0, 80),
     closed: false,
+    connId: 0,
     pc: null,
     dc: null,
     remoteDc: null,
@@ -1170,9 +1293,14 @@ function createRuntime(options, sdkData, target, serverLabel = "") {
     dcOpen: false,
     remoteSet: false,
     packedDataSent: false,
+    protoVersionPending: false,
     localImSent: false,
     channelTypeSent: false,
     interceptAppSent: false,
+    authHandshakeSent: false,
+    gameStarted: false,
+    gsInfo: initGsInfo(sdkData),
+    gsInfoLoggedKey: "",
     isPreopen: Number.isFinite(Number(sdkData?.isPreopen)) ? Number(sdkData.isPreopen) : 0,
     gameDataIndex: 0,
     pendingGameData: new Map(),
@@ -1185,6 +1313,34 @@ function createRuntime(options, sdkData, target, serverLabel = "") {
     cloudLoginReplyLogged: false,
     prelaunchReplyLogged: false,
     gamepadReplyLogged: false,
+    gamepadReplyLoggedType: "",
+    reconnectActive: false,
+    reconnectFailed: false,
+    reconnectInFlight: false,
+    reconnectTracker: createReconnectTracker(),
+    reconnectTimer: null,
+    reconnectAttemptTimeout: null,
+    reconnectWindowTimer: null,
+    reconnectAttemptSeq: 0,
+    restartActive: false,
+    restartRequestedAt: 0,
+    restartStartedAt: 0,
+    restartCode: null,
+    restartMessage: "",
+    restartTimer: null,
+    restartPollTimer: null,
+    restartBaselineFrames: -1,
+    restartLastFrames: -1,
+    restartLastAdvanceAt: 0,
+    restartNeedsBaseline: false,
+    restartSuccessLogged: false,
+    restartRequestTimer: null,
+    gamepad: createGamepadRuntimeState(),
+    feStats: createFeStats(),
+    feStatsTimer: null,
+    noInputKeepAliveSent: new Set(),
+    keepAliveFirstLogged: false,
+    keepLiveStartedLogged: false,
     firstFrameSettingsSent: false,
     firstFrameSettingsLogged: false,
     firstFramePendingLogged: false,
@@ -1255,7 +1411,14 @@ function canCaptureInput(rt) {
 }
 
 function canSendGameInput(rt) {
-  return Boolean(rt && !rt.closed && rt.videoPlaying && canCaptureInput(rt));
+  return Boolean(
+    rt &&
+      !rt.closed &&
+      rt.videoPlaying &&
+      !rt.reconnectActive &&
+      !rt.restartActive &&
+      canCaptureInput(rt),
+  );
 }
 
 function sendDcBytes(rt, bytes) {
@@ -1282,6 +1445,8 @@ function flushInputStats(rt) {
     ["mouseMove", "移动"],
     ["mouseWheel", "滚轮"],
     ["release", "释放"],
+    ["gamepad", "手柄"],
+    ["keepAlive", "保活"],
   ];
   const parts = [];
   for (const [key, label] of labels) {
@@ -1304,11 +1469,21 @@ function noteInputSent(rt, kind, byteLength = 0) {
   stats.total += 1;
   stats.bytes += Number(byteLength) || 0;
   stats.pending = true;
-  if (rt.noInputNotifyRet) {
+  if (kind !== "keepAlive" && rt.noInputNotifyRet) {
     rt.noInputNotifyRet = false;
     logLine("已重新发送用户输入（此前云端提示 NoInputNotify）");
   }
-  if (!stats.firstLogged) {
+  if (kind === "keepAlive") {
+    if (!rt.keepAliveFirstLogged) {
+      rt.keepAliveFirstLogged = true;
+      logLine("已开始向云端发送保活输入（CtrlMsg）");
+    }
+  } else if (kind === "gamepad") {
+    if (!rt.gamepadInputFirstLogged) {
+      rt.gamepadInputFirstLogged = true;
+      logLine("已开始向云端发送手柄输入（CtrlMsg/CtrlMsgV2）");
+    }
+  } else if (!stats.firstLogged) {
     stats.firstLogged = true;
     logLine("已开始向云端发送键鼠输入（CtrlMsg）");
   }
@@ -1504,6 +1679,44 @@ function makeMouseButtonEntry(rt, button, inputState) {
   }
 }
 
+function reportFeStatsNow(rt, force = false) {
+  if (!rt?.feStats) return null;
+  let text = null;
+  try {
+    text = buildFeReport(rt.feStats, { force: Boolean(force) });
+  } catch (err) {
+    logLine(`Fe 统计上报生成失败：${String(err?.message || err).slice(0, 120)}`);
+    return null;
+  }
+  if (text) logLine(formatFeReportLog(text));
+  return text;
+}
+
+function flushFeStatsForClose(rt) {
+  if (!rt?.feStats) return;
+  try {
+    reportFeStatsNow(rt, true);
+  } catch {
+    // Fe reporting must never break window close
+  }
+}
+
+// Official SDK reportStatisticsData(force=false) runs every 20 s and logs
+// "6125 - sdtg:...,sdtgkey:...,..." locally; it does not send this over the
+// DataChannel and no analytics upload is performed here.
+function startFeStatsReport(rt) {
+  if (!rt || rt.closed || rt.feStatsTimer) return;
+  if (!rt.feStats) rt.feStats = createFeStats();
+  rt.feStatsTimer = setInterval(() => {
+    if (!rt || rt.closed) {
+      if (rt?.feStatsTimer) clearInterval(rt.feStatsTimer);
+      if (rt) rt.feStatsTimer = null;
+      return;
+    }
+    reportFeStatsNow(rt, false);
+  }, FE_REPORT_INTERVAL_MS);
+}
+
 function releaseAllInputs(rt) {
   if (!rt) return;
   const entries = [];
@@ -1527,19 +1740,74 @@ function releaseAllInputs(rt) {
   }
 }
 
-function closeRuntime(rt, { sendExit = true } = {}) {
-  if (!rt || rt.closed) return;
-  releaseAllInputs(rt);
-  rt.closed = true;
-  if (rt.rejectSignal) {
-    const reject = rt.rejectSignal;
-    rt.rejectSignal = null;
-    try {
-      reject(cancelledError());
-    } catch {
-      // ignore
-    }
+function clearReconnectRuntimeTimers(rt) {
+  if (!rt) return;
+  if (rt.reconnectTimer) {
+    clearTimeout(rt.reconnectTimer);
+    rt.reconnectTimer = null;
   }
+  if (rt.reconnectAttemptTimeout) {
+    clearTimeout(rt.reconnectAttemptTimeout);
+    rt.reconnectAttemptTimeout = null;
+  }
+  if (rt.reconnectWindowTimer) {
+    clearTimeout(rt.reconnectWindowTimer);
+    rt.reconnectWindowTimer = null;
+  }
+}
+
+function clearRestartPollTimer(rt) {
+  if (!rt) return;
+  if (rt.restartPollTimer) {
+    clearInterval(rt.restartPollTimer);
+    rt.restartPollTimer = null;
+  }
+}
+
+function clearRestartTimeoutTimer(rt) {
+  if (!rt) return;
+  if (rt.restartTimer) {
+    clearTimeout(rt.restartTimer);
+    rt.restartTimer = null;
+  }
+}
+
+function clearRestartTimers(rt) {
+  clearRestartPollTimer(rt);
+  clearRestartTimeoutTimer(rt);
+  if (rt?.restartRequestTimer) {
+    clearTimeout(rt.restartRequestTimer);
+    rt.restartRequestTimer = null;
+  }
+}
+
+// Tear down only the current WebRTC/WebSocket/DataChannel transport while
+// keeping runtime identity, pending app data, Fe counters and reconnect /
+// restart state for a follow-up connection attempt.
+function teardownConnection(rt, { sendExit = false } = {}) {
+  if (!rt) return;
+  const dc = rt.dc;
+  const remoteDc = rt.remoteDc;
+  const ws = rt.ws;
+  const pc = rt.pc;
+  rt.connId = (Number(rt.connId) || 0) + 1;
+  if (rt.mouseRaf) {
+    cancelAnimationFrame(rt.mouseRaf);
+    rt.mouseRaf = 0;
+  }
+  rt.pendingMouse = null;
+  releaseAllInputs(rt);
+
+  let sentExit = false;
+  try {
+    if (sendExit && dc && dc.readyState === "open") {
+      dc.send(EXIT_BYTES);
+      sentExit = true;
+    }
+  } catch {
+    // ignore
+  }
+
   if (Array.isArray(rt.diagTimers)) {
     for (const timer of rt.diagTimers) clearTimeout(timer);
     rt.diagTimers = [];
@@ -1572,39 +1840,67 @@ function closeRuntime(rt, { sendExit = true } = {}) {
     clearInterval(rt.gameDataTimer);
     rt.gameDataTimer = null;
   }
-  if (rt.pendingGameData instanceof Map) rt.pendingGameData.clear();
-  if (rt.appDataSentSeen instanceof Set) rt.appDataSentSeen.clear();
-  if (rt.hostMessageSeen instanceof Set) rt.hostMessageSeen.clear();
-  if (rt.hostMessageIgnoredSeen instanceof Set) rt.hostMessageIgnoredSeen.clear();
-  if (rt.gameDataSpecialSeen instanceof Set) rt.gameDataSpecialSeen.clear();
-  rt.loginBridgeChain = null;
-  if (rt.mouseRaf) {
-    cancelAnimationFrame(rt.mouseRaf);
-    rt.mouseRaf = 0;
+  if (rt.restartRequestTimer) {
+    clearTimeout(rt.restartRequestTimer);
+    rt.restartRequestTimer = null;
   }
-  rt.pendingMouse = null;
+  clearRestartPollTimer(rt);
+  if (rt.restartActive) {
+    rt.restartNeedsBaseline = true;
+    rt.restartBaselineFrames = -1;
+    rt.restartLastFrames = -1;
+    rt.restartLastAdvanceAt = 0;
+  }
+  stopGamepadLoop(rt);
+  resetGamepadConnectionState(rt);
 
-  const dc = rt.dc;
-  const remoteDc = rt.remoteDc;
-  const ws = rt.ws;
-  const pc = rt.pc;
+  if (rt.rejectSignal) {
+    const reject = rt.rejectSignal;
+    rt.rejectSignal = null;
+    try {
+      reject(cancelledError());
+    } catch {
+      // ignore
+    }
+  }
+
   rt.dc = null;
   rt.remoteDc = null;
   rt.ws = null;
   rt.pc = null;
   rt.dcOpen = false;
+  rt.remoteSet = false;
+  rt.packedDataSent = false;
+  rt.protoVersionPending = false;
+  rt.localImSent = false;
+  rt.channelTypeSent = false;
+  rt.interceptAppSent = false;
+  rt.authHandshakeSent = false;
+  rt.firstFrameSettingsSent = false;
+  rt.firstFrameSetupAttempts = 0;
+  rt.firstFramePendingLogged = false;
+  rt.readyLogged = false;
+  rt.resolutionRepeatSent = false;
+  rt.playingStatsLogged = false;
+  rt.videoPlaying = false;
   rt.videoTrack = null;
   rt.audioTrack = null;
   rt.lastStats = null;
-  let sentExit = false;
+  rt.lastStatsAt = 0;
+  rt.localCandidateCount = 0;
+  rt.cursorStatus = "";
+  rt.cursorIconUrl = "";
+  rt.cursorXHotspot = 0;
+  rt.cursorYHotspot = 0;
+  rt.cursorUnknownLogged = false;
+  rt.mediaNotes = new Set();
+
   try {
-    if (sendExit && dc && dc.readyState === "open") {
-      dc.send(EXIT_BYTES);
-      sentExit = true;
-    }
+    applyGameCursorStyle(rt);
   } catch {
-    // ignore
+    // ignore cursor reset failures
   }
+
   try {
     if (dc) {
       dc.onopen = null;
@@ -1647,6 +1943,18 @@ function closeRuntime(rt, { sendExit = true } = {}) {
   }
   const cleanup = () => {
     try {
+      ui.gameVideo.pause();
+      ui.gameVideo.srcObject = null;
+    } catch {
+      // ignore
+    }
+    try {
+      ui.gameAudio.pause();
+      ui.gameAudio.srcObject = null;
+    } catch {
+      // ignore
+    }
+    try {
       if (dc) dc.close();
     } catch {
       // ignore
@@ -1664,6 +1972,42 @@ function closeRuntime(rt, { sendExit = true } = {}) {
   };
   if (sentExit) setTimeout(cleanup, 120);
   else cleanup();
+}
+
+function closeRuntime(rt, { sendExit = true } = {}) {
+  if (!rt || rt.closed) return;
+  flushFeStatsForClose(rt);
+  rt.closed = true;
+  if (rt.feStatsTimer) {
+    clearInterval(rt.feStatsTimer);
+    rt.feStatsTimer = null;
+  }
+  clearReconnectRuntimeTimers(rt);
+  clearRestartTimers(rt);
+  rt.reconnectActive = false;
+  rt.reconnectFailed = false;
+  rt.reconnectInFlight = false;
+  rt.restartActive = false;
+  teardownConnection(rt, { sendExit });
+  if (rt.sdkHeartbeatTimer) {
+    clearInterval(rt.sdkHeartbeatTimer);
+    rt.sdkHeartbeatTimer = null;
+  }
+  if (rt.firstFrameFallbackTimer) {
+    clearTimeout(rt.firstFrameFallbackTimer);
+    rt.firstFrameFallbackTimer = null;
+  }
+  if (rt.firstFrameRetryTimer) {
+    clearTimeout(rt.firstFrameRetryTimer);
+    rt.firstFrameRetryTimer = null;
+  }
+  if (rt.pendingGameData instanceof Map) rt.pendingGameData.clear();
+  if (rt.appDataSentSeen instanceof Set) rt.appDataSentSeen.clear();
+  if (rt.hostMessageSeen instanceof Set) rt.hostMessageSeen.clear();
+  if (rt.hostMessageIgnoredSeen instanceof Set) rt.hostMessageIgnoredSeen.clear();
+  if (rt.gameDataSpecialSeen instanceof Set) rt.gameDataSpecialSeen.clear();
+  if (rt.noInputKeepAliveSent instanceof Set) rt.noInputKeepAliveSent.clear();
+  rt.loginBridgeChain = null;
   if (runtime === rt) runtime = null;
 }
 
@@ -1723,8 +2067,19 @@ function exitGameWindow(reason, { isError = false } = {}) {
 }
 
 function handleRuntimeLost(rt, reason) {
-  if (!isRuntimeActive(rt)) return;
-  exitGameWindow(reason, { isError: true });
+  if (!isRuntimeActive(rt) || rt.closed || gameExiting) return;
+  const safeReason = sanitizeServerAddressText(String(reason || "游戏连接中断")).slice(0, 200);
+  if (rt.reconnectActive) {
+    if (rt.reconnectInFlight) handleReconnectAttemptFailure(rt, safeReason);
+    return;
+  }
+  if (rt.reconnectFailed) return;
+  const initial = !rt.remoteSet && !rt.videoPlaying && !rt.dcOpen && !rt.gameStarted;
+  if (initial) {
+    exitGameWindow(safeReason, { isError: true });
+    return;
+  }
+  startReconnect(rt, safeReason);
 }
 
 function handleServerExit(rt, result) {
@@ -1732,6 +2087,825 @@ function handleServerExit(rt, result) {
   const parts = [`云端结束游戏 (code=${result.code})`];
   if (result.message) parts.push(String(result.message).slice(0, 160));
   exitGameWindow(parts.join("："), { isError: false });
+}
+
+function rotateReconnectLine(rt) {
+  const list = sanitizeGsIpList(rt?.target?.gsIpList);
+  if (list.length === 0) return "";
+  const currentIp = String(rt.target?.ip || "");
+  let picked = null;
+  try {
+    picked = pickNextLine(list, currentIp);
+  } catch {
+    picked = null;
+  }
+  if (!picked?.line?.lineIp) return "";
+  rt.target.ip = picked.line.lineIp;
+  const typeText = picked.line.type
+    ? `，${sanitizeServerAddressText(picked.line.type).slice(0, 24)}`
+    : "";
+  return `线路 ${picked.index + 1}/${picked.total}${typeText}`;
+}
+
+function reconnectExhaustedText(reason) {
+  if (reason === "window-expired") {
+    return `重连超过 ${Math.round(RECONNECT_POLICY.windowMs / 1000)} 秒窗口`;
+  }
+  if (reason === "max-attempts") {
+    return `已达到最大重连次数（${RECONNECT_POLICY.maxAttempts} 次）`;
+  }
+  return "无法继续重连";
+}
+
+function scheduleNextReconnectAttempt(rt, safeReason = "") {
+  if (!isRuntimeActive(rt) || rt.closed || gameExiting || !rt.reconnectActive) return;
+  if (rt.reconnectTimer) {
+    clearTimeout(rt.reconnectTimer);
+    rt.reconnectTimer = null;
+  }
+  const plan = planNextReconnectAttempt(rt.reconnectTracker, Date.now());
+  if (!plan.allowed) {
+    failReconnect(rt, reconnectExhaustedText(plan.reason));
+    return;
+  }
+  const reasonLine = safeReason ? `${safeReason}\n` : "";
+  const seconds = Math.max(1, Math.round(plan.delayMs / 1000));
+  const message =
+    `${reasonLine}第 ${plan.attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次重连将在 ${seconds} 秒后开始；` +
+    `每次连接限时 ${Math.round(RECONNECT_POLICY.attemptTimeoutMs / 1000)} 秒，` +
+    `${Math.round(RECONNECT_POLICY.windowMs / 1000)} 秒内未恢复将停止自动重连。`;
+  showStageOverlay("连接已断开，正在自动重连", message, {
+    spinner: true,
+    cancelLabel: "停止并关闭",
+    retryLabel: null,
+  });
+  setStatus(`第 ${plan.attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次重连准备中...`, "busy");
+  refreshStageStatus(rt);
+  rt.reconnectTimer = setTimeout(() => {
+    rt.reconnectTimer = null;
+    if (!isRuntimeActive(rt) || rt.closed || gameExiting || !rt.reconnectActive) return;
+    runReconnectAttempt(rt);
+  }, plan.delayMs);
+}
+
+function runReconnectAttempt(rt) {
+  if (!isRuntimeActive(rt) || rt.closed || gameExiting || !rt.reconnectActive) return;
+  const plan = planNextReconnectAttempt(rt.reconnectTracker, Date.now());
+  if (!plan.allowed) {
+    failReconnect(rt, reconnectExhaustedText(plan.reason));
+    return;
+  }
+  const lineText = rotateReconnectLine(rt);
+  const attemptNumber = markReconnectAttemptStarted(rt.reconnectTracker);
+  rt.reconnectAttemptSeq = (Number(rt.reconnectAttemptSeq) || 0) + 1;
+  const seq = rt.reconnectAttemptSeq;
+  rt.reconnectInFlight = true;
+  const trackCurrent = () =>
+    isRuntimeActive(rt) &&
+    !rt.closed &&
+    !gameExiting &&
+    rt.reconnectActive &&
+    rt.reconnectAttemptSeq === seq;
+  logLine(
+    `开始第 ${attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次自动重连` +
+      `${lineText ? `（${lineText}）` : ""}`,
+  );
+  showStageOverlay(
+    "正在重连游戏服务器",
+    `${rt.serverLabel || "云端游戏服务器"}，第 ${attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次重连：` +
+      `正在建立 WebRTC 连接...${lineText ? `\n${lineText}` : ""}`,
+    { spinner: true, cancelLabel: "停止并关闭", retryLabel: null },
+  );
+  setStatus(`正在第 ${attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次重连...`, "busy");
+  reportGameStatus(
+    "reconnecting",
+    `第 ${attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次自动重连：正在建立连接...`,
+  );
+  refreshStageStatus(rt);
+
+  rt.reconnectAttemptTimeout = setTimeout(() => {
+    rt.reconnectAttemptTimeout = null;
+    if (!trackCurrent()) return;
+    const timeoutSeconds = Math.round(RECONNECT_POLICY.attemptTimeoutMs / 1000);
+    logLine(`第 ${attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次重连超时（${timeoutSeconds} 秒）`);
+    handleReconnectAttemptFailure(rt, `连接超时（${timeoutSeconds} 秒）`, seq);
+  }, RECONNECT_POLICY.attemptTimeoutMs);
+
+  establishConnection(rt, { isReconnect: true, attemptNumber })
+    .then(() => {
+      if (!trackCurrent()) return;
+      logLine(`第 ${attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次重连握手已完成，等待画面恢复`);
+    })
+    .catch((err) => {
+      if (!trackCurrent()) return;
+      if (err?.cancelled) return;
+      const reason = sanitizeServerAddressText(String(err?.message || err)).slice(0, 160);
+      handleReconnectAttemptFailure(rt, reason, seq);
+    });
+}
+
+function handleReconnectAttemptFailure(rt, reason, seq) {
+  if (!isRuntimeActive(rt) || rt.closed || gameExiting || !rt.reconnectActive) return;
+  if (seq !== undefined && seq !== rt.reconnectAttemptSeq) return;
+  if (rt.reconnectInFlight !== true) return;
+  const attemptNo = Number(rt.reconnectTracker?.times) || 0;
+  if (rt.reconnectAttemptTimeout) {
+    clearTimeout(rt.reconnectAttemptTimeout);
+    rt.reconnectAttemptTimeout = null;
+  }
+  rt.reconnectInFlight = false;
+  rt.reconnectAttemptSeq = (Number(rt.reconnectAttemptSeq) || 0) + 1;
+  teardownConnection(rt, { sendExit: false });
+  const safeReason = sanitizeServerAddressText(String(reason || "连接失败")).slice(0, 160);
+  logLine(`第 ${attemptNo}/${RECONNECT_POLICY.maxAttempts} 次重连失败：${safeReason}`);
+  refreshStageStatus(rt);
+  scheduleNextReconnectAttempt(rt, safeReason);
+}
+
+function startReconnect(rt, reason) {
+  if (!isRuntimeActive(rt) || rt.closed || gameExiting) return;
+  if (rt.reconnectActive || rt.reconnectFailed) return;
+  const safeReason = sanitizeServerAddressText(String(reason || "游戏连接中断")).slice(0, 200);
+  logLine(`游戏连接中断：${safeReason}；将按官方策略自动重连`);
+  teardownConnection(rt, { sendExit: false });
+  beginReconnectCycle(rt, safeReason, { fromUser: false });
+}
+
+function beginReconnectCycle(rt, reason, { fromUser = false } = {}) {
+  if (!isRuntimeActive(rt) || rt.closed || gameExiting) return;
+  clearReconnectRuntimeTimers(rt);
+  rt.reconnectActive = true;
+  rt.reconnectFailed = false;
+  rt.reconnectInFlight = false;
+  rt.reconnectTracker = createReconnectTracker();
+  beginReconnectTracker(rt.reconnectTracker, Date.now());
+  rt.reconnectAttemptSeq = (Number(rt.reconnectAttemptSeq) || 0) + 1;
+  const safeReason = sanitizeServerAddressText(String(reason || "")).slice(0, 160);
+  if (fromUser) {
+    logLine("用户请求重新连接游戏服务器，开始新的自动重连流程");
+  }
+  showStageOverlay(
+    fromUser ? "正在重新连接游戏服务器" : "连接已断开，正在自动重连",
+    `${safeReason ? `${safeReason}\n` : ""}将按官方策略最多尝试 ${RECONNECT_POLICY.maxAttempts} 次，` +
+      `每次连接限时 ${Math.round(RECONNECT_POLICY.attemptTimeoutMs / 1000)} 秒；` +
+      `${Math.round(RECONNECT_POLICY.windowMs / 1000)} 秒内未恢复将停止自动重连。`,
+    { spinner: true, cancelLabel: "停止并关闭", retryLabel: null },
+  );
+  setStatus("游戏连接中断，正在自动重连...", "busy");
+  reportGameStatus("reconnecting", "游戏连接中断，正在自动重连...");
+  refreshStageStatus(rt);
+  rt.reconnectWindowTimer = setTimeout(() => {
+    rt.reconnectWindowTimer = null;
+    if (!isRuntimeActive(rt) || rt.closed || !rt.reconnectActive) return;
+    failReconnect(rt, `重连超过 ${Math.round(RECONNECT_POLICY.windowMs / 1000)} 秒窗口`);
+  }, RECONNECT_POLICY.windowMs);
+  scheduleNextReconnectAttempt(rt, safeReason && !fromUser ? safeReason : "");
+}
+
+function finishReconnectSuccess(rt) {
+  if (!isRuntimeActive(rt) || rt.closed || !rt.reconnectActive) return false;
+  const attempts = Number(rt.reconnectTracker?.times) || 0;
+  clearReconnectRuntimeTimers(rt);
+  rt.reconnectActive = false;
+  rt.reconnectFailed = false;
+  rt.reconnectInFlight = false;
+  rt.reconnectAttemptSeq = (Number(rt.reconnectAttemptSeq) || 0) + 1;
+  resetReconnectTracker(rt.reconnectTracker);
+  logLine(`自动重连成功（共尝试 ${attempts} 次）`);
+  startGamepadLoop(rt);
+  refreshStageStatus(rt);
+  return true;
+}
+
+function failReconnect(rt, reason) {
+  if (!isRuntimeActive(rt) || rt.closed || gameExiting) return;
+  const safeReason = sanitizeServerAddressText(String(reason || "自动重连失败")).slice(0, 180);
+  clearReconnectRuntimeTimers(rt);
+  rt.reconnectActive = false;
+  rt.reconnectInFlight = false;
+  rt.reconnectFailed = true;
+  rt.reconnectAttemptSeq = (Number(rt.reconnectAttemptSeq) || 0) + 1;
+  resetReconnectTracker(rt.reconnectTracker);
+  teardownConnection(rt, { sendExit: false });
+  logLine(`自动重连失败：${safeReason}`);
+  setStatus("重连失败", "error");
+  reportGameStatus("error", `自动重连失败：${safeReason}`);
+  showStageOverlay(
+    "重连失败",
+    `已停止自动重连：${safeReason}\n可以点击「重试连接」重新开始连接，或点击「退出游戏」关闭窗口。`,
+    { spinner: false, cancelLabel: "退出游戏", retryLabel: "重试连接" },
+  );
+  refreshStageStatus(rt);
+}
+
+function retryReconnectFromOverlay() {
+  if (!isGameRole || gameExiting) return;
+  const rt = runtime;
+  if (!rt || rt.closed || !isRuntimeActive(rt) || !rt.reconnectFailed) return;
+  clearReconnectRuntimeTimers(rt);
+  rt.reconnectFailed = false;
+  teardownConnection(rt, { sendExit: false });
+  logLine("用户点击「重试连接」，重新开始自动重连流程");
+  beginReconnectCycle(rt, "用户请求重新连接", { fromUser: true });
+}
+
+// ---------------------------------------------------------------------------
+// GameRestart (cloud-initiated game restart) + RestartGame helper
+// ---------------------------------------------------------------------------
+
+function getVideoDecodedFrames() {
+  const video = ui.gameVideo;
+  if (!video) return 0;
+  try {
+    const quality =
+      typeof video.getVideoPlaybackQuality === "function" ? video.getVideoPlaybackQuality() : null;
+    const total = Number(quality?.totalVideoFrames);
+    if (Number.isFinite(total)) return total;
+  } catch {
+    // fall through to legacy counters
+  }
+  const legacy = Number(video.webkitDecodedFrameCount);
+  if (Number.isFinite(legacy)) return legacy;
+  const current = Number(video.currentTime);
+  return Number.isFinite(current) ? Math.floor(current * 1000) : 0;
+}
+
+function showRestartOverlay(rt) {
+  const code = rt.restartCode === null || rt.restartCode === undefined ? "?" : rt.restartCode;
+  const messageText = rt.restartMessage ? `，${rt.restartMessage}` : "";
+  const detail = rt.reconnectActive
+    ? "自动重连进行中，连接恢复后将继续等待游戏画面..."
+    : "正在等待游戏画面恢复，请稍候...";
+  showStageOverlay(
+    "云端正在重新启动游戏",
+    `云端通知重启游戏（code=${code}${messageText}）\n${detail}`,
+    { spinner: true, cancelLabel: "退出游戏", retryLabel: null },
+  );
+}
+
+function startRestartPoll(rt) {
+  if (!rt || rt.closed || rt.restartPollTimer) return;
+  rt.restartPollTimer = setInterval(() => pollRestartProgress(rt), 250);
+}
+
+function finishRestartSuccess(rt, elapsed = 0, frames = 0) {
+  if (!rt || rt.closed || !rt.restartActive) return;
+  rt.restartActive = false;
+  clearRestartTimers(rt);
+  rt.restartNeedsBaseline = false;
+  rt.restartBaselineFrames = -1;
+  rt.restartLastFrames = -1;
+  rt.restartLastAdvanceAt = 0;
+  if (!rt.restartSuccessLogged) {
+    rt.restartSuccessLogged = true;
+    logLine(
+      `云端重启成功（重启后超过 2 秒且视频帧仍在推进，code=${rt.restartCode ?? "?"}，` +
+        `等待 ${Math.round(elapsed)}ms，frames=${frames}）`,
+    );
+  }
+  if (!rt.reconnectActive && !rt.reconnectFailed) {
+    hideStageOverlay();
+    setStatus("游戏画面已恢复", "ok");
+    reportGameStatus("streaming", "云端重启成功，游戏画面已恢复");
+  }
+  startGamepadLoop(rt);
+  refreshStageStatus(rt);
+}
+
+function pollRestartProgress(rt) {
+  if (!rt || rt.closed || !isRuntimeActive(rt) || !rt.restartActive) {
+    clearRestartPollTimer(rt);
+    return;
+  }
+  if (rt.reconnectActive || !rt.videoPlaying) return;
+  const frames = getVideoDecodedFrames();
+  if (rt.restartNeedsBaseline || rt.restartBaselineFrames < 0) {
+    rt.restartNeedsBaseline = false;
+    rt.restartBaselineFrames = frames;
+    rt.restartLastFrames = frames;
+    rt.restartLastAdvanceAt = 0;
+    return;
+  }
+  const now = Date.now();
+  if (frames > rt.restartLastFrames) {
+    rt.restartLastFrames = frames;
+    rt.restartLastAdvanceAt = now;
+  }
+  const elapsed = now - rt.restartStartedAt;
+  const recentlyAdvancing = rt.restartLastAdvanceAt > 0 && now - rt.restartLastAdvanceAt <= 1000;
+  if (elapsed > 2000 && frames > rt.restartBaselineFrames && recentlyAdvancing) {
+    finishRestartSuccess(rt, elapsed, frames);
+  }
+}
+
+function handleRestartTimeout(rt) {
+  if (!rt || rt.closed || !rt.restartActive) return;
+  rt.restartActive = false;
+  clearRestartTimers(rt);
+  rt.restartNeedsBaseline = false;
+  rt.restartBaselineFrames = -1;
+  rt.restartLastFrames = -1;
+  rt.restartLastAdvanceAt = 0;
+  logLine("云端重启等待超时（超过 5 分钟未恢复画面）");
+  if (!rt.reconnectActive && !rt.reconnectFailed) {
+    setStatus("云游戏启动超时", "error");
+    reportGameStatus("error", "云游戏启动超时，请稍后重试或联系客服支持。");
+    showStageOverlay(
+      "云游戏启动超时",
+      "云游戏启动超时，请稍后重试或联系客服支持。",
+      { spinner: false, cancelLabel: "退出游戏", retryLabel: null },
+    );
+  }
+  refreshStageStatus(rt);
+}
+
+function handleGameRestart(rt, result) {
+  if (!isRuntimeActive(rt) || rt.closed) return;
+  const now = Date.now();
+  rt.restartActive = true;
+  rt.restartRequestedAt = now;
+  rt.restartStartedAt = now;
+  rt.restartCode = result?.code ?? null;
+  rt.restartMessage = String(result?.message ?? "").slice(0, 160);
+  rt.restartSuccessLogged = false;
+  rt.restartBaselineFrames = -1;
+  rt.restartLastFrames = -1;
+  rt.restartLastAdvanceAt = 0;
+  rt.restartNeedsBaseline = true;
+  if (rt.restartRequestTimer) {
+    clearTimeout(rt.restartRequestTimer);
+    rt.restartRequestTimer = null;
+  }
+  clearRestartTimers(rt);
+  releaseAllInputs(rt);
+  logLine(
+    `云端通知重启游戏 (code=${rt.restartCode ?? "?"}` +
+      `${rt.restartMessage ? `，${rt.restartMessage}` : ""})；已暂停输入并等待画面恢复`,
+  );
+  showRestartOverlay(rt);
+  setStatus("云端游戏正在重启...", "busy");
+  reportGameStatus(
+    "restarting",
+    `云端通知重启游戏（code=${rt.restartCode ?? "?"}），正在等待画面恢复...`,
+  );
+  if (!rt.reconnectActive && rt.videoPlaying) {
+    const baseline = getVideoDecodedFrames();
+    rt.restartNeedsBaseline = false;
+    rt.restartBaselineFrames = baseline;
+    rt.restartLastFrames = baseline;
+    rt.restartLastAdvanceAt = 0;
+  }
+  startRestartPoll(rt);
+  rt.restartTimer = setTimeout(() => {
+    rt.restartTimer = null;
+    handleRestartTimeout(rt);
+  }, 300000);
+  refreshStageStatus(rt);
+}
+
+function requestRestartGame(rt) {
+  if (!isRuntimeActive(rt) || rt.closed || rt.restartActive) return false;
+  if (!canSendGameInput(rt)) return false;
+  let bytes;
+  try {
+    bytes = buildRestartGameCmdBytes();
+  } catch (err) {
+    logLine(`构造 RestartGame 失败：${String(err?.message || err).slice(0, 120)}`);
+    return false;
+  }
+  if (!sendDcBytes(rt, bytes)) {
+    logLine("发送 RestartGame 失败：数据通道不可用");
+    return false;
+  }
+  rt.restartRequestedAt = Date.now();
+  logLine("已向云端发送重启游戏请求（RestartGame）");
+  if (rt.restartRequestTimer) clearTimeout(rt.restartRequestTimer);
+  rt.restartRequestTimer = setTimeout(() => {
+    rt.restartRequestTimer = null;
+    if (!isRuntimeActive(rt) || rt.closed) return;
+    logLine("重启消息接收超时（RestartGame 3 秒内未收到云端回复）");
+    reportGameStatus("error", "重启消息接收超时（RestartGame 3 秒内未收到云端回复）");
+  }, 3000);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Gamepad runtime (CtrlMsgV2 / legacy CtrlMsg, connect/disconnect, vibration)
+// ---------------------------------------------------------------------------
+
+function isGamepadLoopAllowed(rt) {
+  return Boolean(rt && isRuntimeActive(rt) && !rt.closed && !gameExiting && rt.pc);
+}
+
+function stopGamepadLoop(rt) {
+  const gp = rt?.gamepad;
+  if (!gp) return;
+  if (gp.rafId) {
+    try {
+      cancelAnimationFrame(gp.rafId);
+    } catch {
+      // ignore
+    }
+    gp.rafId = 0;
+  }
+  gp.loopRunning = false;
+}
+
+function scheduleGamepadFrame(rt) {
+  const gp = rt?.gamepad;
+  if (!gp || !gp.loopRunning) return;
+  if (typeof requestAnimationFrame !== "function") {
+    gp.loopRunning = false;
+    return;
+  }
+  gp.rafId = requestAnimationFrame(() => {
+    gp.rafId = 0;
+    if (!gp.loopRunning || !isGamepadLoopAllowed(rt)) {
+      gp.loopRunning = false;
+      return;
+    }
+    try {
+      pollGamepads(rt);
+    } catch (err) {
+      if (!gp.pollErrorLogged) {
+        gp.pollErrorLogged = true;
+        logLine(`手柄轮询失败：${String(err?.message || err).slice(0, 120)}`);
+      }
+    }
+    scheduleGamepadFrame(rt);
+  });
+}
+
+function startGamepadLoop(rt) {
+  const gp = rt?.gamepad;
+  if (!gp || gp.loopRunning || !isGamepadLoopAllowed(rt)) return;
+  gp.loopRunning = true;
+  scheduleGamepadFrame(rt);
+}
+
+function resetGamepadConnectionState(rt, { keepLoop = false } = {}) {
+  if (!rt) return;
+  if (!keepLoop) stopGamepadLoop(rt);
+  if (!rt.gamepad) {
+    rt.gamepad = createGamepadRuntimeState();
+    return;
+  }
+  const gp = rt.gamepad;
+  gp.rawByIndex = new Map();
+  gp.normalizedByIndex = new Map();
+  gp.connectedSeen = new Set();
+  gp.connectedInfo = new Map();
+  gp.newPs4Cache = {};
+  gp.newXboxCache = {};
+  gp.legacyPs4Cache = {};
+  gp.legacyXboxCache = {};
+  gp.deviceType = null;
+  gp.deviceTypeLogged = "";
+  gp.deviceTypeSent = "";
+}
+
+function canSendGamepadInput(rt) {
+  return Boolean(
+    rt &&
+      !rt.closed &&
+      rt.videoPlaying &&
+      !rt.reconnectActive &&
+      !rt.restartActive &&
+      canCaptureInput(rt),
+  );
+}
+
+function sendGamepadDeviceChange(rt, type, { reason = "" } = {}) {
+  if (!rt || rt.closed) return false;
+  const normalized = type === "ps" || type === "xbox" ? type : null;
+  let payload;
+  try {
+    payload = JSON.stringify(buildGamepadDeviceChangePayload(normalized));
+  } catch {
+    return false;
+  }
+  const key = normalized || "none";
+  const label =
+    normalized === "ps" ? "PlayStation 手柄" : normalized === "xbox" ? "Xbox 手柄" : "未连接手柄";
+  const sent = sendAppDataWithKey(rt, "OnGamePadDeviceChange", payload, {
+    label: "OnGamePadDeviceChange",
+  });
+  if (!sent) return false;
+  if (rt.gamepad) rt.gamepad.deviceTypeSent = normalized || "";
+  if (!rt.gamepadReplyLogged || rt.gamepadReplyLoggedType !== key) {
+    rt.gamepadReplyLogged = true;
+    rt.gamepadReplyLoggedType = key;
+    logLine(`已回复手柄设备状态（OnGamePadDeviceChange：${label}）`);
+  }
+  return true;
+}
+
+function applyGamepadDetectedType(rt, detected, sendAllowed) {
+  const gp = rt?.gamepad;
+  if (!gp) return;
+  const normalized = detected === "ps" || detected === "xbox" ? detected : null;
+  const label =
+    normalized === "ps" ? "PlayStation 手柄" : normalized === "xbox" ? "Xbox 手柄" : "当前未连接手柄";
+  if (normalized !== gp.deviceType) {
+    gp.deviceType = normalized;
+    gp.deviceTypeLogged = normalized || "";
+    logLine(`检测到手柄类型：${label}`);
+    if (sendAllowed) sendGamepadDeviceChange(rt, normalized, { reason: "detect" });
+    return;
+  }
+  if (sendAllowed && gp.deviceTypeSent !== (normalized || "")) {
+    sendGamepadDeviceChange(rt, normalized, { reason: "sync" });
+  }
+}
+
+function sendGamepadConnect(rt, idx, rawPad) {
+  const gp = rt?.gamepad;
+  if (!gp) return false;
+  const isPs = isPs4GamepadId(rawPad?.id, rt.gsInfo);
+  const padTypeId = isPs ? GAME_PAD_TYPE.PS4_DEVICE_ID : GAME_PAD_TYPE.XBOX_DEVICE_ID;
+  let bytes;
+  try {
+    bytes = encodeCtrlMsgV2([gamepadConnectV2Entry(true, idx, padTypeId)]);
+  } catch (err) {
+    logLine(`编码手柄连接失败：${String(err?.message || err).slice(0, 120)}`);
+    return false;
+  }
+  if (!sendDcBytes(rt, bytes)) return false;
+  noteInputSent(rt, "gamepad", bytes.length);
+  gp.connectedSeen.add(idx);
+  gp.connectedInfo.set(idx, { padTypeId, ps4: isPs });
+  const useV2 = Number(rt.gsInfo?.input_ver) >= 2;
+  if (useV2) {
+    if (isPs) gp.newPs4Cache[idx] = createZeroPs4State();
+    else gp.newXboxCache[idx] = createZeroXboxState();
+  } else {
+    delete gp.legacyPs4Cache[idx];
+    delete gp.legacyXboxCache[idx];
+  }
+  logLine(
+    `手柄已连接（index=${idx}，类型=${isPs ? "PlayStation" : "Xbox"}，协议=${
+      useV2 ? "CtrlMsgV2" : "CtrlMsg"
+    }）`,
+  );
+  return true;
+}
+
+function disconnectGamepadIndex(rt, idx) {
+  const gp = rt?.gamepad;
+  if (!gp) return;
+  const info = gp.connectedInfo.get(idx);
+  const padTypeId = info?.padTypeId || GAME_PAD_TYPE.XBOX_DEVICE_ID;
+  let sent = false;
+  try {
+    const bytes = encodeCtrlMsgV2([gamepadConnectV2Entry(false, idx, padTypeId)]);
+    sent = sendDcBytes(rt, bytes);
+    if (sent) noteInputSent(rt, "gamepad", bytes.length);
+  } catch {
+    sent = false;
+  }
+  gp.connectedSeen.delete(idx);
+  gp.connectedInfo.delete(idx);
+  delete gp.newPs4Cache[idx];
+  delete gp.newXboxCache[idx];
+  delete gp.legacyPs4Cache[idx];
+  delete gp.legacyXboxCache[idx];
+  logLine(`手柄已断开（index=${idx}，disconnect=${sent ? "已发送" : "未发送"}）`);
+}
+
+function pollGamepads(rt) {
+  const gp = rt?.gamepad;
+  if (!gp || rt.closed || !isRuntimeActive(rt)) return;
+  let collected;
+  try {
+    collected = collectGamepads(navigator, []);
+  } catch (err) {
+    if (!gp.pollErrorLogged) {
+      gp.pollErrorLogged = true;
+      logLine(`读取浏览器手柄失败：${String(err?.message || err).slice(0, 120)}`);
+    }
+    return;
+  }
+  const rawByIndex = new Map();
+  const normalizedByIndex = new Map();
+  for (const pad of collected) {
+    if (!pad || pad.connected === false) continue;
+    const idx = Number(pad.index);
+    if (!Number.isInteger(idx) || idx < 0) continue;
+    rawByIndex.set(idx, pad);
+    try {
+      const normalized = normalizeGamepad(pad);
+      if (normalized) normalizedByIndex.set(idx, normalized);
+    } catch {
+      // ignore malformed pad snapshots
+    }
+  }
+  gp.rawByIndex = rawByIndex;
+  gp.normalizedByIndex = normalizedByIndex;
+  const detected = detectGamepadDeviceType(Array.from(rawByIndex.values()));
+  const canSend = canSendGamepadInput(rt);
+  applyGamepadDetectedType(rt, detected, canSend);
+  if (!canSend) return;
+
+  for (const idx of Array.from(gp.connectedSeen)) {
+    if (!rawByIndex.has(idx)) disconnectGamepadIndex(rt, idx);
+  }
+  const useV2 = Number(rt.gsInfo?.input_ver) >= 2;
+  for (const [idx, rawPad] of rawByIndex.entries()) {
+    const pad = normalizedByIndex.get(idx);
+    if (!pad) continue;
+    if (!gp.connectedSeen.has(idx)) {
+      if (!sendGamepadConnect(rt, idx, rawPad)) continue;
+    }
+    const info = gp.connectedInfo.get(idx);
+    const isPs = Boolean(info?.ps4);
+
+    if (useV2) {
+      if (isPs) {
+        let state;
+        try {
+          state = readPs4NewState(pad);
+        } catch {
+          continue;
+        }
+        const prev = gp.newPs4Cache[idx] || createZeroPs4State();
+        if (sameGamepadState(prev, state)) continue;
+        let bytes;
+        try {
+          bytes = encodeCtrlMsgV2([ps4CtrlMsgV2Entry(state, idx)]);
+        } catch {
+          continue;
+        }
+        if (!sendDcBytes(rt, bytes)) continue;
+        noteInputSent(rt, "gamepad", bytes.length);
+        gp.newPs4Cache[idx] = { ...state };
+      } else {
+        let state;
+        try {
+          state = readXboxNewState(pad);
+        } catch {
+          continue;
+        }
+        const prev = gp.newXboxCache[idx] || createZeroXboxState();
+        if (sameGamepadState(prev, state)) continue;
+        let bytes;
+        try {
+          bytes = encodeCtrlMsgV2([xboxCtrlMsgV2Entry(state, idx)]);
+        } catch {
+          continue;
+        }
+        if (!sendDcBytes(rt, bytes)) continue;
+        noteInputSent(rt, "gamepad", bytes.length);
+        gp.newXboxCache[idx] = { ...state };
+      }
+    } else {
+      let result;
+      try {
+        result = isPs
+          ? computeLegacyPs4Transitions(gp.legacyPs4Cache[idx], pad, idx)
+          : computeLegacyXboxTransitions(gp.legacyXboxCache[idx], pad, idx);
+      } catch {
+        continue;
+      }
+      const entries = Array.isArray(result?.entries) ? result.entries : [];
+      if (isPs) gp.legacyPs4Cache[idx] = result.next;
+      else gp.legacyXboxCache[idx] = result.next;
+      for (const entry of entries) {
+        let bytes;
+        try {
+          bytes = encodeCtrlMsg([xinputEntry(entry)]);
+        } catch {
+          break;
+        }
+        if (!sendDcBytes(rt, bytes)) break;
+        noteInputSent(rt, "gamepad", bytes.length);
+      }
+    }
+  }
+}
+
+function handleGamepadDisconnected(rt, gamepad) {
+  const gp = rt?.gamepad;
+  if (!gp || !gamepad) return false;
+  const idx = Number(gamepad.index);
+  if (!Number.isInteger(idx) || idx < 0) return false;
+  gp.rawByIndex.delete(idx);
+  gp.normalizedByIndex.delete(idx);
+  if (!gp.connectedSeen.has(idx)) return false;
+  disconnectGamepadIndex(rt, idx);
+  const detected = detectGamepadDeviceType(Array.from(gp.rawByIndex.values()));
+  applyGamepadDetectedType(rt, detected, canSendGamepadInput(rt));
+  return true;
+}
+
+function sendGamepadReply(rt) {
+  if (!rt || rt.closed) return false;
+  let detected = null;
+  let rawPads = [];
+  try {
+    const collected = collectGamepads(navigator, []);
+    rawPads = collected.filter((pad) => pad && pad.connected !== false);
+    detected = detectGamepadDeviceType(rawPads);
+  } catch {
+    detected = rt.gamepad?.deviceType ?? null;
+  }
+  if (rt.gamepad) {
+    rt.gamepad.deviceType = detected === "ps" || detected === "xbox" ? detected : null;
+  }
+  const ok = sendGamepadDeviceChange(rt, detected, { reason: "reply" });
+  if (!ok) return false;
+  if (rt.gamepad && rawPads.length > 0) {
+    // Keep cached pad maps aligned with this immediate reply.
+    const rawByIndex = new Map();
+    const normalizedByIndex = new Map();
+    for (const rawPad of rawPads) {
+      const idx = Number(rawPad.index);
+      if (!Number.isInteger(idx) || idx < 0) continue;
+      rawByIndex.set(idx, rawPad);
+      try {
+        const normalized = normalizeGamepad(rawPad);
+        if (normalized) normalizedByIndex.set(idx, normalized);
+      } catch {
+        // ignore malformed pad snapshot
+      }
+    }
+    rt.gamepad.rawByIndex = rawByIndex;
+    rt.gamepad.normalizedByIndex = normalizedByIndex;
+  }
+  return true;
+}
+
+function handleGamepadVibration(rt, index, weakRaw, strongRaw) {
+  const gp = rt?.gamepad;
+  if (!gp) return;
+  const parsedIndex = Number(index);
+  const idx = Number.isInteger(parsedIndex) && parsedIndex >= 0 ? parsedIndex : 0;
+  const effect = parseVibrationEffect(`${weakRaw ?? ""}|${strongRaw ?? ""}`);
+  const key = `${idx}:${effect.weak}:${effect.strong}`;
+  const pad = gp.rawByIndex.get(idx);
+  const actuator = pad?.vibrationActuator;
+  if (!actuator || typeof actuator.playEffect !== "function") {
+    if (!gp.vibrationIgnoredSeen.has(key)) {
+      if (gp.vibrationIgnoredSeen.size >= 40) gp.vibrationIgnoredSeen.clear();
+      gp.vibrationIgnoredSeen.add(key);
+      logLine(
+        `收到云端手柄震动（index=${idx}，weak=${effect.weak}，strong=${effect.strong}），` +
+          "当前手柄不支持震动或未连接",
+      );
+    }
+    return;
+  }
+  const options = buildVibrationPlayEffectOptions(effect.weak, effect.strong);
+  if (!gp.vibrationLoggedSeen.has(key)) {
+    if (gp.vibrationLoggedSeen.size >= 40) gp.vibrationLoggedSeen.clear();
+    gp.vibrationLoggedSeen.add(key);
+    logLine(
+      `收到云端手柄震动（index=${idx}，weak=${effect.weak}，strong=${effect.strong}），已转发到震动执行器`,
+    );
+  }
+  try {
+    const pending = actuator.playEffect("dual-rumble", options);
+    if (pending && typeof pending.catch === "function") {
+      pending.catch((err) => {
+        if (!gp.vibrationErrorLogged) {
+          gp.vibrationErrorLogged = true;
+          logLine(`手柄震动播放失败：${String(err?.message || err).slice(0, 120)}`);
+        }
+      });
+    }
+  } catch (err) {
+    if (!gp.vibrationErrorLogged) {
+      gp.vibrationErrorLogged = true;
+      logLine(`手柄震动播放失败：${String(err?.message || err).slice(0, 120)}`);
+    }
+  }
+}
+
+function applySwapGsInfo(rt, result) {
+  if (!rt || rt.closed) return;
+  if (!result?.valid || !result.info) {
+    if (markHostMessageOnce(rt, "gs_info:invalid")) {
+      logLine("云端 swap_gs_info 缺少 function 字段或格式无效，保持当前手柄协议配置");
+    }
+    return;
+  }
+  const prev = normalizeGsInfo(rt.gsInfo);
+  const next = normalizeGsInfo(result.info);
+  const prevText = formatGsInfo(prev);
+  const nextText = formatGsInfo(next);
+  const protocolChanged =
+    prev.ps4 !== next.ps4 ||
+    prev.ps5 !== next.ps5 ||
+    prev.input_ver !== next.input_ver;
+  rt.gsInfo = next;
+  if (rt.gsInfoLoggedKey !== nextText) {
+    rt.gsInfoLoggedKey = nextText;
+    logLine(`云端下发 swap_gs_info：${nextText}`);
+  }
+  if (protocolChanged) {
+    resetGamepadConnectionState(rt, { keepLoop: true });
+    startGamepadLoop(rt);
+    refreshStageStatus(rt);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1810,7 +2984,9 @@ function maybeStartReadyLoop(rt) {
 }
 
 function sendPackedDataResponse(rt) {
-  if (!rt.sdkData || !rt.sdkData.packedData) {
+  if (!rt || !rt.sdkData) return;
+  const useAuth = Boolean(rt.gameStarted && rt.sdkData.gsmToken);
+  if (!useAuth && !rt.sdkData.packedData) {
     logLine("云端请求 PackedData，但下发的 sdkData 缺少 packedData 字段");
     return;
   }
@@ -1856,6 +3032,50 @@ function sendPackedDataResponse(rt) {
     codecType: rt.options.codecType,
     os: detectOsFromUserAgent(navigator.userAgent) || "WINDOWS",
   });
+  if (useAuth) {
+    let authV2;
+    let auth;
+    try {
+      authV2 = buildAuthV2CmdBytes(sdpInfo);
+      auth = buildAuthCmdBytes(
+        rt.sdkData.gsmToken,
+        rt.options?.codecType,
+        rt.sdkData.userId,
+      );
+    } catch (err) {
+      logLine(`构造 authV2/auth 失败：${String(err?.message || err).slice(0, 140)}`);
+      return;
+    }
+    if (!sendDcBytes(rt, authV2)) {
+      logLine("发送 authV2 失败，等待下次 protoVersion 重试");
+      return;
+    }
+    if (!sendDcBytes(rt, auth)) {
+      logLine("发送 auth 失败，等待下次 protoVersion 重试");
+      return;
+    }
+    rt.authHandshakeSent = true;
+    rt.packedDataSent = true;
+    rt.protoVersionPending = false;
+    if (rt.readyTimer) {
+      clearInterval(rt.readyTimer);
+      rt.readyTimer = null;
+    }
+    logLine(
+      `已按官方重连流程发送 authV2 / auth（SDPInfo，按启动器分辨率 ${sdpVideoWidth}×${sdpVideoHeight}；登录令牌不记录）`,
+    );
+    showStageOverlay(
+      rt.reconnectActive ? "正在重连游戏服务器" : "已进入游戏会话",
+      rt.reconnectActive
+        ? "重连握手数据（authV2 / auth）已发送，等待游戏画面恢复..."
+        : "握手数据已确认，正在等待视频流...",
+      { spinner: true, cancelLabel: rt.reconnectActive ? "停止并关闭" : null },
+    );
+    startFeStatsReport(rt);
+    refreshStageStatus(rt);
+    maybeSendFirstFrameSetup(rt, "packed-data");
+    return;
+  }
   let cmd;
   try {
     cmd = buildPackedDataCmdBytes(rt.sdkData.packedData, sdpInfo);
@@ -1865,15 +3085,20 @@ function sendPackedDataResponse(rt) {
   }
   if (sendDcBytes(rt, cmd)) {
     rt.packedDataSent = true;
+    rt.protoVersionPending = false;
     if (rt.readyTimer) {
       clearInterval(rt.readyTimer);
       rt.readyTimer = null;
     }
     logLine(`已发送 PackedData（SDPInfo 握手，按启动器分辨率 ${sdpVideoWidth}×${sdpVideoHeight}）`);
-    showStageOverlay("已进入游戏会话", "握手数据已确认，正在等待视频流...", {
-      spinner: true,
-      cancelLabel: null,
-    });
+    showStageOverlay(
+      rt.reconnectActive ? "正在重连游戏服务器" : "已进入游戏会话",
+      rt.reconnectActive
+        ? "重连握手数据已发送，等待游戏画面恢复..."
+        : "握手数据已确认，正在等待视频流...",
+      { spinner: true, cancelLabel: rt.reconnectActive ? "停止并关闭" : null },
+    );
+    startFeStatsReport(rt);
     refreshStageStatus(rt);
     maybeSendFirstFrameSetup(rt, "packed-data");
   }
@@ -2270,6 +3495,7 @@ function sendAppDataWithKey(rt, key, data, options = {}) {
     label,
     retryLogged: false,
   });
+  addFeGameData(rt.feStats, { keyed: Boolean(keyText), index, now: Date.now() });
   const sent = sendDcBytes(rt, bytes);
   if (!(rt.appDataSentSeen instanceof Set)) rt.appDataSentSeen = new Set();
   if (!rt.appDataSentSeen.has(label)) {
@@ -2431,21 +3657,6 @@ function queueLoginBridgeReply(rt, kind) {
   });
 }
 
-function sendGamepadReply(rt) {
-  let payload;
-  try {
-    payload = JSON.stringify(buildGamepadDeviceChangePayload(null));
-  } catch {
-    return false;
-  }
-  sendAppDataWithKey(rt, "OnGamePadDeviceChange", payload, { label: "OnGamePadDeviceChange" });
-  if (!rt.gamepadReplyLogged) {
-    rt.gamepadReplyLogged = true;
-    logLine("已回复手柄设备状态（OnGamePadDeviceChange：未连接手柄）");
-  }
-  return true;
-}
-
 function handleKeyedGameData(rt, key, bytes) {
   const name = safeGameMessageName(key);
   if (!name) {
@@ -2491,9 +3702,12 @@ function handleKeyedGameData(rt, key, bytes) {
   }
 }
 
-function handleRawGameDataBytes(rt, bytes) {
+function handleRawGameDataBytes(rt, bytes, { countInternal = false } = {}) {
   const result = classifyRawGameData(bytes);
   if (!result || result.kind === "empty" || result.kind === "ignore") return;
+  if (countInternal && isInternalRawGameDataKind(result.kind)) {
+    recordFeInternalData(rt.feStats);
+  }
   if (result.kind === "message") {
     handleGameMessageText(rt, result.text);
     return;
@@ -2511,17 +3725,27 @@ function handleBusinessData(rt, msg) {
   try {
     part = parseBusinessDataPayload(msg?.data);
   } catch {
+    recordFeIncomingData(rt.feStats, { keyed: false, internal: false });
     if (markHostMessageOnce(rt, "business:parse-error")) logLine("解析游戏业务数据失败，内容已忽略");
     return;
   }
   if (part.kind === "keyed") {
+    recordFeIncomingData(rt.feStats, { keyed: true, internal: false });
     handleKeyedGameData(rt, part.key, part.data);
   } else if (part.kind === "unkeyed") {
+    const classified = classifyRawGameData(part.data);
+    recordFeIncomingData(rt.feStats, {
+      keyed: false,
+      internal: isInternalRawGameDataKind(classified?.kind),
+    });
     handleRawGameDataBytes(rt, part.data);
   } else if (part.kind === "trans") {
+    recordFeIncomingData(rt.feStats, { keyed: false, internal: true });
     if (markHostMessageOnce(rt, "business:trans")) {
       logLine("收到 TRANS_PROTOBUF 游戏业务数据（本实验版忽略）");
     }
+  } else {
+    recordFeIncomingData(rt.feStats, { keyed: false, internal: false });
   }
 }
 
@@ -2554,7 +3778,7 @@ function handleGameMessageText(rt, text) {
       return;
     case "RequestGamePadDevice":
       if (markHostMessageOnce(rt, "host:RequestGamePadDevice")) {
-        logLine("游戏请求手柄设备状态（RequestGamePadDevice），回复未连接手柄并同步分辨率");
+        logLine("游戏请求手柄设备状态（RequestGamePadDevice），回复当前检测到的手柄并同步分辨率");
       }
       sendGamepadReply(rt);
       sendGameResolutionSetting(rt, "gamepad");
@@ -2621,14 +3845,16 @@ function handleCursorCommand(rt, result) {
   refreshStageStatus(rt);
 }
 
-function handleServerData(rt, data) {
+function handleServerData(rt, data, connId = rt?.connId) {
+  const isStillCurrent = () => isRuntimeActive(rt) && !rt.closed && rt.connId === connId;
+  if (!isStillCurrent()) return;
   if (typeof Blob !== "undefined" && data instanceof Blob) {
     data.arrayBuffer()
       .then((buffer) => {
-        if (isRuntimeActive(rt)) handleServerData(rt, buffer);
+        if (isStillCurrent()) handleServerData(rt, buffer, connId);
       })
       .catch((err) => {
-        if (isRuntimeActive(rt)) logLine(`读取服务器消息失败：${err?.message || err}`);
+        if (isStillCurrent()) logLine(`读取服务器消息失败：${err?.message || err}`);
       });
     return;
   }
@@ -2656,7 +3882,7 @@ function handleServerData(rt, data) {
         `收到非 SimpleCmd 格式的游戏数据（${bytes.length} bytes），按官方流程作为未封装游戏消息处理（解析信息：${String(err?.message || err).slice(0, 80)}）`,
       );
     }
-    handleRawGameDataBytes(rt, bytes);
+    handleRawGameDataBytes(rt, bytes, { countInternal: true });
     return;
   }
   const result = interpretServerCommand(msg);
@@ -2672,13 +3898,14 @@ function handleServerData(rt, data) {
         }
         break;
       }
+      rt.protoVersionPending = true;
       logLine("收到云端 protoVersion，正在按官方流程发送 LocalIm / ChannelType / PackedData（SDPInfo）");
       sendPackedDataResponse(rt);
       break;
     case "cursor":
       handleCursorCommand(rt, result);
       break;
-    case "no_input_notify":
+    case "no_input_notify": {
       rt.noInputNotifyCount = (Number(rt.noInputNotifyCount) || 0) + 1;
       rt.noInputNotifyRet = true;
       if (!rt.noInputNotifyLogged) {
@@ -2687,7 +3914,27 @@ function handleServerData(rt, data) {
           `云端提示长时间无输入（NoInputNotify time=${result.noInputTime || "?"} total=${result.noInputTotal || "?"}）；下次输入将自动恢复`,
         );
       }
+      const timeText = String(result.noInputTime ?? "").trim();
+      const totalText = String(result.noInputTotal ?? "").trim();
+      const timeNum = timeText !== "" ? Number(timeText) : NaN;
+      const totalNum = totalText !== "" ? Number(totalText) : NaN;
+      if (Number.isFinite(timeNum) && Number.isFinite(totalNum)) {
+        const remaining = totalNum - timeNum;
+        if (remaining <= 30 && canSendGameInput(rt)) {
+          const notifyKey = `${timeText}:${totalText}`;
+          if (rt.noInputKeepAliveSent.has(notifyKey)) break;
+          if (rt.noInputKeepAliveSent.size >= 50) rt.noInputKeepAliveSent.clear();
+          const sent = sendInputEntries(rt, [keepAliveEntry()], "keepAlive");
+          if (sent) {
+            rt.noInputKeepAliveSent.add(notifyKey);
+            logLine(
+              `云端提示剩余无输入时间 ${remaining} 秒（<=30），已自动发送保活按键 (CtrlMsg device=999)`,
+            );
+          }
+        }
+      }
       break;
+    }
     case "bitrate_change": {
       // Official messageDetail BitrateChange: e[1]=bitrate, e[3]=codecType,
       // e[4]=resolution "WxH". Track and log it so a live quality switch is
@@ -2785,6 +4032,7 @@ function handleServerData(rt, data) {
       break;
     }
     case "confirm_ack": {
+      removeFeGameData(rt.feStats, result.index);
       const removed = removePendingGameData(rt, result.index);
       if (removed) {
         logLine(
@@ -2821,18 +4069,39 @@ function handleServerData(rt, data) {
       }
       break;
     case "keepLive":
-      if (!rt.keepLiveLogged) {
+      if (rt.gameStarted || rt.videoPlaying) {
+        if (!rt.keepLiveStartedLogged) {
+          rt.keepLiveStartedLogged = true;
+          logLine("云端 keepLive：游戏已开始，无需回复（已忽略）");
+        }
+      } else if (!rt.keepLiveLogged) {
         rt.keepLiveLogged = true;
-        logLine("云端 keepLive：游戏正在加载中");
+        logLine("云端 keepLive：游戏正在加载中，不回复（已忽略）");
       }
       break;
     case "restart":
-      logLine(
-        `云端通知重启游戏 (code=${result.code}${result.message ? `，${String(result.message).slice(0, 120)}` : ""})；本实验版不会自动重连`,
-      );
+      handleGameRestart(rt, result);
       break;
-    case "restart_success":
-      logLine("云端重启成功 (RestartGame)");
+    case "restart_success": {
+      if (rt.restartRequestTimer) {
+        clearTimeout(rt.restartRequestTimer);
+        rt.restartRequestTimer = null;
+      }
+      if (!rt.restartSuccessLogged) {
+        rt.restartSuccessLogged = true;
+        logLine("云端重启成功 (RestartGame)");
+      }
+      break;
+    }
+    case "gs_info":
+      applySwapGsInfo(rt, result);
+      break;
+    case "on_others":
+      if (result.subtype === "vibration") {
+        handleGamepadVibration(rt, result.index, result.weak, result.strong);
+      } else if (markHostMessageOnce(rt, `on_others:${result.name || "unknown"}`)) {
+        logLine(`收到云端 OnOthers（${result.name || "未命名"}，本实验版不处理）`);
+      }
       break;
     case "open_audio":
       ui.gameAudio.muted = false;
@@ -2862,30 +4131,58 @@ function handleServerData(rt, data) {
   }
 }
 
+function flushPendingGameData(rt, source = "dc-open") {
+  if (!rt || rt.closed) return 0;
+  if (!rt.dc || rt.dc.readyState !== "open") return 0;
+  if (!(rt.pendingGameData instanceof Map) || rt.pendingGameData.size === 0) return 0;
+  let resent = 0;
+  for (const entry of rt.pendingGameData.values()) {
+    if (!entry?.bytes) continue;
+    if (sendDcBytes(rt, entry.bytes)) {
+      entry.attempts = (Number(entry.attempts) || 0) + 1;
+      resent += 1;
+    }
+  }
+  if (resent > 0) {
+    logLine(`数据通道已就绪（${source}），已重发待确认游戏应用数据 ${resent} 条`);
+  }
+  startGameDataRetry(rt);
+  return resent;
+}
+
 function setupDataChannel(rt, dc) {
+  const connId = rt.connId;
+  const isCurrent = () =>
+    isRuntimeActive(rt) && !rt.closed && rt.connId === connId && rt.dc === dc;
   dc.onopen = () => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     rt.dcOpen = true;
     logLine("本机数据通道 welink 已打开");
     startHeartbeatLoop(rt);
     maybeStartReadyLoop(rt);
+    flushPendingGameData(rt, "dc-open");
+    if (rt.protoVersionPending && !rt.packedDataSent) {
+      sendPackedDataResponse(rt);
+    }
     if (rt.videoPlaying) {
       maybeSendFirstFrameSetup(rt, "dc-open");
     }
+    startGamepadLoop(rt);
     refreshStageStatus(rt);
   };
   dc.onclose = () => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
+    rt.dcOpen = false;
     logLine("数据通道已关闭");
     handleRuntimeLost(rt, "数据通道已关闭，游戏连接中断");
   };
   dc.onerror = (event) => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     logLine(`数据通道错误：${String(event?.error?.message || event?.message || "未知错误").slice(0, 180)}`);
   };
   dc.onmessage = (event) => {
-    if (!isRuntimeActive(rt)) return;
-    handleServerData(rt, event.data);
+    if (!isCurrent()) return;
+    handleServerData(rt, event.data, connId);
   };
 }
 
@@ -2896,6 +4193,9 @@ function setupDataChannel(rt, dc) {
 // cloud never started sending media. Bind and decode it here.
 function setupRemoteDataChannel(rt, channel) {
   if (!channel) return;
+  const connId = rt.connId;
+  const isCurrent = () =>
+    isRuntimeActive(rt) && !rt.closed && rt.connId === connId && rt.remoteDc === channel;
   rt.remoteDc = channel;
   try {
     channel.binaryType = "arraybuffer";
@@ -2904,23 +4204,23 @@ function setupRemoteDataChannel(rt, channel) {
   }
   const label = String(channel.label || "welink").slice(0, 40);
   channel.onopen = () => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     logLine(`云端数据通道 ${label} 已打开（接收云端指令）`);
     refreshStageStatus(rt);
   };
   channel.onclose = () => {
-    if (!isRuntimeActive(rt) || rt.remoteDc !== channel) return;
+    if (!isCurrent()) return;
     logLine(`云端数据通道 ${label} 已关闭`);
   };
   channel.onerror = (event) => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     logLine(
       `云端数据通道错误：${String(event?.error?.message || event?.message || "未知错误").slice(0, 180)}`,
     );
   };
   channel.onmessage = (event) => {
-    if (!isRuntimeActive(rt)) return;
-    handleServerData(rt, event.data);
+    if (!isCurrent()) return;
+    handleServerData(rt, event.data, connId);
   };
 }
 
@@ -3087,16 +4387,23 @@ function scheduleStreamDiagnostics(rt) {
   }
 }
 
-function exchangeSignaling(rt, sendSdp, target) {
+function exchangeSignaling(rt, sendSdp, target, options = {}) {
+  const isReconnect = Boolean(options.isReconnect);
+  const attemptNumber = Number(options.attemptNumber) || 0;
+  const connId = options.connId ?? rt?.connId;
   return new Promise((resolve, reject) => {
     let settled = false;
+    let wsRef = null;
+    const isCurrent = () =>
+      isRuntimeActive(rt) && !rt.closed && rt.connId === connId && rt.ws === wsRef;
+    const rejectSignal = (err) => finish(reject, err);
     const finish = (fn, value) => {
       if (settled) return;
       settled = true;
-      rt.rejectSignal = null;
+      if (rt.rejectSignal === rejectSignal) rt.rejectSignal = null;
       fn(value);
     };
-    rt.rejectSignal = (err) => finish(reject, err);
+    rt.rejectSignal = rejectSignal;
 
     let ws;
     try {
@@ -3105,11 +4412,12 @@ function exchangeSignaling(rt, sendSdp, target) {
       finish(reject, new Error(`无法连接信令服务器：${err?.message || err}`));
       return;
     }
+    wsRef = ws;
     rt.ws = ws;
     let sentOffer = false;
 
     ws.onopen = () => {
-      if (!isRuntimeActive(rt) || settled) return;
+      if (!isCurrent() || settled) return;
       logLine("信令 WebSocket 已连接，正在发送 gsUrl");
       try {
         ws.send(JSON.stringify({ gsUrl: `ws://${target.ip}:${target.port}` }));
@@ -3119,17 +4427,17 @@ function exchangeSignaling(rt, sendSdp, target) {
     };
 
     ws.onerror = () => {
-      if (!isRuntimeActive(rt) || settled) return;
+      if (!isCurrent() || settled) return;
       logLine("信令 WebSocket 发生错误");
     };
 
     ws.onclose = (event) => {
-      if (!isRuntimeActive(rt) || settled) return;
+      if (!isCurrent() || settled) return;
       finish(reject, new Error(`信令连接已关闭 (code=${event?.code ?? "?"})`));
     };
 
     ws.onmessage = (event) => {
-      if (!isRuntimeActive(rt) || settled) return;
+      if (!isCurrent() || settled) return;
       let msg;
       try {
         msg = JSON.parse(String(event.data));
@@ -3153,10 +4461,18 @@ function exchangeSignaling(rt, sendSdp, target) {
           return;
         }
         logLine(`信令已连接 GS，已发送 offer（${rtcStatusPlain(rt)}）`);
-        showStageOverlay("正在等待服务器应答", "已发送 WebRTC offer，等待服务器返回 answer...", {
-          spinner: true,
-          cancelLabel: "取消连接",
-        });
+        const attemptText =
+          isReconnect && attemptNumber > 0
+            ? `第 ${attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次重连：`
+            : "";
+        showStageOverlay(
+          isReconnect ? "正在重连游戏服务器" : "正在等待服务器应答",
+          `${attemptText}已发送 WebRTC offer，等待服务器返回 answer...`,
+          {
+            spinner: true,
+            cancelLabel: isReconnect ? "停止并关闭" : "取消连接",
+          },
+        );
         return;
       }
       if (msg.answer && msg.answer.sdp) {
@@ -3239,28 +4555,49 @@ async function connectBrowserStream(startResult, options) {
   );
   setStatus("正在连接游戏服务器...", "busy");
 
+  await establishConnection(rt, { isReconnect: false });
+}
+
+async function establishConnection(rt, { isReconnect = false, attemptNumber = 0 } = {}) {
+  const connId = rt.connId;
+  const target = rt.target;
+  const options = rt.options;
   const pc = new RTCPeerConnection();
+  if (!isRuntimeActive(rt) || rt.closed || rt.connId !== connId) {
+    try {
+      pc.close();
+    } catch {
+      // ignore
+    }
+    throw cancelledError();
+  }
   rt.pc = pc;
+  const isCurrent = () =>
+    isRuntimeActive(rt) && !rt.closed && rt.connId === connId && rt.pc === pc;
+  const attemptText =
+    isReconnect && attemptNumber > 0
+      ? `第 ${attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次重连：`
+      : "";
 
   pc.ontrack = (event) => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     const track = event.track;
     const name =
       track.kind === "video" ? "视频" : track.kind === "audio" ? "音频" : String(track.kind || "未知");
     logLine(`收到远端${name}轨道（muted=${Boolean(track.muted)}，readyState=${track.readyState || "?"}）`);
     try {
       track.addEventListener("mute", () => {
-        if (isRuntimeActive(rt)) {
+        if (isCurrent()) {
           mediaNote(rt, `track-mute-${track.kind}`, `远端${name}轨道暂无数据/静音 (mute)`);
         }
       });
       track.addEventListener("unmute", () => {
-        if (isRuntimeActive(rt)) {
+        if (isCurrent()) {
           mediaNote(rt, `track-unmute-${track.kind}`, `远端${name}轨道恢复 (unmute)`);
         }
       });
       track.addEventListener("ended", () => {
-        if (isRuntimeActive(rt)) {
+        if (isCurrent()) {
           mediaNote(rt, `track-ended-${track.kind}`, `远端${name}轨道已结束 (ended)`);
           refreshStageStatus(rt);
         }
@@ -3287,33 +4624,33 @@ async function connectBrowserStream(startResult, options) {
   };
 
   pc.onconnectionstatechange = () => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     const value = pc.connectionState;
     logLine(`WebRTC 连接状态：${value}（${rtcStatusPlain(rt)}）`);
     if (value === "failed") {
       logRtcStats(rt, "连接失败前统计").finally(() => {
-        if (isRuntimeActive(rt)) handleRuntimeLost(rt, "WebRTC 连接失败，游戏连接中断");
+        if (isCurrent()) handleRuntimeLost(rt, "WebRTC 连接失败，游戏连接中断");
       });
-    } else if (value === "disconnected") {
+    } else if (value === "disconnected" && !rt.reconnectActive && !rt.restartActive) {
       updateStreamingWaitingOverlay("连接暂时中断", "WebRTC 连接暂时中断，正在等待恢复...");
     }
     refreshStageStatus(rt);
   };
 
   pc.oniceconnectionstatechange = () => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     const value = pc.iceConnectionState;
     logLine(`ICE 连接状态：${value}（${rtcStatusPlain(rt)}）`);
     if (value === "failed") {
       logRtcStats(rt, "ICE 失败前统计").finally(() => {
-        if (isRuntimeActive(rt)) handleRuntimeLost(rt, "ICE 连接失败，游戏连接中断");
+        if (isCurrent()) handleRuntimeLost(rt, "ICE 连接失败，游戏连接中断");
       });
     }
     refreshStageStatus(rt);
   };
 
   pc.onicecandidate = (event) => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     if (event.candidate) {
       rt.localCandidateCount += 1;
       if (rt.localCandidateCount <= 6) {
@@ -3327,7 +4664,7 @@ async function connectBrowserStream(startResult, options) {
   };
 
   pc.onicecandidateerror = (event) => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     mediaNote(
       rt,
       `ice-cand-error-${event?.errorCode ?? "?"}`,
@@ -3336,12 +4673,12 @@ async function connectBrowserStream(startResult, options) {
   };
 
   pc.onicegatheringstatechange = () => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     logLine(`ICE 收集状态：${pc.iceGatheringState || "?"}`);
   };
 
   pc.onsignalingstatechange = () => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     logLine(`信令状态：${pc.signalingState || "?"}`);
   };
 
@@ -3351,7 +4688,7 @@ async function connectBrowserStream(startResult, options) {
   setupDataChannel(rt, dc);
   // GS creates its own "welink" DataChannel for cloud -> client commands.
   pc.ondatachannel = (event) => {
-    if (!isRuntimeActive(rt)) return;
+    if (!isCurrent()) return;
     setupRemoteDataChannel(rt, event.channel);
   };
 
@@ -3362,9 +4699,10 @@ async function connectBrowserStream(startResult, options) {
   try {
     offer = await pc.createOffer({ iceRestart: true });
   } catch (err) {
+    if (!isCurrent()) throw cancelledError();
     throw new Error(`创建 WebRTC offer 失败：${err?.message || err}`);
   }
-  if (!isRuntimeActive(rt)) throw cancelledError();
+  if (!isCurrent()) throw cancelledError();
 
   const arm = /arm|aarch64/i.test(String(navigator.userAgent || ""));
   const supportsFec = detectFecSupport();
@@ -3385,11 +4723,16 @@ async function connectBrowserStream(startResult, options) {
     await pc.setLocalDescription({ type: offer.type || "offer", sdp: prepared.localSdp });
     localPrepared = true;
   } catch (err) {
-    if (!isRuntimeActive(rt)) throw cancelledError();
+    if (!isCurrent()) throw cancelledError();
     logLine(`改写后的 offer 被浏览器拒绝，回退原始 SDP：${String(err?.message || err).slice(0, 180)}`);
-    await pc.setLocalDescription(offer);
+    try {
+      await pc.setLocalDescription(offer);
+    } catch (retryErr) {
+      if (!isCurrent()) throw cancelledError();
+      throw new Error(`设置本地 SDP 失败：${retryErr?.message || retryErr}`);
+    }
   }
-  if (!isRuntimeActive(rt)) throw cancelledError();
+  if (!isCurrent()) throw cancelledError();
 
   const sendSdp = localPrepared ? prepared.sendSdp : String(offer.sdp || "");
   if (localPrepared && prepared.stripped) {
@@ -3403,24 +4746,56 @@ async function connectBrowserStream(startResult, options) {
   );
   logRtcSnapshot(rt, "发送 offer 前状态");
 
-  const answerDesc = await exchangeSignaling(rt, sendSdp, target);
-  if (!isRuntimeActive(rt)) throw cancelledError();
+  const answerDesc = await exchangeSignaling(rt, sendSdp, target, {
+    isReconnect,
+    attemptNumber,
+    connId,
+  });
+  if (!isCurrent()) throw cancelledError();
 
   logLine("收到服务器 answer，正在应用远端描述");
-  showStageOverlay("正在建立媒体连接", "已收到服务器应答，正在完成 WebRTC 握手...", {
-    spinner: true,
-    cancelLabel: null,
-  });
+  showStageOverlay(
+    isReconnect ? "正在重连游戏服务器" : "正在建立媒体连接",
+    `${attemptText}已收到服务器应答，正在完成 WebRTC 握手...`,
+    {
+      spinner: true,
+      cancelLabel: isReconnect ? "停止并关闭" : null,
+    },
+  );
   try {
     await pc.setRemoteDescription(answerDesc);
   } catch (err) {
+    if (!isCurrent()) throw cancelledError();
     logLine(`setRemoteDescription 失败：${String(err?.message || err).slice(0, 240)}`);
     throw new Error(`设置远端 SDP 失败：${err?.message || err}`);
   }
-  if (!isRuntimeActive(rt)) throw cancelledError();
+  if (!isCurrent()) throw cancelledError();
 
   rt.remoteSet = true;
   state.gamePhase = "streaming";
+  logLine(`WebRTC 远端描述已应用：${rtcStatusPlain(rt)}`);
+  if (isReconnect) {
+    if (rt.reconnectActive) {
+      if (!rt.videoPlaying) {
+        showStageOverlay(
+          "正在重连游戏服务器",
+          `${attemptText}握手已完成，正在等待游戏画面恢复...`,
+          { spinner: true, cancelLabel: "停止并关闭", retryLabel: null },
+        );
+        setStatus(`正在第 ${attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次重连，等待画面...`, "busy");
+      }
+      reportGameStatus(
+        "reconnecting",
+        `${attemptText}握手已完成，正在等待游戏画面恢复...`,
+      );
+    }
+    logRtcStats(rt, attemptText ? `${attemptText}远端描述应用后统计` : "重连远端描述应用后统计");
+    scheduleStreamDiagnostics(rt);
+    maybeStartReadyLoop(rt);
+    refreshStageStatus(rt);
+    return;
+  }
+
   setStatus("已进入游戏会话，等待画面...", "busy");
   reportGameStatus("streaming", "已进入游戏会话，正在等待画面...");
   renderPanels();
@@ -3432,7 +4807,6 @@ async function connectBrowserStream(startResult, options) {
   } else {
     hideStageOverlay();
   }
-  logLine(`WebRTC 远端描述已应用：${rtcStatusPlain(rt)}`);
   logRtcStats(rt, "远端描述应用后统计");
   scheduleStreamDiagnostics(rt);
   maybeStartReadyLoop(rt);
@@ -3938,6 +5312,9 @@ function bindUiEvents() {
     if (state.gamePhase === "starting") stopGame("已取消启动");
     else stopGame("已停止并关闭");
   });
+  if (ui.btnRetryConnect) {
+    ui.btnRetryConnect.addEventListener("click", () => retryReconnectFromOverlay());
+  }
   ui.btnQualityToggle.addEventListener("click", toggleQualityPanel);
   ui.btnQualityGear1.addEventListener("click", () => selectQualityGear(1));
   ui.btnQualityGear2.addEventListener("click", () => selectQualityGear(2));
@@ -3949,6 +5326,33 @@ function bindUiEvents() {
   if (isGameRole) {
     window.addEventListener("resize", scheduleMouseLockRectSync);
     document.addEventListener("fullscreenchange", scheduleMouseLockRectSync);
+    window.addEventListener("gamepadconnected", (event) => {
+      const rt = runtime;
+      if (!rt || rt.closed || !isRuntimeActive(rt)) return;
+      startGamepadLoop(rt);
+      if (canSendGamepadInput(rt)) {
+        try {
+          pollGamepads(rt);
+        } catch {
+          // loop reports poll errors once
+        }
+      }
+      if (event?.gamepad) {
+        logLine(`浏览器报告手柄已连接（index=${Number(event.gamepad.index) || 0}）`);
+      }
+    });
+    window.addEventListener("gamepaddisconnected", (event) => {
+      const rt = runtime;
+      if (!rt || rt.closed || !isRuntimeActive(rt)) return;
+      handleGamepadDisconnected(rt, event?.gamepad);
+      if (canSendGamepadInput(rt)) {
+        try {
+          pollGamepads(rt);
+        } catch {
+          // loop reports poll errors once
+        }
+      }
+    });
   }
 
   ui.gameVideo.muted = true;
@@ -3959,15 +5363,33 @@ function bindUiEvents() {
     const rt = runtime;
     if (!rt || rt.closed) return;
     rt.videoPlaying = true;
+    rt.gameStarted = true;
     syncMouseStateGameSize(rt);
-    hideStageOverlay();
+    const wasReconnect = rt.reconnectActive;
+    if (wasReconnect) finishReconnectSuccess(rt);
     clearError();
-    setStatus("游戏画面已到达", "ok");
     logLine(
       `游戏画面已开始播放（${ui.gameVideo.videoWidth || "?"}×${ui.gameVideo.videoHeight || "?"}，readyState=${ui.gameVideo.readyState}）`,
     );
-    reportGameStatus("streaming", "游戏画面已到达");
+    if (rt.restartActive) {
+      rt.restartNeedsBaseline = true;
+      rt.restartBaselineFrames = -1;
+      rt.restartLastFrames = -1;
+      rt.restartLastAdvanceAt = 0;
+      showRestartOverlay(rt);
+      setStatus("云端游戏正在重启，等待画面恢复...", "busy");
+      reportGameStatus("restarting", "云端游戏正在重启，等待画面恢复");
+      startRestartPoll(rt);
+    } else {
+      hideStageOverlay();
+      setStatus(wasReconnect ? "游戏画面已恢复" : "游戏画面已到达", "ok");
+      reportGameStatus(
+        "streaming",
+        wasReconnect ? "自动重连成功，游戏画面已恢复" : "游戏画面已到达",
+      );
+    }
     maybeSendFirstFrameSetup(rt, "playing");
+    startGamepadLoop(rt);
     scheduleMouseLockRectSync();
     if (!rt.playingStatsLogged) {
       rt.playingStatsLogged = true;

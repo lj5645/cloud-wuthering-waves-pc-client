@@ -134,6 +134,29 @@ export function buildPackedDataCmdBytes(packedData, sdpInfo) {
   return encodeSimpleCmdBytes({ cmd: "PackedData", arg, data: utf8Encode(encoded) });
 }
 
+// Official sendSDPInfo(): SimpleCmd { cmd: "authV2", arg: JSON.stringify(sdp) }.
+export function buildAuthV2CmdBytes(sdpInfo) {
+  const arg = typeof sdpInfo === "string" ? sdpInfo : JSON.stringify(sdpInfo);
+  return encodeSimpleCmdBytes({ cmd: "authV2", arg });
+}
+
+// Official mm(gsmToken, codecType, userId): SimpleCmd { cmd: "auth",
+// arg: gsmToken, arg1: codecType, data: utf8(userId) }.
+export function buildAuthCmdBytes(gsmToken, codecType, userId) {
+  return encodeSimpleCmdBytes({
+    cmd: "auth",
+    arg: String(gsmToken ?? ""),
+    arg1: String(codecType ?? ""),
+    data: utf8Encode(String(userId ?? "")),
+  });
+}
+
+// Official reStartGame(): C("", "RestartGame") emits only cmd "RestartGame"
+// (no arg/data). Server replies with SimpleCmd "RestartGame" on success.
+export function buildRestartGameCmdBytes() {
+  return encodeSimpleCmdBytes({ cmd: "RestartGame" });
+}
+
 export function buildBusinessDataConfirmCmdBytes(arg) {
   return encodeSimpleCmdBytes({ cmd: "BusinessDataConfirm", arg: String(arg ?? "") });
 }
@@ -511,6 +534,14 @@ const RAW_GAME_DATA_PREFIXES = [
   ["ARM_Dial000000", "dial"],
 ];
 
+const RAW_GAME_DATA_INTERNAL_KINDS = new Set(RAW_GAME_DATA_PREFIXES.map(([, kind]) => kind));
+
+// Official encodeGameData increments internalFromDataCount only for these
+// recognized prefixes (wudpopen is ignored without counting).
+export function isInternalRawGameDataKind(kind) {
+  return RAW_GAME_DATA_INTERNAL_KINDS.has(String(kind ?? ""));
+}
+
 // Official encodeGameData(t): classify raw game bytes by the fixed 14-char
 // prefixes, drop wudpopen, otherwise treat the bytes as a host text message.
 export function classifyRawGameData(input) {
@@ -611,7 +642,8 @@ export function buildPreLaunchLoginPayload({
   };
 }
 
-// Host sendGamePadDeviceChangeData(); this prototype has no gamepad support.
+// Host sendGamePadDeviceChangeData(); type is the detected family ("xbox"/"ps")
+// or null when no supported gamepad is connected.
 export function buildGamepadDeviceChangePayload(type) {
   const kind = String(type ?? "").toLowerCase();
   if (kind === "xbox") return { IsConnectPad: 1, VendorId: 1118, ProductId: 2834 };
@@ -707,9 +739,63 @@ export function interpretServerCommand(msg) {
     }
     case "OnAuthResult":
     case "ginput_level":
-    case "swap_gs_info":
     case "ServerMessage":
       return { action: "server_note", cmd, detail: safeShortCode(arg) };
+    // Official swap_gs_info: JSON arg with a `function` object; updates
+    // gsInfo.ps4/ps5/input_ver/camera for gamepad protocol selection.
+    case "swap_gs_info": {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(arg);
+      } catch {
+        parsed = null;
+      }
+      const fn = parsed && typeof parsed === "object" && parsed.function;
+      if (!fn || typeof fn !== "object" || Array.isArray(fn)) return { action: "gs_info", valid: false };
+      const parseFlag = (value) =>
+        value === true ||
+        value === 1 ||
+        value === "1" ||
+        (typeof value === "string" && value.trim().toLowerCase() === "true");
+      const parseInputVer = (value) => {
+        if (typeof value === "number") return Number.isFinite(value) ? value : null;
+        if (typeof value === "string" && value.trim() !== "") {
+          const n = Number(value.trim());
+          return Number.isFinite(n) ? n : null;
+        }
+        return null;
+      };
+      return {
+        action: "gs_info",
+        valid: true,
+        info: {
+          ps4: parseFlag(fn.ps4),
+          ps5: parseFlag(fn.ps5),
+          input_ver: parseInputVer(fn.input_ver),
+          camera: parseFlag(fn.camera),
+        },
+      };
+    }
+    // Official OnOthers: arg is the subtype; "手柄震动" carries
+    // arg1=pad index and arg2="weak|strong" actuator values.
+    case "OnOthers": {
+      if (arg === "手柄震动") {
+        const parts = arg2.split("|");
+        const parsePart = (raw) => {
+          const n = parseInt(raw, 10);
+          return Number.isFinite(n) ? n : 0;
+        };
+        const idx = parseInt(arg1, 10);
+        return {
+          action: "on_others",
+          subtype: "vibration",
+          index: Number.isFinite(idx) ? idx : null,
+          weak: parsePart(parts[0]),
+          strong: parsePart(parts[1]),
+        };
+      }
+      return { action: "on_others", subtype: "other", name: safeShortCode(arg) };
+    }
     // Official SDK maps these three to page sdkMessage codes 6252/6253/6254.
     // PipeState(1) / SendResolutionByClient are handled by official page
     // handlers (prelaunch reply + SetGameResolution); GameState carries
@@ -745,6 +831,8 @@ export function interpretServerCommand(msg) {
       return { action: "heartbeat_ack", arg };
     case "GameRestart":
     case "GameRestartV2": {
+      // Official SDK ignores v1 GameRestart args without a "-" separator.
+      if (cmd === "GameRestart" && !arg.includes("-")) return { action: "ignore", cmd, raw: m };
       let code = NaN;
       let message = "";
       if (cmd === "GameRestartV2") {

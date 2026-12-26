@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 
 import {
   appendCandidatesToFirstMediaBrowser,
+  buildAuthCmdBytes,
+  buildAuthV2CmdBytes,
   buildAutoBitrateAdjustCmdBytes,
   buildBusinessDataConfirmCmdBytes,
   buildChannelTypeCmdBytes,
@@ -14,6 +16,7 @@ import {
   buildPackedDataCmdBytes,
   buildPreLaunchLoginPayload,
   buildResetVideoBitrateCmdBytes,
+  buildRestartGameCmdBytes,
   buildSdpInfoBrowser,
   buildSetCursorModeCmdBytes,
   buildSetFpsCmdBytes,
@@ -27,6 +30,7 @@ import {
   detectOsFromUserAgent,
   encodeSimpleCmdBytes,
   interpretServerCommand,
+  isInternalRawGameDataKind,
   isTransProtoBuffer,
   mungeOfferForBrowser,
   parseBusinessDataPayload,
@@ -422,7 +426,6 @@ test("interpretServerCommand decodes control messages", () => {
   for (const cmd of [
     "OnAuthResult",
     "ginput_level",
-    "swap_gs_info",
     "ServerMessage",
   ]) {
     assert.deepEqual(interpretServerCommand({ cmd, arg: "ok-1" }), {
@@ -517,9 +520,11 @@ test("interpretServerCommand parses restart and exit variants", () => {
   assert.equal(restartV2.message, "重启中");
 
   const plainRestart = interpretServerCommand({ cmd: "GameRestart", arg: "no-separator" });
-  assert.equal(plainRestart.action, "restart");
-  assert.equal(plainRestart.code, 0);
-  assert.equal(plainRestart.message, "");
+  assert.deepEqual(plainRestart, {
+    action: "ignore",
+    cmd: "GameRestart",
+    raw: { cmd: "GameRestart", arg: "no-separator" },
+  });
 
   const exit = interpretServerCommand({ cmd: "GameExit", arg: "3-时长用尽" });
   assert.equal(exit.action, "exit");
@@ -886,5 +891,142 @@ test("safeGameMessageName only allows plain alphanumeric protocol identifiers", 
     "eyJhbGciOiJIUzI1NiJ9.e30.sig",
   ]) {
     assert.equal(safeGameMessageName(bad), "", bad);
+  }
+});
+
+
+test("swap_gs_info parses official gsInfo fields without truthy string pitfalls", () => {
+  assert.deepEqual(
+    interpretServerCommand({
+      cmd: "swap_gs_info",
+      arg: JSON.stringify({ function: { ps4: 1, ps5: "true", input_ver: "2", camera: false } }),
+    }),
+    {
+      action: "gs_info",
+      valid: true,
+      info: { ps4: true, ps5: true, input_ver: 2, camera: false },
+    },
+  );
+  assert.deepEqual(
+    interpretServerCommand({
+      cmd: "swap_gs_info",
+      arg: JSON.stringify({ function: { ps4: "0", input_ver: "", camera: 1 } }),
+    }),
+    {
+      action: "gs_info",
+      valid: true,
+      info: { ps4: false, ps5: false, input_ver: null, camera: true },
+    },
+  );
+  assert.deepEqual(
+    interpretServerCommand({
+      cmd: "swap_gs_info",
+      arg: JSON.stringify({ function: { input_ver: 3 } }),
+    }),
+    {
+      action: "gs_info",
+      valid: true,
+      info: { ps4: false, ps5: false, input_ver: 3, camera: false },
+    },
+  );
+  for (const arg of ["", "{bad", JSON.stringify({ function: [] }), JSON.stringify({ function: null }), "null"]) {
+    assert.deepEqual(interpretServerCommand({ cmd: "swap_gs_info", arg }), {
+      action: "gs_info",
+      valid: false,
+    });
+  }
+});
+
+test("OnOthers parses gamepad vibration subtype and falls back for other subtypes", () => {
+  assert.deepEqual(
+    interpretServerCommand({ cmd: "OnOthers", arg: "手柄震动", arg1: "1", arg2: "120|300" }),
+    { action: "on_others", subtype: "vibration", index: 1, weak: 120, strong: 300 },
+  );
+  assert.deepEqual(
+    interpretServerCommand({ cmd: "OnOthers", arg: "手柄震动", arg1: "bad", arg2: "x" }),
+    { action: "on_others", subtype: "vibration", index: null, weak: 0, strong: 0 },
+  );
+  assert.deepEqual(interpretServerCommand({ cmd: "OnOthers", arg: "abc" }), {
+    action: "on_others",
+    subtype: "other",
+    name: "abc",
+  });
+});
+
+test("authV2/auth/restart builders encode official SimpleCmd fields", () => {
+  const sdpInfo = { type: "offer", sdp: "v=0" };
+  const authV2 = decodeSimpleCmdBytes(buildAuthV2CmdBytes(sdpInfo));
+  assert.equal(authV2.cmd, "authV2");
+  assert.deepEqual(JSON.parse(authV2.arg), sdpInfo);
+  assert.equal(authV2.arg1, "");
+  assert.equal(authV2.data.length, 0);
+
+  const auth = decodeSimpleCmdBytes(buildAuthCmdBytes("token-1", 18, "user-42"));
+  assert.equal(auth.cmd, "auth");
+  assert.equal(auth.arg, "token-1");
+  assert.equal(auth.arg1, "18");
+  assert.equal(utf8Decode(auth.data), "user-42");
+
+  const restart = decodeSimpleCmdBytes(buildRestartGameCmdBytes());
+  assert.equal(restart.cmd, "RestartGame");
+  assert.equal(restart.arg, "");
+  assert.equal(restart.arg1, "");
+  assert.equal(restart.arg2, "");
+  assert.equal(restart.data.length, 0);
+});
+
+test("parseBusinessDataPayload distinguishes keyed, unkeyed and TRANS_PROTOBUF data", () => {
+  const keyedBytes = encodeSimpleCmdBytes({
+    cmd: "OnCloudGameLogin",
+    arg: "7",
+    arg2: "wl_room",
+    data: utf8Encode("payload"),
+  });
+  const keyed = parseBusinessDataPayload(keyedBytes);
+  assert.equal(keyed.kind, "keyed");
+  assert.equal(keyed.key, "OnCloudGameLogin");
+  assert.equal(utf8Decode(keyed.data), "payload");
+
+  const unkeyed = parseBusinessDataPayload(utf8Encode("hello"));
+  assert.equal(unkeyed.kind, "unkeyed");
+  assert.equal(utf8Decode(unkeyed.data), "hello");
+
+  const trans = parseBusinessDataPayload(utf8Encode("TRANS_PROTOBUFxyz"));
+  assert.equal(trans.kind, "trans");
+  assert.equal(utf8Decode(trans.data), "TRANS_PROTOBUFxyz");
+
+  // Valid inner SimpleCmd without the "wl" arg2 prefix is unkeyed raw data.
+  const plainInner = encodeSimpleCmdBytes({ cmd: "Other", arg: "1", data: utf8Encode("x") });
+  assert.equal(parseBusinessDataPayload(plainInner).kind, "unkeyed");
+});
+
+test("classifyRawGameData mirrors official prefix/internal rules", () => {
+  const audio = classifyRawGameData(utf8Encode('OPEN_AUDIO0000{"enable":true}'));
+  assert.equal(audio.kind, "open_audio");
+  assert.deepEqual(audio.data, { enable: true });
+  const clip = classifyRawGameData(utf8Encode("ARM_CLIP_DATA0hello"));
+  assert.equal(clip.kind, "clipboard");
+  assert.equal(clip.data, null);
+  assert.deepEqual(classifyRawGameData(utf8Encode("wudpopen")), { kind: "ignore", bytes: 8 });
+  assert.deepEqual(classifyRawGameData(utf8Encode("RequestLogin")), {
+    kind: "message",
+    text: "RequestLogin",
+  });
+  assert.deepEqual(classifyRawGameData(new Uint8Array(0)), { kind: "empty", bytes: 0 });
+  for (const kind of ["open_audio", "open_url", "clipboard", "vibrate", "trans_image"]) {
+    assert.equal(isInternalRawGameDataKind(kind), true, kind);
+  }
+  for (const kind of ["message", "ignore", "empty", ""]) {
+    assert.equal(isInternalRawGameDataKind(kind), false, kind);
+  }
+  for (const prefix of [
+    "WL_ARM_Url0000https://example.test",
+    "OPEN_VIBRATE00{}",
+    "TRANS_IMAGE000[]",
+    "ARM_Sendsms000{}",
+    "ARM_SendEmail0{}",
+    "ARM_Dial000000{}",
+  ]) {
+    assert.notEqual(classifyRawGameData(utf8Encode(prefix)).kind, "message", prefix);
   }
 });

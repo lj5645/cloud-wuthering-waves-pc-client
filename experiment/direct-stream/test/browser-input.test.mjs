@@ -6,14 +6,22 @@ import {
   INPUT_OP,
   INPUT_STATE,
   MOUSE_BUTTON_ACTIONS,
+  OP_MAPPING_DEVICE,
   clampMovementDelta,
   clampNumber,
   computeVideoContentRect,
   createMouseState,
+  encodeConnectMessage,
   encodeCoordinatePos,
   encodeCtrlMsg,
+  encodeCtrlMsgV2,
+  encodeDualShock4Message,
+  encodeGamePadMessage,
   encodeInputOPData,
+  encodeInputOPDataV2,
   encodeOneInputOpData,
+  encodeOneInputOpDataV2,
+  gamepadConnectV2Entry,
   isMouseLockChordHeld,
   keepAliveEntry,
   keyboardEntry,
@@ -22,12 +30,14 @@ import {
   mouseMoveEntry,
   mouseWheelEntry,
   normalizeChordModifierKey,
+  ps4CtrlMsgV2Entry,
   normalizeModifierKeyCode,
   normalizeWheelDelta,
   normalizeWheelValue,
   resolveKeyCode,
   updateLockedMouseState,
   updateMouseState,
+  xboxCtrlMsgV2Entry,
   xinputEntry,
 } from "../src/browser-input.mjs";
 import { decodeSimpleCmdBytes } from "../src/browser-protocol.mjs";
@@ -636,4 +646,194 @@ test("click-seeded unlocked mapping carries into pointer-locked movement", () =>
   });
   assert.equal(state.cursorX, 979);
   assert.equal(state.cursorY, 531);
+});
+
+
+test("CtrlMsgV2 message encoders use official field numbers", () => {
+  assert.deepEqual(
+    parseFields(
+      encodeGamePadMessage({
+        wbuttons: 4096,
+        blefttrigger: 10,
+        brighttrigger: 20,
+        sthumblx: 100,
+        sthumbly: -200,
+        sthumbrx: 300,
+        sthumbry: -400,
+        userindex: 1,
+      }),
+    ).map((f) => [f.field, f.value]),
+    [
+      [1, 4096],
+      [2, 10],
+      [3, 20],
+      [4, 100],
+      [5, -200],
+      [6, 300],
+      [7, -400],
+      [8, 1],
+    ],
+  );
+  assert.deepEqual(
+    parseFields(
+      encodeDualShock4Message({
+        padbuttons: 32,
+        cusbuttons: 1,
+        expbuttons: 2,
+        LX: 11,
+        LY: -12,
+        RX: 13,
+        RY: -14,
+        leftTrigger: 15,
+        rightTrigger: 16,
+        userindex: 1,
+        serialindex: 1,
+      }),
+    ).map((f) => [f.field, f.value]),
+    [
+      [1, 32],
+      [2, 1],
+      [3, 2],
+      [4, 11],
+      [5, -12],
+      [6, 13],
+      [7, -14],
+      [8, 15],
+      [9, 16],
+      [10, 1],
+      [11, 1],
+    ],
+  );
+  assert.deepEqual(
+    parseFields(encodeConnectMessage({ connected: true, userindex: 2, padtype: 1 })).map(
+      (f) => [f.field, f.value],
+    ),
+    [
+      [1, 1],
+      [2, 2],
+      [3, 1],
+    ],
+  );
+  assert.deepEqual(
+    parseFields(encodeConnectMessage({ connected: false, userindex: 0, padtype: 0 })).map(
+      (f) => [f.field, f.value],
+    ),
+    [
+      [1, 0],
+      [2, 0],
+      [3, 0],
+    ],
+  );
+});
+
+test("gamepad connect entries map Xbox/PS4/PS5 device ids to CtrlMsgV2", () => {
+  assert.deepEqual(gamepadConnectV2Entry(true, 2, 11), {
+    opDevice: OP_MAPPING_DEVICE.XINPUT,
+    connect: { connected: true, userindex: 2, padtype: 0 },
+  });
+  assert.deepEqual(gamepadConnectV2Entry(true, 1, 12), {
+    opDevice: OP_MAPPING_DEVICE.PS4,
+    connect: { connected: true, userindex: 1, padtype: 1 },
+  });
+  assert.deepEqual(gamepadConnectV2Entry(false, 0, 13), {
+    opDevice: OP_MAPPING_DEVICE.PS4,
+    connect: { connected: false, userindex: 0, padtype: 2 },
+  });
+  assert.deepEqual(gamepadConnectV2Entry(true, 0, 99), {
+    opDevice: OP_MAPPING_DEVICE.XINPUT,
+    connect: { connected: true, userindex: 0, padtype: 0 },
+  });
+
+  const connectFields = parseFields(
+    encodeOneInputOpDataV2(gamepadConnectV2Entry(false, 3, 12)),
+  );
+  assert.deepEqual(connectFields.map((f) => f.field), [1, 11]);
+  assert.equal(connectFields[0].value, OP_MAPPING_DEVICE.PS4);
+  assert.deepEqual(
+    parseFields(connectFields[1].data).map((f) => [f.field, f.value]),
+    [
+      [1, 0],
+      [2, 3],
+      [3, 1],
+    ],
+  );
+});
+
+test("CtrlMsgV2 state entries carry gamePad/ds4data nested messages", () => {
+  const xbox = xboxCtrlMsgV2Entry(
+    { wbuttons: 4096, leftTrigger: 25, rightTrigger: 50, LX: 1, LY: -2, RX: 3, RY: -4 },
+    1,
+  );
+  assert.equal(xbox.opDevice, OP_MAPPING_DEVICE.XINPUT);
+  assert.deepEqual(xbox.gamePad, {
+    wbuttons: 4096,
+    blefttrigger: 25,
+    brighttrigger: 50,
+    sthumblx: 1,
+    sthumbly: -2,
+    sthumbrx: 3,
+    sthumbry: -4,
+    userindex: 1,
+  });
+  const xboxFields = parseFields(encodeOneInputOpDataV2(xbox));
+  assert.deepEqual(xboxFields.map((f) => f.field), [1, 5]);
+  assert.equal(xboxFields[0].value, OP_MAPPING_DEVICE.XINPUT);
+  assert.deepEqual(
+    parseFields(xboxFields[1].data).map((f) => [f.field, f.value]),
+    [
+      [1, 4096],
+      [2, 25],
+      [3, 50],
+      [4, 1],
+      [5, -2],
+      [6, 3],
+      [7, -4],
+      [8, 1],
+    ],
+  );
+
+  const ps4 = ps4CtrlMsgV2Entry(
+    { padbuttons: 8, cusbuttons: 4, expbuttons: 2, leftTrigger: 7, rightTrigger: 9, LX: 5, LY: 6, RX: 7, RY: 8 },
+    2,
+  );
+  assert.equal(ps4.opDevice, OP_MAPPING_DEVICE.PS4);
+  assert.deepEqual(ps4.ds4data, {
+    padbuttons: 8,
+    cusbuttons: 4,
+    expbuttons: 2,
+    sthumblx: 5,
+    sthumbly: 6,
+    sthumbrx: 7,
+    sthumbry: 8,
+    blefttrigger: 7,
+    brighttrigger: 9,
+    userindex: 2,
+    serialindex: 2,
+  });
+  const ps4Fields = parseFields(encodeOneInputOpDataV2(ps4));
+  assert.deepEqual(ps4Fields.map((f) => f.field), [1, 9]);
+  assert.equal(ps4Fields[0].value, OP_MAPPING_DEVICE.PS4);
+  assert.equal(parseFields(ps4Fields[1].data).length, 11);
+});
+
+test("encodeCtrlMsgV2 wraps InputOPDataV2 entries in a CtrlMsgV2 SimpleCmd", () => {
+  const entries = [
+    gamepadConnectV2Entry(true, 0, 11),
+    xboxCtrlMsgV2Entry({ wbuttons: 4096 }, 0),
+  ];
+  const decoded = decodeSimpleCmdBytes(encodeCtrlMsgV2(entries));
+  assert.equal(decoded.cmd, "CtrlMsgV2");
+  assert.equal(decoded.arg, "");
+  assert.deepEqual(Array.from(decoded.data), Array.from(encodeInputOPDataV2(entries)));
+  const outer = parseFields(decoded.data);
+  assert.equal(outer.length, 2);
+  assert.ok(outer.every((f) => f.field === 1 && f.wire === 2));
+  assert.deepEqual(
+    parseFields(outer[0].data).map((f) => f.field),
+    [1, 11],
+  );
+  assert.deepEqual(
+    parseFields(outer[1].data).map((f) => f.field),
+    [1, 5],
+  );
 });

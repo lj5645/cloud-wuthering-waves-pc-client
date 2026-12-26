@@ -1,7 +1,7 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
 实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**（当前版本 0.3.12）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+桌面窗口程序**（当前版本 0.3.13）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
 查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
 直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
 仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
@@ -12,6 +12,41 @@
 0.3.6 拆分为启动器窗口与独立游戏窗口，移除 Pointer Lock，Esc/Alt 原样发送给游戏，登录改为官方
 H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按启动器设置的分辨率贯穿全部游戏协议、
 隐藏服务器 IP/端口且仅显示区服/线路标签。
+
+0.3.13 按官方 SDK 静态逻辑补齐游戏内连接恢复与输入外设支持（均只在 Electron GUI 生效；CLI 诊断端保持旧逻辑）：
+- **断线自动重连**：游戏已开始（收到过画面）后 WebRTC/ICE 失败或信令断开时，不再直接退出游戏窗口，而是按官方
+  `reconnectServer` 策略自动重连：最多 10 次、每次连接限时 5 秒、间隔 `1000×min(次数+1,5)` 毫秒
+  （1/2/3/4/5/5… 秒）、从本轮中断起 60 秒窗口；断线拆除旧传输时不发送 `EXIT_BYTES`，保留待确认应用数据、
+  Fe 计数与手柄连接状态。若 `sdkData.gsIpList` 有单线模型多条线路则重连前轮换到下一条线路（界面/日志只显示
+  「线路 x/y · 类型」不显示 IP）。重连成功后按官方流程在当前通道依次发送 `LocalIm → ChannelType`，并在
+  `protoVersion` 时因 `gameStarted && gsmToken` 改发 `authV2(SDPInfo)` + `auth(gsmToken, codecType, userId)`
+  代替 `PackedData`（不记录令牌）；画面恢复播放后恢复首帧设置、手柄轮询与输入。重连期间输入暂停并显示进度
+  覆盖层（「停止并关闭」可随时终止）；失败耗尽后显示「重连失败」覆盖层，可点「重试连接」重新开始一轮或退出。
+- **云端 GameRestart**：按官方解析 v1 `GameRestart`（`arg` 必须含 `-` 才拆成 code/message，否则忽略）与
+  V2 `GameRestartV2`（`arg=code`、`arg1=message`）。收到后暂停输入、记录 code/message、显示「云端正在重新启动
+  游戏」覆盖层并等待最多 5 分钟；满足「开始超过 2 秒、视频解码帧数相对基线增加且最近 1 秒仍在推进」才记录
+  `云端重启成功` 并隐藏覆盖层；超时显示官方「云游戏启动超时」提示。成功回复 `RestartGame` 会清除请求超时；
+  另保留可复用的 `RestartGame` 发送辅助（本版不新增界面按钮）。
+- **keepLive / NoInputNotify**：`keepLive` 不向云端回包，仅按加载中/游戏已开始去重记录；收到
+  `NoInputNotify` 时保留提示并标记，若 `noInputTotal <= noInputTime + 30` 且当前允许发送游戏输入，则按通知
+  time/total 去重自动在当前 DataChannel 发送 `CtrlMsg` 保活键（`device=999`），并写日志。
+- **手柄支持（Gamepad API）**：新增纯模块 `src/gamepad.mjs`；游戏窗口用 `requestAnimationFrame` 轮询 +
+  `gamepadconnected`/`gamepaddisconnected` 事件读取标准手柄，按官方规则识别 PlayStation（DS4/DS5 映射、
+  Y 轴不反转、轴中心 128）或 Xbox（XInput 映射、Y 轴反转、轴中心 0），轮询做状态 diff 只发变化。按
+  `gsInfo.input_ver >= 2` 使用 `CtrlMsgV2`（Xbox/PS4 连接/状态/断开编码，`InputOPDataV2`），否则使用旧
+  `CtrlMsg` 状态机（按键掩码/扳机/轴变化）；重连或协议变化后重置缓存并重新发送连接/状态。解析云端
+  `swap_gs_info` 的 `function.{ps4,ps5,input_ver,camera}` 并更新；`RequestGamePadDevice` 回复
+  `OnGamePadDeviceChange`（当前检测类型/未连接）；`OnOthers` 的 `手柄震动` 解析 `arg1=index`、
+  `arg2=weak|strong` 后经每只手柄的 `vibrationActuator.playEffect("dual-rumble")` 转发（不可用/失败去重记录）。
+- **Fe 统计日志**：新增 `src/fe-stats.mjs`，按官方计数公式每 20 秒本地输出一行
+  `6125 - sdtg:...,sdtgkey:...,sdtgs:...,ogd:...,ogdkey:...,sdtgbig:...,sdtgbigs:...`（计数未变化不重复），
+  窗口关闭时强制输出一次；不通过 DataChannel 发送，也不做任何外部统计上传。
+- **测试与文档**：新增 `test/reconnect-policy.test.mjs`、`test/fe-stats.test.mjs`、`test/gamepad.test.mjs`，
+  扩充 `browser-protocol`/`browser-input`/`game-flow` 用例；README 与工作流发布说明更新到 0.3.13。
+- **仍待实机验证**：真实网络断开后的 10 次重连/线路轮换/`authV2`+`auth` 恢复、云端真实触发
+  `GameRestart`、`NoInputNotify` 保活是否被云端认可、`6125` Fe 日志、实体 Xbox/PS 手柄映射与震动均仅通过
+  离线单测/静态断言；请在实机反馈 `data\logs\app.log` 中 `自动重连`、`authV2`、`云端通知重启`、
+  `NoInputNotify`/`保活`、`手柄`/`6125 -` 片段（不要发送 `session.json`、令牌或验证码）。
 
 0.3.12 针对实机反馈（画质切换与启动器画质选择“不生效”）重新核对官方前端/SDK 并修复：
 - **官方指令与首帧时序修复**：核对官方 `WelinkCloudGame.min.js`/`modal` 后确认启动器的
@@ -100,7 +135,8 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 >   0.3.6 的双窗口分离/分辨率展开/Esc/Alt 直通、0.3.7 的默认锁定与隐藏地址，**0.3.11 的
 >   Win+Shift 按下即释放/重新锁定、释放瞬间画面内显示光标、Ctrl/Alt 透传**，以及
 >   **0.3.10 的默认超清首帧、0.3.12 的握手等待/`SDKHeartBeat` 首帧修复、底部工具栏画质与
->   30/60 帧率实时切换/启动器同步**仍待真实账号实机确认。
+>   30/60 帧率实时切换/启动器同步**，以及 **0.3.13 的断线自动重连/线路轮换/`authV2`+`auth`、
+>   `GameRestart` 重启等待、`NoInputNotify` 保活、Fe `6125` 日志和实体手柄/震动**仍待真实账号实机确认。
 >   离线单元测试和 Electron 界面离线冒烟（含原生鼠标锁定辅助程序 `--self-test` 与 WebRTC
 >   本机协商探针）不能代替真机验证；请以实验心态使用。
 
@@ -152,10 +188,16 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   │       → autoBitrateAdjust(新下限)，或 SetFps(30/60) 实时切换（不重连），并经
   │       game:report-quality / game:report-fps 通知主进程/启动器同步下拉设置
   │    -> 退出处理；OnCursorData 控制光标显示与自定义图标
+  │    -> 断线重连（最多 10 次/每次 5s/1..5s 退避/60s 窗口，gsIpList 轮换；重连后 protoVersion
+  │       改发 authV2 + auth 代替 PackedData）与 GameRestart 等待（>2s 且解码帧仍在推进）
+  │    -> keepLive 仅记录不回包；NoInputNotify 剩余 <=30s 且允许输入时自动发 CtrlMsg 保活键
+  │    -> 手柄轮询（rAF+事件）：CtrlMsgV2/旧 CtrlMsg Xbox/PS4 状态映射、OnGamePadDeviceChange、
+  │       swap_gs_info 协议切换、OnOthers 手柄震动转发；Fe 统计每 20s 本地 6125 日志
   ├─ <video>/<audio> 原生播放 H264 + Opus（视频静音自动播放，声音走独立 <audio>）
   ├─ 运行诊断：脱敏 SDP/候选/ICE/DataChannel/轨道/媒体事件/WebRTC 统计快照、输入包统计，
   │    只落盘到 data\logs\app.log（界面不显示日志）
-  ├─ 键鼠输入：CtrlMsg SimpleCmd + InputOPData，画面播放后即可发送；无 Pointer Lock；
+  ├─ 键鼠/手柄输入：CtrlMsg SimpleCmd + InputOPData（手柄 V2 用 CtrlMsgV2/InputOPDataV2），
+  │    画面播放后即可发送；无 Pointer Lock；
   │    Win+Shift 按下即切换原生鼠标画面内锁定（默认锁定/居中在视频内容区；释放时立即解除
   │    限位并在视频画面内显示系统光标，不依赖云端光标 show；再按重新锁定并隐藏；Ctrl 原样透传）。
   │    锁定且云端光标非 show 时进入相对模式：忽略 DOM 绝对坐标，改由 mouse-delta 批量相对位移经
@@ -171,15 +213,16 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.12，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.13，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/角色窗口/IPC/菜单/自定义协议/冒烟，
                           启动器自动隐藏/恢复、Raw Input 转发与 game:report-quality / game:report-fps 同步
     preload.cjs           contextBridge 暴露最小 API（wuwaDirect，含 setMouseLock / updateMouseLockRect /
                           reportGameQuality / reportGameFps）
-    renderer.mjs          界面逻辑 + 浏览器原生 WebRTC/信令/DataChannel/键鼠输入（按窗口角色），
-                          相对鼠标模式、视频内容区锁定矩形与底部工具栏画质/帧率实时切换
+    renderer.mjs          界面逻辑 + 浏览器原生 WebRTC/信令/DataChannel/键鼠与手柄输入（按窗口角色），
+                          相对鼠标模式、视频内容区锁定矩形、底部工具栏画质/帧率实时切换、
+                          断线自动重连/线路轮换、GameRestart 等待、NoInputNotify 保活、Fe 6125 日志
     index.html            官方风格登录卡片、导入、启动器（含画质/帧率选择）、独立游戏舞台、底部工具栏
                           画质/帧率面板页面
     style.css             深色界面、官方风格登录卡片与舞台样式（固定 48px 工具栏、向上弹出的画质/帧率面板）
@@ -193,8 +236,13 @@ experiment/direct-stream/
   src/
     constants.mjs         公开的官方前端配置（H5/CLOUD/WELINK 常量、心跳/退出字节、画质档位）
     quality.mjs           官方超清/均衡画质档位、30/60 帧率选项、实时切换包顺序与旧设置迁移（0.3.10/0.3.12）
-    browser-protocol.mjs  浏览器安全的 SimpleCmd/SDP/command 协议工具
-    browser-input.mjs     浏览器安全的键鼠输入编码与鼠标状态跟踪
+    browser-protocol.mjs  浏览器安全的 SimpleCmd/SDP/command 协议工具（0.3.13 增补 authV2/auth、
+                          RestartGame、swap_gs_info/OnOthers/NoInputNotify/GameRestart 解析）
+    browser-input.mjs     浏览器安全的键鼠/手柄输入编码与鼠标状态跟踪（0.3.13 增补 CtrlMsgV2/
+                          InputOPDataV2 与 Xbox/PS4 手柄连接/状态编码）
+    reconnect-policy.mjs  断线重连官方策略常量/退避、60 秒窗口、gsIpList 轮换与清洗（0.3.13）
+    gamepad.mjs           手柄设备类型识别、Xbox/PS4 映射/死区/轴换算、V2/旧版状态 diff 与震动解析（0.3.13）
+    fe-stats.mjs          官方 Fe 统计公式/去重与 20 秒本地 6125 日志生成（0.3.13，不上传）
     window-layout.mjs     游戏窗口视频区/固定工具栏/窗框尺寸与显示器 workArea 等比适配计算
     server-label.mjs      仅显示区服/线路类型的服务器标签与 IP/端口兜底脱敏
     game-flow.mjs         主进程用的启动流程（登录云、选服、启动、排队、解析 GS）
@@ -217,7 +265,7 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.12-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.13-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
@@ -228,7 +276,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   或鼠标/视角异常，请把 `data\logs\app.log` 脱敏后发给开发者排查（**不要**发送
   `data\session.json`、短信验证码、token 或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.12-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.13-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -311,7 +359,8 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
      脱敏后追加写入程序目录 `data\logs\app.log`（超过 1 MiB 轮转为 `app.log.1`）。排查问题时
      请直接查看或发送该日志文件（不要发送 `session.json`、token、手机号或验证码）。
    - 画面播放后，覆盖层自动隐藏；若云端返回进度、退出、重启、`OnCursorData`、`NoInputNotify`
-     等命令，会记录到文件日志和状态里（重复/未知命令去重，避免刷屏）。
+     等命令，会记录到文件日志和状态里（重复/未知命令去重，避免刷屏）。0.3.13 起每 20 秒另写一行
+     本地 Fe 统计 `6125 - sdtg:...`（不发送到云端、不做外部统计上传），窗口关闭时强制输出一次。
    - 等待画面超过 1.5/5/12/25 秒时会记录连接状态、候选对、视频/音频 RTP 与解码统计，并给出
      卡在 ICE、DTLS/RTP、解码还是 `<video>` 自动播放的提示；12 秒后覆盖层也会显示原因摘要。
    - 每 5 秒汇总一次最近发送的键鼠包数/字节数、云端光标/鼠标锁定状态与 Esc/Alt 透传，便于排查
@@ -323,11 +372,11 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
    信令/ICE/数据通道错误等），详细流程只写入 `data\logs\app.log`（不打印 token、cuid、
    手机号原文；游戏窗口内不再有日志抽屉）。
 
-### 键鼠输入
+### 键鼠与手柄输入
 
-- 发送时机：`<video>` 已开始播放、本机 `welink` DataChannel 已打开时，键盘与鼠标事件就会
-  立即编码为 `CtrlMsg` 发送；程序不请求也不依赖 Pointer Lock。焦点在输入框/按钮等界面控件上
-  时不会误发游戏输入。
+- 发送时机：`<video>` 已开始播放、本机 `welink` DataChannel 已打开且未处于重连/云端重启等待时，
+  键盘、鼠标与手柄事件/状态才会编码发送；程序不请求也不依赖 Pointer Lock。焦点在输入框/按钮等
+  界面控件上时不会误发游戏输入。
 - 键盘：按 `event.code` 区分按键，`keyCode` 经官方规则把左右 Ctrl/Shift/Alt 规范成
   162/163、160/161、164/165；重复按键忽略；发 `keydown`/`keyup` 对应的 DOWN/UP。
   **Esc（27，游戏菜单）与单按 Alt（164/165，游戏内显示光标）不绑定任何本地动作，原样发送给游戏**；
@@ -348,16 +397,25 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   自定义 `.ico` 光标与热点（校验 base64，异常值忽略）并切回绝对坐标；`hide` 时仅在鼠标保持锁定
   状态隐藏系统光标并切回相对鼠标模式，按下 **Win+Shift** 释放锁定后会立即在视频画面内显示
   系统光标，直到再次锁定。
-- 云端提示：`NoInputNotify` 只记录一次日志并标记，下次用户输入时记录“已重新发送用户输入”；
-  0.3.12 起 `BitrateChange` 结构化解析 bitrate/codecType/分辨率并去重记录（编码不一致只记录，
-  不自动重连）；`OnAuthResult`/`ginput_level`/`swap_gs_info`/`GameState` 等只记去重日志；
+- 云端提示：`NoInputNotify` 记录一次日志并标记（`noInputNotifyRet=true`）；0.3.13 起若
+  `noInputTotal <= noInputTime + 30` 且当前允许输入，则按通知的 time/total 去重自动发送
+  `CtrlMsg` 保活键（`device=999`），否则只在下次用户输入时记录“已重新发送用户输入”；
+  `keepLive` 不向云端回包，只在加载中/已开始后去重记录。0.3.12 起 `BitrateChange` 结构化解析
+  bitrate/codecType/分辨率并去重记录（编码不一致只记录，不自动重连）；`OnAuthResult`/`ginput_level`/
+  `GameState` 等只记去重日志，`swap_gs_info` 解析并更新手柄协议配置（ps4/ps5/input_ver/camera）；
   `PipeState=1` 触发官方预登录回复与 `SetGameResolution`，`SendResolutionByClient` 按其分辨率
-  回复预登录；重复 `protoVersion` 记录一次且暂不重复发送 `PackedData`。
+  回复预登录；重复 `protoVersion` 记录一次且暂不重复发送握手数据。
 - 失焦、切到后台、切换鼠标锁定、停止游戏时自动补发 UP（已按下的键/按钮）。
-- **不包含手柄支持**（Gamepad API 尚未接入）、触摸或移动端输入。所有输入协议为官方 H5 SDK
-  静态还原；使用者已确认 0.3.8 的 Raw Input 居中锁定与视角连续转动正常，0.3.11 的
-  Win+Shift 按下即释放并在画面内立刻显示光标、Ctrl/Alt 原样透传、启动器删除大段说明后的界面
-  **仍待真实游戏实机验证**。
+- **手柄（0.3.13，Gamepad API）**：游戏窗口用 `requestAnimationFrame` 轮询 + `gamepadconnected`/
+  `gamepaddisconnected` 事件读取；Xbox（XInput，Y 轴反转）与 PlayStation（DS4 映射，轴中心 128）
+  自动识别，按 `gsInfo.input_ver >= 2` 走 `CtrlMsgV2`（连接/状态/断开、`InputOPDataV2`）或旧
+  `CtrlMsg` 增量状态机；`RequestGamePadDevice` 回复 `OnGamePadDeviceChange`；`OnOthers` 的
+  `手柄震动` 转发到 `vibrationActuator`（`dual-rumble`）。重连/协议变更后重置缓存并重新发送
+  连接与状态。实体手柄兼容性、震动与真实游戏内映射**仍待实机验证**。
+- 触摸/移动端输入未实现。所有输入协议为官方 H5 SDK 静态还原；使用者已确认 0.3.8 的 Raw Input
+  居中锁定与视角连续转动正常，0.3.11 的 Win+Shift 按下即释放并在画面内立刻显示光标、Ctrl/Alt
+  原样透传、启动器删除大段说明后的界面，以及 0.3.13 的重连/重启等待/保活/手柄**仍待真实游戏
+  实机验证**。
 
 ## 从源码运行 / 开发
 
@@ -390,7 +448,10 @@ npm run cli -- cancel
 ```
 
 CLI 的 `wallet`、`nodes`、`start --dry-run` 只做接口/参数检查；`start` 使用 Node `werift` +
-本地 `ffplay`/`ffmpeg` 播放，且没有键鼠输入，仅适合定位登录、下发、信令、流媒体问题。CLI 的
+本地 `ffplay`/`ffmpeg` 播放，且没有键鼠/手柄输入，仅适合定位登录、下发、信令、流媒体问题。
+CLI 的诊断解析器（`src/protocol.mjs`）仍保留较旧的命令集合与流程，**不包含** 0.3.13 的重连、
+`GameRestart` 等待、`NoInputNotify` 保活、手柄、Fe `6125` 本地日志等 GUI 新功能；这些行为只在
+桌面 GUI 渲染进程与浏览器安全模块中实现。CLI 的
 默认会话文件是它所在程序目录下的 `data\session.json`（与同一目录的 GUI 共用）；独立解包的 CLI
 zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`。Windows CLI 免安装包
 （`cloud-wuwa-direct-cli-<version>-win-x64.zip`）自带 `node.exe`、`werift` 依赖和
@@ -447,6 +508,46 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 
 ## 修复与版本记录
 
+- **0.3.13**：基于官方 H5 SDK / 云游戏前端静态分析补齐连接恢复、云端重启、保活、手柄与本地 Fe
+  日志，并完成一次全项目自审：
+  - **断线重连（`src/reconnect-policy.mjs` + 渲染进程）**：新增官方策略常量——最多 10 次尝试、
+    每次 5 秒超时、退避 `1000 * min(times + 1, 5)`（1/2/3/4/5/5… 秒）、60 秒总窗口；
+    `sanitizeGsIpList`/`pickNextLine` 清洗并对单线模型多条 `gsIpList` 轮换下一条线路（不记录
+    原始 IP）。`teardownConnection` 拆除旧传输但不发送 `EXIT_BYTES`，保留待发送应用数据、Fe
+    计数、重连状态；`handleRuntimeLost` 在重连中再次失联时计一次失败，重连失败/窗口到期显示
+    可重试/取消的覆盖层，初始连接在进入游戏前失败仍直接返回启动器。重连后 `protoVersion` 在
+    `gameStarted && gsmToken` 时改发 `buildAuthV2CmdBytes` + `buildAuthCmdBytes`（`authV2` 的
+    `arg` 为 JSON 字符串、`auth` 含 `arg`/`arg1`/原始 `data`，不记录令牌）代替 `PackedData`；
+    画面恢复后重发首帧设置、重启手柄轮询/状态同步并继续 Fe 统计。云端 `exit` 视为终止，不再
+    进入重连。重连覆盖层/日志不含线路 IP 或令牌。
+  - **云端 `GameRestart`（`src/browser-protocol.mjs` + 渲染进程）**：v1 `GameRestart` 仅当
+    `arg` 含 `-` 时拆成 `code-message`，否则忽略（与官方 `indexOf("-") != -1` 一致）；
+    `GameRestartV2` 取 `arg=code`、`arg1=message`。收到后暂停输入、记录 code/message、显示
+    「云端正在重新启动」覆盖层并设 5 分钟超时；`pollRestartProgress` 仅在经过时间 > 2 秒且
+    解码帧数相对基线持续增长（最近 1 秒内仍在推进，对应官方 `fpsReal > 0`）时判定成功，日志
+    写独立的 `restart_success`；提供可选 `requestRestartGame` 辅助函数（未加界面按钮）。
+  - **`keepLive` 与 `NoInputNotify`（渲染进程 + `src/browser-input.mjs`）**：`keepLive` 无官方
+    回包，加载中/已开始后去重记录并忽略。`NoInputNotify` 在 `noInputTotal <= noInputTime + 30`
+    且当前允许输入时，自动按 `device=999` 发送旧版 `CtrlMsg` 保活键（按通知 time/total 去重），
+    否则按原逻辑等待下次用户输入并记录“已重新发送用户输入”。
+  - **手柄（`src/gamepad.mjs` + 渲染进程 + `src/browser-input.mjs`）**：`requestAnimationFrame`
+    轮询与 `gamepadconnected`/`gamepaddisconnected` 事件；按官方 ID 识别 Xbox（11，Y 轴反转）
+    与 PS4/PS5（12/13，DS4 映射），实现死区、轴换算、增/减量 diff、`input_ver >= 2` 时的
+    `CtrlMsgV2`/`InputOPDataV2` 连接与状态路径以及旧 `CtrlMsg` 增量状态机；首个手柄出现立即
+    回 `OnGamePadDeviceChange`；解析 `swap_gs_info` 的 `ps4`/`ps5`/`input_ver`/`camera` 并在协议
+    变更时重置缓存重发连接/状态；`OnOthers` 的 `手柄震动` 经 `vibrationActuator` 转发
+    `dual-rumble`。重连成功后同样重置并重新同步。
+  - **Fe 统计本地日志（`src/fe-stats.mjs`）**：按官方公式维护 `gameDataIndex`/`sendDataToGame...`/
+    `onGameData` 等计数，每 20 秒输出一行与官方 `SEND_DATA_CONFIRM` 相同格式的
+    `6125 - sdtg:...,sdtgkey:...,sdtgs:...,ogd:...,ogdkey:...,sdtgbig:...,sdtgbigs:...`；无变化
+    不重复，仅在本地 `app.log` 记录，**无任何云端消息或外部统计上传**，窗口关闭时强制落盘。
+  - **测试与文档**：新增 `test/reconnect-policy.test.mjs`、`test/gamepad.test.mjs`、
+    `test/fe-stats.test.mjs`；扩充 `browser-protocol`/`browser-input`/`game-flow` 用例与
+    `gui-package` 静态断言；版本号与发布说明更新到 0.3.13。
+  - **未验证**：CI 只覆盖离线单测、静态断言、离线冒烟与打包。真实网络断线后的自动重连、
+    `authV2` + `auth` 是否被云端接受并恢复画面、真实 `GameRestart` 触发与成功判定、
+    `NoInputNotify` 自动保活是否被云端认可、实体 Xbox/PS 手柄映射与震动、Fe `6125` 日志在真实
+    对局中的数值仍需实机确认。
 - **0.3.12**：根据实机反馈（画质切换与启动器画质选择不生效；按钮要求统一放到底栏；官方还有
   30/60 帧率）重新核对官方前端与 SDK：
   - **协议时序与诊断修复**：核对官方 `WelinkCloudGame.min.js`/`modal`：启动参数
@@ -794,10 +895,15 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
    本机静态检查与离线冒烟未在真实 DX 游戏窗口中验证 Raw Input / `ClipCursor` / 居中 /
    多显示器 / 前台焦点切换行为）。使用者已反馈 0.3.8 的鼠标居中锁定与游戏画面转动正常；
    0.3.11 的 Win+Shift 组合键在真实桌面环境是否被系统 Win 快捷键拦截、按下即释放后画面内
-   光标是否立即可见、重新锁定及 Ctrl/Alt 原样透传是否完全符合预期**未实测**；**没有手柄/Gamepad
-   支持**（`OnGamePadDeviceChange` 仅按官方无手柄回复）。
-7. **功能范围**：没有断线重连、没有 `GameRestart` 自动处理（只记录日志）、没有 `keepLive` 回复、
-   没有 Fe 统计上报、没有移动端/触摸；收到 `restart` / `exit` 后按版本记录并回到启动器或停止。
+   光标是否立即可见、重新锁定及 Ctrl/Alt 原样透传是否完全符合预期**未实测**。0.3.13 新增
+   Xbox/PS 手柄识别、`CtrlMsgV2`/旧 `CtrlMsg` 状态同步、`OnGamePadDeviceChange` 回复、`swap_gs_info`
+   协议切换与 `OnOthers` 震动转发，但**没有在实体手柄和真实游戏内验证**映射、死区、扳机/摇杆、
+   震动效果、热插拔或协议切换行为（仅由离线单测覆盖）。
+7. **功能范围**：0.3.13 已实现连接恢复/线路轮换、`authV2`+`auth` 恢复握手、`GameRestart` 等待、
+   `NoInputNotify` 自动保活、手柄与本地 Fe `6125` 日志，但上述均为静态还原与离线测试，
+   **真实账号/真实网络/真实外设下尚未实测**；`keepLive` 仍按官方无回包处理（仅去重日志）；
+   Fe 统计只在本地 `app.log` 输出，**不上报云端、不做任何外部统计上传**；没有移动端/触摸输入。
+   收到云端 `exit` 后按版本记录并回到启动器或停止。
 8. **GeeTest/风控**：不自动破解验证码；登录/发码被风控拒绝时只能按官方流程人工处理。
 
 ## 测试与 CI
@@ -834,7 +940,14 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   帧率按钮与向上面板、首帧握手等待/重试/SDKHeartBeat/定时器清理、`BitrateChange` 解析、
   `SetFps` 实时切换、`game:report-fps` 门禁与启动器 30/60 帧率同步、官方 SD/HD 标签），以及 0.3.2 新增的
   `diagnostics`（脱敏 SDP/WebRTC 统计摘要与不泄漏地址/凭据）和 `log-sanitize`（日志脱敏、
-  单行化与截断；0.3.7 增补 IP 兜底脱敏）。**不访问任何线上接口**。
+  单行化与截断；0.3.7 增补 IP 兜底脱敏）。0.3.13 新增 `reconnect-policy`（退避/60 秒窗口/
+  线路轮换/`gsIpList` 清洗）、`gamepad`（识别、DS4/XInput 映射、死区/轴换算、V2/旧版 diff、
+   震动解析）、`fe-stats`（官方 Fe 公式、去重与 20 秒 `6125 -` 日志），并在
+  `browser-protocol`/`browser-input`/`game-flow` 增补 `authV2`/`auth`、`RestartGame`、
+  `GameRestart` 分隔符规则、`swap_gs_info`、`OnOthers` 震动、`NoInputNotify`、`keepLive`、
+  `CtrlMsgV2`/`InputOPDataV2`/手柄连接与线路清洗用例；`gui-package` 增补重连/重启覆盖层、
+  `authV2` 恢复、保活、手柄轮询/事件/震动/协议重置与 Fe `6125` 本地日志静态断言。
+  **不访问任何线上接口**。
 - `.github/workflows/direct-stream.yml`：`ubuntu-latest` + Node 24，安装依赖、`node --check`
   语法检查（含 `src/window-layout.mjs`、`src/server-label.mjs` 与测试）、`npm test`。
 - `.github/workflows/direct-stream-build.yml`：`windows-latest` + Node 24，安装依赖并运行离线测试；

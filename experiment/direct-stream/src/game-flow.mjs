@@ -23,6 +23,7 @@ import {
 import { buildBizData, buildLaunchParams } from "./protocol.mjs";
 import { measureSpeed, toRegionDelayBody } from "./speed.mjs";
 import { parseDispatchMsg, resolveGsIp, resolveGsPort } from "./welink-client.mjs";
+import { sanitizeGsIpList } from "./reconnect-policy.mjs";
 import { formatServerLabel } from "./server-label.mjs";
 import { createAbortError, isAbortError, uuidV7 } from "./util.mjs";
 
@@ -393,6 +394,7 @@ export async function startAndWait(options = {}) {
       port: String(port),
       source: ipInfo.source || "unknown",
       isSingleLineModel: Boolean(ipInfo.isSingleLineModel),
+      gsIpList: sanitizeGsIpList(ipInfo.isSingleLineModel ? ipInfo.gsIpList : []),
     },
   };
 }

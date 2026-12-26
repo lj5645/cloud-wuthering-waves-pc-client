@@ -8,6 +8,7 @@
 // 64-bit two's-complement 10-byte encoding, same as jspb's BinaryWriter).
 
 import { concatBytes, encodeSimpleCmdBytes } from "./browser-protocol.mjs";
+import { GAME_PAD_TYPE, GAME_PAD_TYPE_VALUES } from "./gamepad.mjs";
 
 export const INPUT_OP = Object.freeze({
   KEY_BEGIN: 0,
@@ -52,6 +53,18 @@ export const INPUT_DEVICE = Object.freeze({
   GAMEPAD: 4,
   TOUCH: 16,
   KEEPALIVE: 999,
+});
+
+// Official proto.WLCGV2.OpMappingDevice values used by CtrlMsgV2 entries.
+export const OP_MAPPING_DEVICE = Object.freeze({
+  KEYBOARD: 1,
+  MOUSE: 2,
+  XINPUT: 3,
+  GAMEPAD: 4,
+  PS4: 5,
+  PS5: 6,
+  SENSOR: 7,
+  TOUCH: 16,
 });
 
 export const MOUSE_BUTTON_ACTIONS = Object.freeze({
@@ -248,6 +261,137 @@ export function encodeInputOPData(entries) {
 
 export function encodeCtrlMsg(entries) {
   return encodeSimpleCmdBytes({ cmd: "CtrlMsg", data: encodeInputOPData(entries) });
+}
+
+// ---------------------------------------------------------------------------
+// CtrlMsgV2 gamepad protocol (proto.WLCGV2.InputOPData / OneInputOPData)
+//   OneInputOPData: 1 opDevice enum, 5 GamePad, 9 DualShock4, 11 Connect
+//   GamePad:     1 wbuttons, 2 blefttrigger, 3 brighttrigger, 4 sthumblx,
+//                5 sthumbly, 6 sthumbrx, 7 sthumbry, 8 userindex
+//   DualShock4:  1 padbuttons, 2 cusbuttons, 3 expbuttons, 4 sthumblx,
+//                5 sthumbly, 6 sthumbrx, 7 sthumbry, 8 blefttrigger,
+//                9 brighttrigger, 10 userindex, 11 serialindex
+//   Connect:     1 connectstate bool, 2 userindex, 3 padtype enum
+// ---------------------------------------------------------------------------
+
+export function encodeGamePadMessage(data = {}) {
+  const parts = [
+    int32Field(1, data.wbuttons),
+    int32Field(2, data.blefttrigger ?? data.leftTrigger),
+    int32Field(3, data.brighttrigger ?? data.rightTrigger),
+    int32Field(4, data.sthumblx ?? data.LX),
+    int32Field(5, data.sthumbly ?? data.LY),
+    int32Field(6, data.sthumbrx ?? data.RX),
+    int32Field(7, data.sthumbry ?? data.RY),
+    int32Field(8, data.userindex ?? data.userIndex),
+  ].filter(Boolean);
+  return concatBytes(...parts);
+}
+
+export function encodeDualShock4Message(data = {}) {
+  const parts = [
+    int32Field(1, data.padbuttons),
+    int32Field(2, data.cusbuttons),
+    int32Field(3, data.expbuttons),
+    int32Field(4, data.sthumblx ?? data.LX),
+    int32Field(5, data.sthumbly ?? data.LY),
+    int32Field(6, data.sthumbrx ?? data.RX),
+    int32Field(7, data.sthumbry ?? data.RY),
+    int32Field(8, data.blefttrigger ?? data.leftTrigger),
+    int32Field(9, data.brighttrigger ?? data.rightTrigger),
+    int32Field(10, data.userindex ?? data.userIndex),
+    int32Field(11, data.serialindex ?? data.serialIndex),
+  ].filter(Boolean);
+  return concatBytes(...parts);
+}
+
+export function encodeConnectMessage(data = {}) {
+  const parts = [
+    int32Field(1, data.connected || data.connectstate ? 1 : 0),
+    int32Field(2, data.userindex ?? data.userIndex),
+    int32Field(3, data.padtype),
+  ].filter(Boolean);
+  return concatBytes(...parts);
+}
+
+export function encodeOneInputOpDataV2(entry = {}) {
+  const parts = [];
+  const push = (bytes) => {
+    if (bytes) parts.push(bytes);
+  };
+  push(int32Field(1, entry.opDevice));
+  if (entry.gamePad) push(messageField(5, encodeGamePadMessage(entry.gamePad)));
+  if (entry.ds4data) push(messageField(9, encodeDualShock4Message(entry.ds4data)));
+  if (entry.connect) push(messageField(11, encodeConnectMessage(entry.connect)));
+  return concatBytes(...parts);
+}
+
+export function encodeInputOPDataV2(entries) {
+  const list = Array.isArray(entries) ? entries : [entries];
+  const parts = list.map((entry) => messageField(1, encodeOneInputOpDataV2(entry)));
+  return concatBytes(...parts);
+}
+
+export function encodeCtrlMsgV2(entries) {
+  return encodeSimpleCmdBytes({ cmd: "CtrlMsgV2", data: encodeInputOPDataV2(entries) });
+}
+
+// Official F(connected, index, padTypeId, pad): gamepad connect/disconnect is
+// always sent over CtrlMsgV2; opDevice is XINPUT for Xbox and PS4 for PS pads.
+export function gamepadConnectV2Entry(connected, index = 0, padTypeId = GAME_PAD_TYPE.XBOX_DEVICE_ID) {
+  const id = Number(padTypeId);
+  const padtype =
+    id === GAME_PAD_TYPE.PS5_DEVICE_ID
+      ? GAME_PAD_TYPE_VALUES.PS5
+      : id === GAME_PAD_TYPE.PS4_DEVICE_ID
+        ? GAME_PAD_TYPE_VALUES.PS4
+        : GAME_PAD_TYPE_VALUES.XBOX;
+  const opDevice = padtype === GAME_PAD_TYPE_VALUES.XBOX ? OP_MAPPING_DEVICE.XINPUT : OP_MAPPING_DEVICE.PS4;
+  return {
+    opDevice,
+    connect: {
+      connected: Boolean(connected),
+      userindex: Number(index) || 0,
+      padtype,
+    },
+  };
+}
+
+export function xboxCtrlMsgV2Entry(data = {}, index = 0) {
+  const idx = Number(index) || 0;
+  return {
+    opDevice: OP_MAPPING_DEVICE.XINPUT,
+    gamePad: {
+      wbuttons: Number(data.wbuttons) || 0,
+      blefttrigger: Number(data.blefttrigger ?? data.leftTrigger) || 0,
+      brighttrigger: Number(data.brighttrigger ?? data.rightTrigger) || 0,
+      sthumblx: Number(data.sthumblx ?? data.LX) || 0,
+      sthumbly: Number(data.sthumbly ?? data.LY) || 0,
+      sthumbrx: Number(data.sthumbrx ?? data.RX) || 0,
+      sthumbry: Number(data.sthumbry ?? data.RY) || 0,
+      userindex: idx,
+    },
+  };
+}
+
+export function ps4CtrlMsgV2Entry(data = {}, index = 0) {
+  const idx = Number(index) || 0;
+  return {
+    opDevice: OP_MAPPING_DEVICE.PS4,
+    ds4data: {
+      padbuttons: Number(data.padbuttons) || 0,
+      cusbuttons: Number(data.cusbuttons) || 0,
+      expbuttons: Number(data.expbuttons) || 0,
+      sthumblx: Number(data.sthumblx ?? data.LX) || 0,
+      sthumbly: Number(data.sthumbly ?? data.LY) || 0,
+      sthumbrx: Number(data.sthumbrx ?? data.RX) || 0,
+      sthumbry: Number(data.sthumbry ?? data.RY) || 0,
+      blefttrigger: Number(data.blefttrigger ?? data.leftTrigger) || 0,
+      brighttrigger: Number(data.brighttrigger ?? data.rightTrigger) || 0,
+      userindex: idx,
+      serialindex: idx,
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
