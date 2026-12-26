@@ -29,7 +29,8 @@ import {
 function makeButtons(pressed = {}) {
   return Array.from({ length: 17 }, (_, index) => {
     const entry = pressed[index];
-    if (entry === undefined) return { pressed: false, value: 0 };
+    if (entry === undefined || entry === null) return { pressed: false, value: 0 };
+    if (typeof entry === "boolean") return { pressed: entry, value: entry ? 1 : 0 };
     if (typeof entry === "number") return { pressed: true, value: entry };
     return { pressed: Boolean(entry.pressed), value: Number(entry.value) || 0 };
   });
@@ -196,7 +197,7 @@ test("readXboxNewState and readPs4NewState build V2 state objects", () => {
     }),
   );
   assert.deepEqual(xbox, {
-    wbuttons: 4096,
+    wbuttons: 4606,
     leftTrigger: 127,
     rightTrigger: 255,
     LX: 0,
@@ -258,12 +259,12 @@ test("legacy Xbox CtrlMsg transitions track running button mask and triggers", (
     makePad({ buttons: makeButtons({ 6: 0.5 }) }),
     1,
   );
-  assert.deepEqual(triggerDown.entries, [{ index: 1, action: 1025, value: 255 }]);
+  assert.deepEqual(triggerDown.entries, [{ index: 1, action: 1025, value: 127 }]);
 
   const triggerUp = computeLegacyXboxTransitions(triggerDown.next, rest, 1);
   assert.deepEqual(triggerUp.entries, [{ index: 1, action: 1025, value: 0 }]);
 
-  const stick = computeLegacyXboxTransitions(triggerDown.next, makePad({ axes: [0.5, 0, 0, 0] }), 0);
+  const stick = computeLegacyXboxTransitions(triggerUp.next, makePad({ axes: [0.5, 0, 0, 0] }), 0);
   assert.deepEqual(stick.entries, [
     { index: 0, action: GAMEPAD_AXIS_ACTIONS.LX, value: 16384 },
   ]);

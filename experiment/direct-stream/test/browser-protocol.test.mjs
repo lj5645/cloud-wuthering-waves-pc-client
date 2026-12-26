@@ -519,11 +519,11 @@ test("interpretServerCommand parses restart and exit variants", () => {
   assert.equal(restartV2.code, 34);
   assert.equal(restartV2.message, "重启中");
 
-  const plainRestart = interpretServerCommand({ cmd: "GameRestart", arg: "no-separator" });
+  const plainRestart = interpretServerCommand({ cmd: "GameRestart", arg: "noseparator" });
   assert.deepEqual(plainRestart, {
     action: "ignore",
     cmd: "GameRestart",
-    raw: { cmd: "GameRestart", arg: "no-separator" },
+    raw: { cmd: "GameRestart", arg: "noseparator" },
   });
 
   const exit = interpretServerCommand({ cmd: "GameExit", arg: "3-时长用尽" });

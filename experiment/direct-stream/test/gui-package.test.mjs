@@ -345,7 +345,7 @@ test("renderer implements official host login replies, game app-data and first-f
   assert.match(proto, /case "BusinessData"/);
   assert.match(renderer, /case "confirm"/);
   assert.match(renderer, /case "confirm_ack"/);
-  assert.match(renderer, /handleRawGameDataBytes\(rt, bytes\)/);
+  assert.match(renderer, /handleRawGameDataBytes\(rt, bytes, \{ countInternal: true \}\)/);
   assert.match(renderer, /case "pipe_state"/);
   assert.match(renderer, /queueLoginBridgeReply\(rt, "prelaunch"\)/);
   assert.match(renderer, /sendGameResolutionSetting\(rt, "pipe"\)/);

@@ -29,8 +29,9 @@ export function sanitizeGsIpList(list) {
   for (const entry of list) {
     if (!entry || typeof entry !== "object") continue;
     if (typeof entry.lineIp !== "string") continue;
+    if (/[\u0000-\u001f\u007f]/.test(entry.lineIp)) continue;
     const lineIp = entry.lineIp.trim();
-    if (!lineIp || lineIp.length > 255 || /[\s\u0000-\u001f]/.test(lineIp)) continue;
+    if (!lineIp || lineIp.length > 255 || /\s/.test(lineIp)) continue;
     const type = typeof entry.type === "string" ? entry.type.trim().slice(0, 40) : "";
     out.push({ type, lineIp });
     if (out.length >= 32) break;

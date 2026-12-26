@@ -2074,7 +2074,7 @@ function handleRuntimeLost(rt, reason) {
     return;
   }
   if (rt.reconnectFailed) return;
-  const initial = !rt.remoteSet && !rt.videoPlaying && !rt.dcOpen && !rt.gameStarted;
+  const initial = !rt.gameStarted && !rt.videoPlaying;
   if (initial) {
     exitGameWindow(safeReason, { isError: true });
     return;
@@ -2194,6 +2194,13 @@ function runReconnectAttempt(rt) {
   establishConnection(rt, { isReconnect: true, attemptNumber })
     .then(() => {
       if (!trackCurrent()) return;
+      // The official SDK clears its per-attempt connect timeout on
+      // SERVER_CONNECT_SUCCESS; once the answer is applied the remaining wait
+      // is for video, bounded by the 60s reconnect window.
+      if (rt.reconnectAttemptTimeout) {
+        clearTimeout(rt.reconnectAttemptTimeout);
+        rt.reconnectAttemptTimeout = null;
+      }
       logLine(`第 ${attemptNumber}/${RECONNECT_POLICY.maxAttempts} 次重连握手已完成，等待画面恢复`);
     })
     .catch((err) => {
