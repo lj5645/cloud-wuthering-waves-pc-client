@@ -466,3 +466,38 @@ export function updateMouseState(state, input = {}) {
     dy,
   };
 }
+
+// Native raw-input deltas are batched by the helper over a short timer tick.
+// Preserve the official SDK's per-event +/-127 clamp semantics by splitting a
+// batched delta into clamped steps instead of truncating the total, so
+// unbounded mouseX/mouseY accumulation (used for camera look) never loses fast
+// movement while the clamped virtual cursor still mirrors official behavior.
+export function updateLockedMouseState(state, input = {}) {
+  const gameWidth = Math.max(1, Number(input.gameWidth ?? state?.gameWidth ?? 1920));
+  const gameHeight = Math.max(1, Number(input.gameHeight ?? state?.gameHeight ?? 1080));
+  const rectWidth = Number(input.rectWidth) > 0 ? Number(input.rectWidth) : gameWidth;
+  const rectHeight = Number(input.rectHeight) > 0 ? Number(input.rectHeight) : gameHeight;
+  const maxBatchDelta = 1000000;
+  let remainingX = Math.trunc(clampNumber(input.dx ?? 0, -maxBatchDelta, maxBatchDelta));
+  let remainingY = Math.trunc(clampNumber(input.dy ?? 0, -maxBatchDelta, maxBatchDelta));
+  let current = state || createMouseState(gameWidth, gameHeight);
+  if (remainingX === 0 && remainingY === 0) return current;
+  let guard = 0;
+  while ((remainingX !== 0 || remainingY !== 0) && guard < 20000) {
+    const stepX = Math.max(-127, Math.min(127, remainingX));
+    const stepY = Math.max(-127, Math.min(127, remainingY));
+    current = updateMouseState(current, {
+      gameWidth,
+      gameHeight,
+      rectWidth,
+      rectHeight,
+      movementX: stepX,
+      movementY: stepY,
+      pointerLocked: true,
+    });
+    remainingX -= stepX;
+    remainingY -= stepY;
+    guard += 1;
+  }
+  return current;
+}

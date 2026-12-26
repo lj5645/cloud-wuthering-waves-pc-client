@@ -40,6 +40,7 @@ import {
   normalizeModifierKeyCode,
   normalizeWheelValue,
   resolveKeyCode,
+  updateLockedMouseState,
   updateMouseState,
 } from "../src/browser-input.mjs";
 import {
@@ -64,7 +65,6 @@ const ui = {
   statusDot: $("statusDot"),
   statusText: $("statusText"),
   accountBadge: $("accountBadge"),
-  btnFullscreen: $("btnFullscreen"),
   errorBanner: $("errorBanner"),
   booting: $("booting"),
   loginPanel: $("loginPanel"),
@@ -113,8 +113,6 @@ const ui = {
   launcherGameStatus: $("launcherGameStatus"),
   btnFocusGame: $("btnFocusGame"),
   btnStopLauncherGame: $("btnStopLauncherGame"),
-  btnClearLog: $("btnClearLog"),
-  logOutput: $("logOutput"),
   stagePanel: $("stagePanel"),
   videoStage: $("videoStage"),
   gameVideo: $("gameVideo"),
@@ -124,11 +122,6 @@ const ui = {
   stageTitle: $("stageTitle"),
   stageMessage: $("stageMessage"),
   btnCancelConnect: $("btnCancelConnect"),
-  btnOverlayLog: $("btnOverlayLog"),
-  stageLogPanel: $("stageLogPanel"),
-  stageLogOutput: $("stageLogOutput"),
-  btnStageLog: $("btnStageLog"),
-  btnCloseStageLog: $("btnCloseStageLog"),
   inputHint: $("inputHint"),
   btnStopGame: $("btnStopGame"),
   btnStageFullscreen: $("btnStageFullscreen"),
@@ -161,9 +154,9 @@ let walletRequestId = 0;
 let gameExiting = false;
 let mouseLockRequestSeq = 0;
 let mouseLockChordActive = false;
+let lastMouseLockRectSent = "";
+let mouseLockRectTimer = 0;
 const heldModifierKeys = new Set();
-const logLines = [];
-const MAX_LOG_LINES = 400;
 const MAX_LOG_LINE_CHARS = 1000;
 const STREAM_DIAG_DELAYS_MS = [1500, 5000, 12000, 25000];
 
@@ -212,22 +205,11 @@ function errorText(err) {
   return err.message || String(err);
 }
 
-function renderLogViews() {
-  const text = logLines.join("\n");
-  for (const el of [ui.logOutput, ui.stageLogOutput]) {
-    if (!el) continue;
-    el.textContent = text;
-    el.scrollTop = el.scrollHeight;
-  }
-}
-
 function logLine(text) {
+  // Logs are persisted to <data>/logs/app.log by main only; no on-screen log.
   const stamp = new Date().toLocaleTimeString("zh-CN", { hour12: false });
   const safeText = sanitizeServerAddressText(String(text ?? "")).slice(0, MAX_LOG_LINE_CHARS);
   const line = `[${stamp}] ${safeText}`;
-  logLines.push(line);
-  if (logLines.length > MAX_LOG_LINES) logLines.splice(0, logLines.length - MAX_LOG_LINES);
-  renderLogViews();
   if (api && typeof api.log === "function") {
     try {
       api.log(line);
@@ -406,19 +388,8 @@ function updateAccountUi() {
 }
 
 function updateFullscreenUi() {
-  const label = state.fullscreen ? "退出全屏 (F11)" : "全屏 (F11)";
-  if (ui.btnFullscreen) ui.btnFullscreen.textContent = label;
-  if (ui.btnStageFullscreen) ui.btnStageFullscreen.textContent = label;
-  if (ui.btnFullscreen) {
-    ui.btnFullscreen.hidden =
-      isGameRole ||
-      !(
-        state.session?.found &&
-        state.gamePhase === "idle" &&
-        !state.gameRunning &&
-        !state.gameStopping
-      );
-  }
+  if (!isGameRole || !ui.btnStageFullscreen) return;
+  ui.btnStageFullscreen.textContent = state.fullscreen ? "退出全屏 (F11)" : "全屏 (F11)";
 }
 
 function settingsControls() {
@@ -734,7 +705,7 @@ async function handleLogout() {
 // ---------------------------------------------------------------------------
 
 async function toggleFullscreen() {
-  if (!api) return;
+  if (!isGameRole || !api) return;
   const target = !state.fullscreen;
   state.fullscreen = target;
   updateFullscreenUi();
@@ -752,8 +723,10 @@ async function toggleFullscreen() {
 function handleWindowEvent(payload) {
   if (!payload || typeof payload !== "object") return;
   if (payload.type === "fullscreen") {
+    if (!isGameRole) return;
     state.fullscreen = Boolean(payload.fullscreen);
     updateFullscreenUi();
+    scheduleMouseLockRectSync();
     return;
   }
   if (isGameRole) {
@@ -763,6 +736,8 @@ function handleWindowEvent(payload) {
     } else if (payload.type === "mouse-lock" && payload.locked === false) {
       if (runtime) releaseAllInputs(runtime);
       setMouseLockState(false, { fromMain: true, reason: payload.reason || "helper-exit" });
+    } else if (payload.type === "mouse-delta") {
+      handleRawMouseDelta(payload);
     }
     return;
   }
@@ -833,17 +808,6 @@ function hideStageOverlay() {
   ui.stageOverlay.classList.add("hidden-for-stream");
 }
 
-function setStageLogOpen(open) {
-  if (!ui.stageLogPanel) return;
-  const next = Boolean(open);
-  ui.stageLogPanel.hidden = !next;
-  if (ui.btnStageLog) ui.btnStageLog.textContent = next ? "收起日志" : "运行日志";
-  if (next) {
-    renderLogViews();
-    if (runtime) releaseAllInputs(runtime);
-  }
-}
-
 function updateStreamingWaitingOverlay(title, message) {
   if (!runtime || state.gamePhase !== "streaming" || runtime.videoPlaying) return;
   showStageOverlay(title, message, { spinner: true, cancelLabel: null });
@@ -857,6 +821,7 @@ function resetMouseLockChord() {
 function markMouseLockUnsupported(message) {
   state.mouseLockSupported = false;
   state.mouseLocked = false;
+  lastMouseLockRectSent = "";
   if (!state.mouseLockErrorLogged) {
     state.mouseLockErrorLogged = true;
     logLine(`鼠标锁定不可用：${message || "当前环境不支持原生鼠标锁定"}（窗口内鼠标不受限制）`);
@@ -870,6 +835,8 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
     mouseLockRequestSeq += 1;
     state.mouseLocked = false;
     state.mouseLockAnnounced = false;
+    lastMouseLockRectSent = "";
+    clearMouseLockRectSync();
     logLine("鼠标锁定已释放（原生鼠标锁定辅助程序已退出）");
     if (runtime) refreshStageStatus(runtime);
     return false;
@@ -882,10 +849,15 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
   const seq = ++mouseLockRequestSeq;
   const previous = state.mouseLocked;
   state.mouseLocked = targetLocked;
+  const lockRect = targetLocked ? currentMouseLockRectPayload() : null;
+  if (!targetLocked) {
+    clearMouseLockRectSync();
+    lastMouseLockRectSent = "";
+  }
   if (runtime) refreshStageStatus(runtime);
   let res;
   try {
-    res = await api.setMouseLock({ locked: targetLocked });
+    res = await api.setMouseLock({ locked: targetLocked, rect: lockRect });
   } catch (err) {
     res = {
       ok: false,
@@ -900,16 +872,25 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
     state.mouseLocked = actual;
     state.mouseLockSupported = res.supported !== false;
     state.mouseLockErrorLogged = false;
+    if (actual) {
+      lastMouseLockRectSent = lockRect ? mouseLockRectKey(lockRect) : "";
+      scheduleMouseLockRectSync();
+    } else {
+      lastMouseLockRectSent = "";
+      clearMouseLockRectSync();
+    }
     if (!state.mouseLockAnnounced || actual !== previous) {
       state.mouseLockAnnounced = true;
       if (actual) {
-        logLine("鼠标已锁定在游戏窗口内（按 Ctrl+Alt 可释放鼠标移出窗口，再按一次重新锁定）");
+        logLine("鼠标已居中锁定在游戏画面内（按 Ctrl+Alt 可释放鼠标，再按一次重新锁定）");
       } else {
-        logLine("鼠标锁定已释放（按 Ctrl+Alt 可重新锁定在游戏窗口内）");
+        logLine("鼠标锁定已释放（按 Ctrl+Alt 可重新锁定在游戏画面内）");
       }
     }
   } else {
     state.mouseLocked = false;
+    lastMouseLockRectSent = "";
+    clearMouseLockRectSync();
     if (res?.supported === false) state.mouseLockSupported = false;
     if (!state.mouseLockErrorLogged) {
       state.mouseLockErrorLogged = true;
@@ -948,7 +929,7 @@ function refreshStageStatus(rt) {
   else if (rt.cursorStatus === "hide") parts.push("系统光标已隐藏");
   else parts.push("键鼠直通");
   if (!state.mouseLockSupported) parts.push("鼠标锁定不可用");
-  else parts.push(state.mouseLocked ? "鼠标已锁定" : "鼠标已释放");
+  else parts.push(state.mouseLocked ? "鼠标已居中锁定在画面内" : "鼠标已释放");
   ui.stageStatus.textContent = parts.join(" · ");
   const showHint = Boolean(rt.videoPlaying && rt.dcOpen);
   ui.inputHint.hidden = !showHint;
@@ -956,7 +937,7 @@ function refreshStageStatus(rt) {
     const lockText = !state.mouseLockSupported
       ? "鼠标锁定不可用"
       : state.mouseLocked
-        ? "鼠标已锁定（Ctrl+Alt 释放）"
+        ? "鼠标已居中锁定在画面内（Ctrl+Alt 释放）"
         : "鼠标已释放（Ctrl+Alt 重新锁定）";
     ui.inputHint.textContent = `${lockText} · Esc/Alt 原样发送给游戏 · F11 全屏`;
   }
@@ -984,7 +965,8 @@ function cleanupStageUi() {
   }
   ui.inputHint.hidden = true;
   ui.stageStatus.textContent = "";
-  setStageLogOpen(false);
+  clearMouseLockRectSync();
+  lastMouseLockRectSent = "";
   hideStageOverlay();
 }
 
@@ -1089,18 +1071,8 @@ function canCaptureInput(rt) {
   );
 }
 
-function isStageLogDrawerOpen() {
-  return Boolean(ui.stageLogPanel && !ui.stageLogPanel.hidden);
-}
-
 function canSendGameInput(rt) {
-  return Boolean(
-    rt &&
-      !rt.closed &&
-      rt.videoPlaying &&
-      canCaptureInput(rt) &&
-      !isStageLogDrawerOpen(),
-  );
+  return Boolean(rt && !rt.closed && rt.videoPlaying && canCaptureInput(rt));
 }
 
 function sendDcBytes(rt, bytes) {
@@ -1187,6 +1159,80 @@ function getGameVideoContentRect() {
     videoWidth: el.videoWidth,
     videoHeight: el.videoHeight,
   });
+}
+
+function clampFraction(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(1, Math.max(0, n));
+}
+
+function currentMouseLockRectPayload() {
+  const content = getGameVideoContentRect();
+  const windowWidth = Number(window.innerWidth) || 0;
+  const windowHeight = Number(window.innerHeight) || 0;
+  if (
+    !(windowWidth > 1 && windowHeight > 1) ||
+    !(content.width >= 2 && content.height >= 2) ||
+    !Number.isFinite(content.left) ||
+    !Number.isFinite(content.top)
+  ) {
+    return null;
+  }
+  const left = clampFraction(content.left / windowWidth);
+  const top = clampFraction(content.top / windowHeight);
+  const right = clampFraction((content.left + content.width) / windowWidth);
+  const bottom = clampFraction((content.top + content.height) / windowHeight);
+  if (right - left < 0.02 || bottom - top < 0.02) return null;
+  return { left, top, right, bottom };
+}
+
+function mouseLockRectKey(rect) {
+  if (!rect) return "";
+  return [rect.left, rect.top, rect.right, rect.bottom]
+    .map((value) => Number(value).toFixed(6))
+    .join(",");
+}
+
+function clearMouseLockRectSync() {
+  if (mouseLockRectTimer) {
+    clearTimeout(mouseLockRectTimer);
+    mouseLockRectTimer = 0;
+  }
+}
+
+function scheduleMouseLockRectSync() {
+  if (!isGameRole || !state.mouseLocked || mouseLockRectTimer) return;
+  mouseLockRectTimer = setTimeout(() => {
+    mouseLockRectTimer = 0;
+    void syncMouseLockRect();
+  }, 100);
+}
+
+async function syncMouseLockRect() {
+  if (
+    !isGameRole ||
+    !state.mouseLocked ||
+    !api ||
+    typeof api.updateMouseLockRect !== "function"
+  ) {
+    return;
+  }
+  const rect = currentMouseLockRectPayload();
+  if (!rect) return;
+  const key = mouseLockRectKey(rect);
+  if (key === lastMouseLockRectSent) return;
+  lastMouseLockRectSent = key;
+  try {
+    const res = await api.updateMouseLockRect({ rect });
+    if (!res?.ok || res.active === false) lastMouseLockRectSent = "";
+  } catch {
+    lastMouseLockRectSent = "";
+  }
+}
+
+function isRelativeMouseMode(rt) {
+  return Boolean(state.mouseLocked && rt && rt.cursorStatus !== "show");
 }
 
 function getGameVideoResolution(rt) {
@@ -2104,6 +2150,7 @@ function handleCursorCommand(rt, result) {
     rt.cursorYHotspot = Number(result.yHotspot) || 0;
   }
   applyGameCursorStyle(rt);
+  if (prev !== status) rt.pendingMouse = null;
   if (prev !== status || iconChanged) {
     if (status === "show") {
       logLine(
@@ -3020,7 +3067,7 @@ async function handleStartGame() {
   updateStartButton();
   setStatus("游戏运行中（独立窗口）", "ok");
   logLine(
-    `[启动] 已打开独立游戏窗口：${layoutText}；默认锁定鼠标在游戏框内（Ctrl+Alt 释放/重新锁定），Esc/Alt 将原样发送给游戏`,
+    `[启动] 已打开独立游戏窗口：${layoutText}；默认将鼠标居中锁定在游戏画面内（Ctrl+Alt 释放/重新锁定），Esc/Alt 将原样发送给游戏`,
   );
 }
 
@@ -3127,7 +3174,7 @@ function isStageUiEventTarget(target) {
   if (target === ui.gameVideo) return false;
   return Boolean(
     target.closest(
-      "button, a, input, textarea, select, [contenteditable='true'], .stage-log-panel, .stage-overlay, .stage-toolbar",
+      "button, a, input, textarea, select, [contenteditable='true'], .stage-overlay, .stage-toolbar",
     ),
   );
 }
@@ -3177,11 +3224,11 @@ function onKeyDown(event) {
       return;
     }
   }
-  // F11 is the only host shortcut in the game window. Esc (in-game menu) and
-  // Alt (in-game show-cursor) are never intercepted; they fall through to the
-  // normal CtrlMsg key path below and are sent to the game. Ctrl+Alt is the
-  // mouse-lock toggle handled above while both modifiers are held.
-  if (event.key === "F11") {
+  // F11 is the only host shortcut, and only in the game window. Esc (in-game
+  // menu) and Alt (in-game show-cursor) are never intercepted; they fall
+  // through to the normal CtrlMsg key path below and are sent to the game.
+  // Ctrl+Alt is the mouse-lock toggle handled above while both are held.
+  if (isGameRole && event.key === "F11") {
     event.preventDefault();
     toggleFullscreen();
     return;
@@ -3219,7 +3266,7 @@ function onKeyUp(event) {
       return;
     }
   }
-  if (event.key === "F11") return;
+  if (isGameRole && event.key === "F11") return;
   const rt = runtime;
   if (!rt || rt.closed) return;
   const rawKeyCode = resolveKeyCode(event);
@@ -3245,13 +3292,8 @@ function onKeyUp(event) {
   }
 }
 
-function onMouseMove(event) {
-  const rt = runtime;
-  if (!rt || rt.closed || !canSendGameInput(rt)) return;
-  if (event.target !== ui.gameVideo) return;
-  const next = updateMouseFromEvent(rt, event);
-  rt.pendingMouse = next;
-  if (rt.mouseRaf) return;
+function schedulePendingMouseMove(rt) {
+  if (!rt || rt.closed || rt.mouseRaf) return;
   rt.mouseRaf = requestAnimationFrame(() => {
     rt.mouseRaf = 0;
     const pending = rt.pendingMouse;
@@ -3272,10 +3314,41 @@ function onMouseMove(event) {
   });
 }
 
+function handleRawMouseDelta(payload) {
+  const rt = runtime;
+  if (!rt || rt.closed || !isRelativeMouseMode(rt) || !canSendGameInput(rt)) return;
+  const dx = Math.trunc(Number(payload?.dx) || 0);
+  const dy = Math.trunc(Number(payload?.dy) || 0);
+  if (dx === 0 && dy === 0) return;
+  const rect = getGameVideoContentRect();
+  const size = getGameVideoResolution(rt);
+  const next = updateLockedMouseState(rt.mouseState, {
+    gameWidth: size.width,
+    gameHeight: size.height,
+    rectWidth: rect.width,
+    rectHeight: rect.height,
+    dx,
+    dy,
+  });
+  rt.mouseState = next;
+  rt.pendingMouse = next;
+  schedulePendingMouseMove(rt);
+}
+
+function onMouseMove(event) {
+  const rt = runtime;
+  if (!rt || rt.closed || !canSendGameInput(rt)) return;
+  if (event.target !== ui.gameVideo) return;
+  if (isRelativeMouseMode(rt)) return;
+  const next = updateMouseFromEvent(rt, event);
+  rt.pendingMouse = next;
+  schedulePendingMouseMove(rt);
+}
+
 function onMouseDown(event) {
   const rt = runtime;
   if (!rt || rt.closed || !canSendGameInput(rt)) return;
-  updateMouseFromEvent(rt, event);
+  if (!isRelativeMouseMode(rt)) updateMouseFromEvent(rt, event);
   const entry = makeMouseButtonEntry(rt, event.button, INPUT_STATE.DOWN);
   if (!entry) return;
   event.preventDefault();
@@ -3295,7 +3368,9 @@ function onMouseUp(event) {
   const button = event.button;
   if (!rt.pressedButtons.has(button)) return;
   rt.pressedButtons.delete(button);
-  if (event.target === ui.gameVideo) updateMouseFromEvent(rt, event);
+  if (!isRelativeMouseMode(rt) && event.target === ui.gameVideo) {
+    updateMouseFromEvent(rt, event);
+  }
   const entry = makeMouseButtonEntry(rt, button, INPUT_STATE.UP);
   if (entry && rt.dc && rt.dc.readyState === "open") {
     if (sendInputEntries(rt, [entry], "mouseUp")) event.preventDefault();
@@ -3305,7 +3380,7 @@ function onMouseUp(event) {
 function onMouseWheel(event) {
   const rt = runtime;
   if (!rt || rt.closed || !canSendGameInput(rt)) return;
-  updateMouseFromEvent(rt, event);
+  if (!isRelativeMouseMode(rt)) updateMouseFromEvent(rt, event);
   event.preventDefault();
   const value = normalizeWheelValue(event);
   if (!value) return;
@@ -3380,21 +3455,18 @@ function bindUiEvents() {
   ui.btnCancelStart.addEventListener("click", handleCancelStart);
   ui.btnFocusGame.addEventListener("click", handleFocusGame);
   ui.btnStopLauncherGame.addEventListener("click", requestStopFromLauncher);
-  ui.btnClearLog.addEventListener("click", () => {
-    logLines.length = 0;
-    renderLogViews();
-  });
-  ui.btnFullscreen.addEventListener("click", toggleFullscreen);
-  ui.btnStageFullscreen.addEventListener("click", toggleFullscreen);
-  ui.btnStageLog.addEventListener("click", () => setStageLogOpen(ui.stageLogPanel.hidden));
-  ui.btnCloseStageLog.addEventListener("click", () => setStageLogOpen(false));
-  ui.btnOverlayLog.addEventListener("click", () => setStageLogOpen(true));
+  if (ui.btnStageFullscreen) ui.btnStageFullscreen.addEventListener("click", toggleFullscreen);
   ui.btnStopGame.addEventListener("click", () => stopGame("已停止游戏"));
   ui.btnCancelConnect.addEventListener("click", () => {
     if (state.gamePhase === "starting") stopGame("已取消启动");
     else stopGame("已停止并关闭");
   });
   for (const el of settingsControls()) el.addEventListener("change", saveSettings);
+
+  if (isGameRole) {
+    window.addEventListener("resize", scheduleMouseLockRectSync);
+    document.addEventListener("fullscreenchange", scheduleMouseLockRectSync);
+  }
 
   ui.gameVideo.muted = true;
   // Mouse confinement is native (main-process helper), not browser Pointer
@@ -3414,6 +3486,7 @@ function bindUiEvents() {
     reportGameStatus("streaming", "游戏画面已到达");
     maybeSendInterceptApp(rt);
     applyFirstFrameSettings(rt);
+    scheduleMouseLockRectSync();
     if (!rt.playingStatsLogged) {
       rt.playingStatsLogged = true;
       const timer = setTimeout(() => {
@@ -3433,6 +3506,7 @@ function bindUiEvents() {
       ? `${ui.gameVideo.duration.toFixed(2)}s`
       : "?";
     syncMouseStateGameSize(rt);
+    scheduleMouseLockRectSync();
     mediaNote(rt, `video-meta:${w}x${h}`, `视频元数据：${w}×${h}，时长=${duration}`);
   });
   ui.gameVideo.addEventListener("loadeddata", () => {
@@ -3666,10 +3740,9 @@ function finishBoot(webrtcProbe = null) {
         ui.btnCancelStart &&
         ui.btnFocusGame &&
         ui.gameVideo &&
-        ui.stageLogPanel &&
-        ui.stageLogOutput &&
-        ui.btnStageLog &&
-        ui.btnOverlayLog,
+        ui.btnStageFullscreen &&
+        ui.inputHint &&
+        ui.stageStatus,
     ),
     role: windowRole,
     smoke: isSmoke,
@@ -3789,7 +3862,6 @@ async function boot() {
     if (res?.ok) {
       state.appVersion = res.appVersion || "";
       state.session = res.session || { found: false };
-      state.fullscreen = Boolean(res.fullscreen);
       ui.appVersion.textContent = state.appVersion || "-";
     } else {
       showError(`初始化失败：${errorText(res?.error)}`);

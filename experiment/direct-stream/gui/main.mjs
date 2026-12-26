@@ -163,9 +163,11 @@ let gameCloseReason = "";
 let gameCloseIsError = false;
 let permissionHandlersInstalled = false;
 let mouseLockHelper = null;
+let mouseLockHelperReady = false;
 let mouseLockHelperStarting = null;
 let mouseLockDesired = false;
 let mouseLockHwndHex = "";
+let mouseLockRect = { left: 0, top: 0, right: 1, bottom: 1 };
 let mouseLockRequestVersion = 0;
 
 // The game window never requests Pointer Lock (Esc is the in-game menu key and
@@ -551,10 +553,56 @@ function windowHandleHex(win) {
   return value.toString(16);
 }
 
+function normalizeMouseLockRect(rect) {
+  if (!rect || typeof rect !== "object") return null;
+  const left = Number(rect.left);
+  const top = Number(rect.top);
+  const right = Number(rect.right);
+  const bottom = Number(rect.bottom);
+  if (![left, top, right, bottom].every((value) => Number.isFinite(value))) return null;
+  const safe = {
+    left: Math.min(1, Math.max(0, left)),
+    top: Math.min(1, Math.max(0, top)),
+    right: Math.min(1, Math.max(0, right)),
+    bottom: Math.min(1, Math.max(0, bottom)),
+  };
+  if (safe.right - safe.left < 0.02 || safe.bottom - safe.top < 0.02) return null;
+  return safe;
+}
+
+function formatMouseLockRect(rect) {
+  const safe = normalizeMouseLockRect(rect) || { left: 0, top: 0, right: 1, bottom: 1 };
+  return [safe.left, safe.top, safe.right, safe.bottom].map((value) => value.toFixed(6)).join(" ");
+}
+
+function formatMouseLockRequest(hwndHex, rect) {
+  return `lock ${hwndHex} ${formatMouseLockRect(rect)}`;
+}
+
+function handleMouseLockHelperOutput(child, rawLine) {
+  if (!child || child !== mouseLockHelper || !mouseLockDesired) return;
+  const line = String(rawLine || "").trim();
+  if (!line) return;
+  const parts = line.split(/\s+/);
+  if (parts.length < 3 || parts[0] !== "delta") return;
+  const dx = Number(parts[1]);
+  const dy = Number(parts[2]);
+  if (!Number.isInteger(dx) || !Number.isInteger(dy)) return;
+  if (Math.abs(dx) > 1000000 || Math.abs(dy) > 1000000) return;
+  if (dx === 0 && dy === 0) return;
+  if (!gameWindow || gameWindow.isDestroyed()) return;
+  sendWindowEvent(gameWindow, "window:event", { type: "mouse-delta", dx, dy });
+}
+
 function startMouseLockHelper() {
   const helperPath = gameMouseLockHelperPath();
   if (!helperPath) return Promise.resolve(null);
-  if (mouseLockHelper && mouseLockHelper.exitCode === null && !mouseLockHelper.killed) {
+  if (
+    mouseLockHelper &&
+    mouseLockHelperReady &&
+    mouseLockHelper.exitCode === null &&
+    !mouseLockHelper.killed
+  ) {
     return Promise.resolve(mouseLockHelper);
   }
   if (mouseLockHelperStarting) return mouseLockHelperStarting;
@@ -562,7 +610,7 @@ function startMouseLockHelper() {
     let child;
     try {
       child = spawn(helperPath, [], {
-        stdio: ["pipe", "ignore", "ignore"],
+        stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,
       });
     } catch (err) {
@@ -570,6 +618,8 @@ function startMouseLockHelper() {
       resolve(null);
       return;
     }
+    mouseLockHelper = child;
+    mouseLockHelperReady = false;
     let settled = false;
     const settle = (value) => {
       if (settled) return;
@@ -577,8 +627,14 @@ function startMouseLockHelper() {
       resolve(value);
     };
     const handleGone = (reason) => {
-      if (mouseLockHelper === child) mouseLockHelper = null;
-      if (mouseLockDesired) {
+      const wasCurrent = mouseLockHelper === child;
+      if (wasCurrent) {
+        mouseLockHelper = null;
+        mouseLockHelperReady = false;
+      }
+      // A helper stopped by stopMouseLockHelper() may exit after a newer helper
+      // has already started; only the current helper may release the lock.
+      if (wasCurrent && mouseLockDesired) {
         mouseLockDesired = false;
         mouseLockHwndHex = "";
         appendAppLog("mouse-lock", `鼠标锁定辅助程序已退出，鼠标锁定已释放（${reason}）`);
@@ -589,7 +645,7 @@ function startMouseLockHelper() {
       settle(null);
     };
     child.once("spawn", () => {
-      mouseLockHelper = child;
+      if (mouseLockHelper === child) mouseLockHelperReady = true;
       settle(child);
     });
     child.once("error", (err) => {
@@ -598,6 +654,22 @@ function startMouseLockHelper() {
     });
     child.once("exit", () => handleGone("exit"));
     if (child.stdin) child.stdin.on("error", () => {});
+    if (child.stdout) {
+      let stdoutBuffer = "";
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk) => {
+        stdoutBuffer += chunk;
+        let newlineIndex = stdoutBuffer.indexOf("\n");
+        while (newlineIndex >= 0) {
+          const line = stdoutBuffer.slice(0, newlineIndex);
+          stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
+          handleMouseLockHelperOutput(child, line);
+          newlineIndex = stdoutBuffer.indexOf("\n");
+        }
+        if (stdoutBuffer.length > 512) stdoutBuffer = "";
+      });
+      child.stdout.on("error", () => {});
+    }
   });
   mouseLockHelperStarting = starting;
   starting.then(() => {
@@ -645,6 +717,7 @@ function stopMouseLockHelper() {
   mouseLockHwndHex = "";
   const child = mouseLockHelper;
   mouseLockHelper = null;
+  mouseLockHelperReady = false;
   mouseLockHelperStarting = null;
   if (!child) return;
   try {
@@ -665,7 +738,7 @@ function stopMouseLockHelper() {
   if (typeof timer.unref === "function") timer.unref();
 }
 
-async function applyGameMouseLock(locked) {
+async function applyGameMouseLock(locked, rect) {
   const version = ++mouseLockRequestVersion;
   const supersededResult = () => ({
     ok: true,
@@ -685,7 +758,7 @@ async function applyGameMouseLock(locked) {
       ok: false,
       supported: false,
       locked: false,
-      error: { kind: "unsupported", message: "当前环境不支持原生鼠标框内锁定" },
+      error: { kind: "unsupported", message: "当前环境不支持原生鼠标画面内锁定" },
     };
   }
   const win = gameWindow;
@@ -710,6 +783,8 @@ async function applyGameMouseLock(locked) {
       error: { kind: "helper_failed", message: err?.message || "无法获取游戏窗口句柄" },
     };
   }
+  const requestedRect = normalizeMouseLockRect(rect);
+  if (requestedRect) mouseLockRect = requestedRect;
   const child = await startMouseLockHelper();
   if (version !== mouseLockRequestVersion) return supersededResult();
   if (!child || gameWindow !== win || win.isDestroyed()) {
@@ -721,9 +796,18 @@ async function applyGameMouseLock(locked) {
       error: { kind: "helper_failed", message: "鼠标锁定辅助程序不可用" },
     };
   }
+  // Prefer the latest rect, including a game:update-mouse-lock-rect update
+  // that arrived while the helper was still starting.
+  const normalizedRect = normalizeMouseLockRect(mouseLockRect) || {
+    left: 0,
+    top: 0,
+    right: 1,
+    bottom: 1,
+  };
+  mouseLockRect = normalizedRect;
   mouseLockDesired = true;
   mouseLockHwndHex = hwnd;
-  const written = await writeMouseLockCommand(child, `lock ${hwnd}`);
+  const written = await writeMouseLockCommand(child, formatMouseLockRequest(hwnd, normalizedRect));
   if (version !== mouseLockRequestVersion) return supersededResult();
   if (!written || mouseLockHelper !== child) {
     mouseLockDesired = false;
@@ -760,7 +844,6 @@ function registerIpc() {
         appVersion: EXPERIMENT_VERSION,
         platform: process.platform,
         role: "launcher",
-        fullscreen: Boolean(launcherWindow && !launcherWindow.isDestroyed() && launcherWindow.isFullScreen()),
         session: loadSessionInfo(),
       };
     } catch (err) {
@@ -838,7 +921,7 @@ function registerIpc() {
   ipcMain.handle("game:set-mouse-lock", async (event, payload) => {
     try {
       if (!isGameAppFrame(event)) return forbiddenError();
-      return await applyGameMouseLock(Boolean(payload?.locked));
+      return await applyGameMouseLock(Boolean(payload?.locked), payload?.rect);
     } catch (err) {
       return {
         ok: false,
@@ -846,6 +929,39 @@ function registerIpc() {
         locked: false,
         error: serializeError(err),
       };
+    }
+  });
+
+  ipcMain.handle("game:update-mouse-lock-rect", async (event, payload) => {
+    try {
+      if (!isGameAppFrame(event)) return forbiddenError();
+      const rect = normalizeMouseLockRect(payload?.rect);
+      if (!rect) {
+        return {
+          ok: false,
+          error: { kind: "invalid_rect", message: "无效的鼠标锁定画面区域" },
+        };
+      }
+      mouseLockRect = rect;
+      if (
+        !mouseLockDesired ||
+        !mouseLockHelper ||
+        mouseLockHelper.exitCode !== null ||
+        !mouseLockHwndHex
+      ) {
+        return { ok: true, active: false };
+      }
+      const child = mouseLockHelper;
+      const written = await writeMouseLockCommand(child, formatMouseLockRequest(mouseLockHwndHex, rect));
+      if (!written) {
+        return {
+          ok: false,
+          error: { kind: "helper_failed", message: "无法更新鼠标锁定画面区域" },
+        };
+      }
+      return { ok: true, active: true };
+    } catch (err) {
+      return { ok: false, error: serializeError(err) };
     }
   });
 
@@ -1151,11 +1267,8 @@ function registerIpc() {
   });
 
   ipcMain.handle("window:set-fullscreen", (event, payload) => {
-    const win = isGameAppFrame(event)
-      ? gameWindow
-      : isLauncherAppFrame(event)
-        ? launcherWindow
-        : null;
+    if (!isGameAppFrame(event)) return forbiddenError();
+    const win = gameWindow;
     if (!win || win.isDestroyed()) return { ok: false, fullscreen: false };
     win.setFullScreen(Boolean(payload?.flag));
     return { ok: true, fullscreen: win.isFullScreen() };
@@ -1187,6 +1300,26 @@ function launcherMenuTemplate() {
   ];
 }
 
+function hideLauncherForGame() {
+  if (!launcherWindow || launcherWindow.isDestroyed()) return;
+  try {
+    launcherWindow.hide();
+  } catch {
+    // ignore hide failures; the game window still opens
+  }
+}
+
+function showLauncherWindow() {
+  if (!launcherWindow || launcherWindow.isDestroyed()) return;
+  try {
+    if (launcherWindow.isMinimized()) launcherWindow.restore();
+    launcherWindow.show();
+    launcherWindow.focus();
+  } catch {
+    // ignore show failures
+  }
+}
+
 function createLauncherWindow() {
   const win = new BrowserWindow({
     width: 1000,
@@ -1216,7 +1349,6 @@ function createLauncherWindow() {
   }
   attachWindowDiagnostics(win, "launcher");
   attachNavigationPolicy(win, "launcher");
-  attachFullscreenEvents(win);
   win.once("ready-to-show", () => {
     if (!smokeFile && !win.isDestroyed()) win.show();
   });
@@ -1332,13 +1464,30 @@ function createGameWindow(sessionEntry) {
   attachFullscreenEvents(win);
   win.once("ready-to-show", () => {
     if (win.isDestroyed()) return;
+    hideLauncherForGame();
     win.show();
     win.focus();
+  });
+  win.webContents.on("render-process-gone", (_event, details) => {
+    const reasonName = String(details?.reason || "unknown");
+    if (reasonName === "clean-exit" || win.isDestroyed()) return;
+    appendAppLog("window", `游戏窗口渲染进程异常退出，正在关闭游戏窗口：${reasonName}`);
+    gameCloseReason = `游戏窗口渲染进程异常退出（${reasonName}）`;
+    gameCloseIsError = true;
+    setTimeout(() => {
+      if (!win.isDestroyed()) {
+        try {
+          win.close();
+        } catch {
+          // ignore close failures after a renderer crash
+        }
+      }
+    }, 0);
   });
   win.on("closed", () => {
     const reason = gameCloseReason || "游戏窗口已关闭";
     const isError = Boolean(gameCloseIsError);
-    releaseGameMouseLock();
+    stopMouseLockHelper();
     appendAppLog("window", `游戏窗口已关闭：${reason}`);
     if (gameWindow === win) gameWindow = null;
     activeGameSession = null;
@@ -1347,6 +1496,7 @@ function createGameWindow(sessionEntry) {
     gameCloseIsError = false;
     if (launcherWindow && !launcherWindow.isDestroyed()) {
       sendWindowEvent(launcherWindow, "window:event", { type: "game-closed", reason, isError });
+      showLauncherWindow();
     }
   });
 
@@ -1463,6 +1613,7 @@ async function runSmokeTest(win, file) {
       "notifyGameClosed",
       "focusGameWindow",
       "setMouseLock",
+      "updateMouseLockRect",
       "requestStopGame",
       "startGame",
       "cancelStart",

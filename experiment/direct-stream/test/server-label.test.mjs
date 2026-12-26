@@ -12,9 +12,9 @@ test("server labels describe only the region and allocated line type", () => {
   assert.equal(describeServerSource("direct"), "直连线路");
   assert.equal(describeServerSource("first-line"), "首选线路");
   assert.equal(describeServerSource("isp-match"), "运营商匹配线路");
-  assert.equal(describeServerSource("isp-no-match-first-line"), "运营商未匹配首选线路");
-  assert.equal(describeServerSource("isp-bad-code-first-line"), "运营商探测异常首选线路");
-  assert.equal(describeServerSource("isp-error-first-line"), "运营商探测失败首选线路");
+  assert.equal(describeServerSource("isp-no-match-first-line"), "首选线路");
+  assert.equal(describeServerSource("isp-bad-code-first-line"), "首选线路");
+  assert.equal(describeServerSource("isp-error-first-line"), "首选线路");
   assert.equal(describeServerSource("something-else"), "已分配线路");
   assert.equal(describeServerSource(null), "已分配线路");
 

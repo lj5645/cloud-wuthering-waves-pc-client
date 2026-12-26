@@ -24,6 +24,7 @@ import {
   normalizeWheelDelta,
   normalizeWheelValue,
   resolveKeyCode,
+  updateLockedMouseState,
   updateMouseState,
   xinputEntry,
 } from "../src/browser-input.mjs";
@@ -479,6 +480,95 @@ test("computeVideoContentRect removes object-fit contain letterbox bars", () => 
     { left: 5, top: 6, width: 800, height: 600 },
   );
   assert.deepEqual(computeVideoContentRect(), { left: 0, top: 0, width: 0, height: 0 });
+});
+
+test("updateLockedMouseState splits batched raw deltas into clamped steps without losing camera movement", () => {
+  const initial = createMouseState(1920, 1080);
+  const state = updateLockedMouseState(initial, {
+    gameWidth: 1920,
+    gameHeight: 1080,
+    rectWidth: 1920,
+    rectHeight: 1080,
+    dx: 300,
+    dy: -200,
+  });
+  assert.equal(state.mouseX, 300);
+  assert.equal(state.mouseY, -200);
+  assert.equal(state.cursorX, 1260);
+  assert.equal(state.cursorY, 340);
+  assert.equal(initial.mouseX, 0);
+  assert.equal(initial.cursorX, 960);
+});
+
+test("updateLockedMouseState keeps accumulating relative camera deltas at the cursor edge", () => {
+  let state = createMouseState(1000, 500);
+  state = updateLockedMouseState(state, {
+    gameWidth: 1000,
+    gameHeight: 500,
+    rectWidth: 1000,
+    rectHeight: 500,
+    dx: 500,
+    dy: -500,
+  });
+  assert.equal(state.cursorX, 999);
+  assert.equal(state.cursorY, 0);
+  assert.equal(state.mouseX, 500);
+  assert.equal(state.mouseY, -500);
+
+  // Repeated raw batches while the clipped cursor stays at the edge must
+  // continue producing unbounded mouseX/mouseY for camera look.
+  state = updateLockedMouseState(state, {
+    gameWidth: 1000,
+    gameHeight: 500,
+    rectWidth: 1000,
+    rectHeight: 500,
+    dx: 500,
+    dy: -500,
+  });
+  assert.equal(state.cursorX, 999);
+  assert.equal(state.cursorY, 0);
+  assert.equal(state.mouseX, 1000);
+  assert.equal(state.mouseY, -1000);
+});
+
+test("updateLockedMouseState scales clamped steps by the rendered video rect", () => {
+  let state = updateLockedMouseState(createMouseState(1000, 500), {
+    gameWidth: 1000,
+    gameHeight: 500,
+    rectWidth: 500,
+    rectHeight: 250,
+    dx: 200,
+    dy: -200,
+  });
+  // Steps 127 + 73 scale by 2x to 254 + 146 = 400 virtual cursor pixels;
+  // X moves from 500 to 900 and Y clamps at the bottom edge (250 - 400 < 0).
+  assert.equal(state.cursorX, 900);
+  assert.equal(state.cursorY, 0);
+  assert.equal(state.mouseX, 200);
+  assert.equal(state.mouseY, -200);
+
+  const unchanged = updateLockedMouseState(state, {
+    gameWidth: 1000,
+    gameHeight: 500,
+    rectWidth: 500,
+    rectHeight: 250,
+    dx: 0,
+    dy: 0,
+  });
+  assert.equal(unchanged, state);
+
+  const fresh = updateLockedMouseState(null, {
+    gameWidth: 640,
+    gameHeight: 360,
+    dx: 10,
+    dy: 20,
+  });
+  assert.equal(fresh.gameWidth, 640);
+  assert.equal(fresh.gameHeight, 360);
+  assert.equal(fresh.cursorX, 330);
+  assert.equal(fresh.cursorY, 200);
+  assert.equal(fresh.mouseX, 10);
+  assert.equal(fresh.mouseY, 20);
 });
 
 test("click-seeded unlocked mapping carries into pointer-locked movement", () => {

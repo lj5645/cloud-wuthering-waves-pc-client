@@ -1,10 +1,16 @@
-// Native mouse confinement helper for the dedicated game window.
-// The renderer cannot use browser Pointer Lock for this prototype (it would
-// consume key/mouse behavior and capture the system cursor), so the Electron
+// Native mouse-capture helper for the dedicated game window.
+// The renderer cannot use browser Pointer Lock for this prototype (Esc is the
+// in-game menu key and Alt is the in-game show-cursor key), so the Electron
 // main process spawns this tiny helper and feeds it line commands on stdin:
-//   lock <hwnd-hex>   confine the cursor to the game window client area
-//   release           release the confinement (Ctrl+Alt toggle / window close)
+//   lock <hwnd-hex> [left top right bottom]
+//       confine the cursor to the game video content rect (normalized client
+//       fractions, excluding the 48px toolbar and any letterbox), center the
+//       cursor, and stream raw relative mouse deltas on stdout
+//   release           release clip/capture (Ctrl+Alt toggle / window close)
 //   quit              release and exit
+// Raw Input (WM_INPUT) keeps reporting relative lLastX/lLastY even when the
+// clipped OS cursor reaches a video-rect edge, so camera movement never stops
+// at the window/screen border. stdout lines are: delta <dx> <dy>
 // The helper also releases automatically when the window is hidden,
 // minimized, not foreground, closed, or stdin reaches EOF.
 // Built by CI with csc.exe /target:winexe (Windows 10+, .NET Framework 4.x).
@@ -32,8 +38,65 @@ static class MouseLock
         public int Y;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct MSG
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int ptX;
+        public int ptY;
+        public uint lPrivate;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WNDCLASSEX
+    {
+        public uint cbSize;
+        public uint style;
+        public IntPtr lpfnWndProc;
+        public int cbClsExtra;
+        public int cbWndExtra;
+        public IntPtr hInstance;
+        public IntPtr hIcon;
+        public IntPtr hCursor;
+        public IntPtr hbrBackground;
+        public IntPtr lpszMenuName;
+        public IntPtr lpszClassName;
+        public IntPtr hIconSm;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RAWINPUTDEVICE
+    {
+        public ushort usUsagePage;
+        public ushort usUsage;
+        public uint dwFlags;
+        public IntPtr hwndTarget;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RAWINPUTHEADER
+    {
+        public uint dwType;
+        public uint dwSize;
+        public IntPtr hDevice;
+        public IntPtr wParam;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
     const uint GA_ROOT = 2;
-    const int POLL_MS = 25;
+    const int TICK_MS = 8;
+    const uint WM_INPUT = 0x00FF;
+    const uint WM_TIMER = 0x0113;
+    const uint RID_INPUT = 0x10000003;
+    const uint RIDEV_INPUTSINK = 0x00000100;
+    const int MOUSE_MOVE_ABSOLUTE = 0x0001;
+    const long MAX_DELTA = 1000000;
 
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool ClipCursor(IntPtr rect);
@@ -62,16 +125,89 @@ static class MouseLock
     [DllImport("user32.dll")]
     static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool SetCursorPos(int x, int y);
+
     [DllImport("user32.dll")]
     static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
     [DllImport("user32.dll")]
     static extern bool SetProcessDPIAware();
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr GetModuleHandle(string moduleName);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern ushort RegisterClassEx(ref WNDCLASSEX windowClass);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateWindowEx(
+        uint exStyle,
+        string className,
+        string windowName,
+        uint style,
+        int x,
+        int y,
+        int width,
+        int height,
+        IntPtr parent,
+        IntPtr menu,
+        IntPtr instance,
+        IntPtr param);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr DefWindowProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern IntPtr SetTimer(IntPtr hwnd, IntPtr id, uint elapse, IntPtr timerFunc);
+
+    [DllImport("user32.dll")]
+    static extern bool KillTimer(IntPtr hwnd, IntPtr id);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern int GetMessage(out MSG msg, IntPtr hwnd, uint filterMin, uint filterMax);
+
+    [DllImport("user32.dll")]
+    static extern bool TranslateMessage(ref MSG msg);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr DispatchMessage(ref MSG msg);
+
+    [DllImport("user32.dll")]
+    static extern void PostQuitMessage(int exitCode);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devices, uint count, uint size);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern uint GetRawInputData(
+        IntPtr rawInput,
+        uint command,
+        IntPtr data,
+        ref uint size,
+        uint headerSize);
+
+    [DllImport("winmm.dll")]
+    static extern uint timeBeginPeriod(uint milliseconds);
+
+    [DllImport("winmm.dll")]
+    static extern uint timeEndPeriod(uint milliseconds);
+
     static readonly object Gate = new object();
     static IntPtr targetHwnd = IntPtr.Zero;
     static bool lockWanted = false;
     static bool quitRequested = false;
+    static bool captureActive = false;
+    static bool centerRequested = false;
+    static double rectLeft = 0.0;
+    static double rectTop = 0.0;
+    static double rectRight = 1.0;
+    static double rectBottom = 1.0;
+    static long pendingDx = 0;
+    static long pendingDy = 0;
+    static WndProcDelegate wndProcDelegate = null;
+    static IntPtr classNamePtr = IntPtr.Zero;
+    static IntPtr sinkWindow = IntPtr.Zero;
 
     static void EnableDpiAwareness()
     {
@@ -99,61 +235,246 @@ static class MouseLock
             if (args[0] == "--self-test") return 0;
             if (args[0] == "--help" || args[0] == "-h")
             {
-                Console.WriteLine("CloudWuwaMouseLock: stdin commands lock <hwnd-hex> | release | quit");
+                Console.WriteLine("CloudWuwaMouseLock: stdin commands lock <hwnd-hex> [left top right bottom] | release | quit; stdout delta <dx> <dy>");
                 return 0;
             }
         }
 
         EnableDpiAwareness();
-
-        Thread reader = new Thread(ReadCommands);
-        reader.IsBackground = true;
-        reader.Start();
-
-        bool applied = false;
-        RECT lastRect = new RECT();
-        bool hadRect = false;
-
+        timeBeginPeriod(1);
         try
         {
-            while (true)
+            if (!CreateSinkWindow())
             {
-                IntPtr hwnd;
-                bool want;
-                bool quit;
-                lock (Gate)
-                {
-                    hwnd = targetHwnd;
-                    want = lockWanted;
-                    quit = quitRequested;
-                }
-                if (quit) break;
+                Console.Error.WriteLine("CloudWuwaMouseLock: failed to create raw input sink");
+                return 2;
+            }
 
-                RECT rect = new RECT();
-                if (want && hwnd != IntPtr.Zero && TryComputeClientRect(hwnd, out rect))
-                {
-                    if (!applied || !hadRect || !SameRect(rect, lastRect))
-                    {
-                        ClipCursor(ref rect);
-                        applied = true;
-                        lastRect = rect;
-                        hadRect = true;
-                    }
-                }
-                else if (applied)
-                {
-                    ClipCursor(IntPtr.Zero);
-                    applied = false;
-                    hadRect = false;
-                }
-                Thread.Sleep(POLL_MS);
+            Thread reader = new Thread(ReadCommands);
+            reader.IsBackground = true;
+            reader.Start();
+
+            MSG msg;
+            int result;
+            while ((result = GetMessage(out msg, IntPtr.Zero, 0, 0)) > 0)
+            {
+                TranslateMessage(ref msg);
+                DispatchMessage(ref msg);
             }
         }
         finally
         {
             ClipCursor(IntPtr.Zero);
+            if (sinkWindow != IntPtr.Zero) KillTimer(sinkWindow, new IntPtr(1));
+            if (classNamePtr != IntPtr.Zero) Marshal.FreeHGlobal(classNamePtr);
+            timeEndPeriod(1);
         }
         return 0;
+    }
+
+    static bool CreateSinkWindow()
+    {
+        IntPtr instance = GetModuleHandle(null);
+        if (instance == IntPtr.Zero) return false;
+        classNamePtr = Marshal.StringToHGlobalUni("CloudWuwaMouseLockRawSink");
+        if (classNamePtr == IntPtr.Zero) return false;
+        wndProcDelegate = new WndProcDelegate(WndProc);
+
+        WNDCLASSEX windowClass = new WNDCLASSEX();
+        windowClass.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEX));
+        windowClass.style = 0;
+        windowClass.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProcDelegate);
+        windowClass.cbClsExtra = 0;
+        windowClass.cbWndExtra = 0;
+        windowClass.hInstance = instance;
+        windowClass.hIcon = IntPtr.Zero;
+        windowClass.hCursor = IntPtr.Zero;
+        windowClass.hbrBackground = IntPtr.Zero;
+        windowClass.lpszMenuName = IntPtr.Zero;
+        windowClass.lpszClassName = classNamePtr;
+        windowClass.hIconSm = IntPtr.Zero;
+
+        ushort atom = RegisterClassEx(ref windowClass);
+        if (atom == 0) return false;
+
+        sinkWindow = CreateWindowEx(
+            0,
+            "CloudWuwaMouseLockRawSink",
+            "CloudWuwaMouseLockRawSink",
+            0,
+            0,
+            0,
+            0,
+            0,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            instance,
+            IntPtr.Zero);
+        if (sinkWindow == IntPtr.Zero) return false;
+
+        RAWINPUTDEVICE[] devices = new RAWINPUTDEVICE[1];
+        devices[0].usUsagePage = 0x01;
+        devices[0].usUsage = 0x02;
+        devices[0].dwFlags = RIDEV_INPUTSINK;
+        devices[0].hwndTarget = sinkWindow;
+        if (!RegisterRawInputDevices(devices, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)))) return false;
+        if (SetTimer(sinkWindow, new IntPtr(1), (uint)TICK_MS, IntPtr.Zero) == IntPtr.Zero) return false;
+        return true;
+    }
+
+    static IntPtr WndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == WM_INPUT)
+        {
+            HandleRawInput(lParam);
+            return IntPtr.Zero;
+        }
+        if (msg == WM_TIMER)
+        {
+            Tick();
+            return IntPtr.Zero;
+        }
+        return DefWindowProc(hwnd, msg, wParam, lParam);
+    }
+
+    static void HandleRawInput(IntPtr rawInput)
+    {
+        lock (Gate)
+        {
+            if (!captureActive) return;
+        }
+        uint headerSize = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
+        uint size = 0;
+        GetRawInputData(rawInput, RID_INPUT, IntPtr.Zero, ref size, headerSize);
+        if (size < headerSize + 20 || size > 512) return;
+
+        IntPtr buffer = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            uint written = size;
+            uint copied = GetRawInputData(rawInput, RID_INPUT, buffer, ref written, headerSize);
+            if (copied == uint.MaxValue || copied == 0 || written < headerSize + 20) return;
+            if (Marshal.ReadInt32(buffer, 0) != 0) return; // RIM_TYPEMOUSE
+
+            int mouseOffset = (int)headerSize;
+            int flags = Marshal.ReadInt16(buffer, mouseOffset);
+            if ((flags & MOUSE_MOVE_ABSOLUTE) != 0) return;
+            int dx = Marshal.ReadInt32(buffer, mouseOffset + 12);
+            int dy = Marshal.ReadInt32(buffer, mouseOffset + 16);
+            if (dx == 0 && dy == 0) return;
+
+            lock (Gate)
+            {
+                if (!captureActive) return;
+                pendingDx += dx;
+                pendingDy += dy;
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    static void Tick()
+    {
+        IntPtr hwnd;
+        bool want;
+        bool quit;
+        bool recenter;
+        double left;
+        double top;
+        double right;
+        double bottom;
+        lock (Gate)
+        {
+            hwnd = targetHwnd;
+            want = lockWanted;
+            quit = quitRequested;
+            recenter = centerRequested;
+            centerRequested = false;
+            left = rectLeft;
+            top = rectTop;
+            right = rectRight;
+            bottom = rectBottom;
+        }
+        if (quit)
+        {
+            lock (Gate)
+            {
+                captureActive = false;
+                pendingDx = 0;
+                pendingDy = 0;
+            }
+            ClipCursor(IntPtr.Zero);
+            PostQuitMessage(0);
+            return;
+        }
+
+        RECT rect = new RECT();
+        if (want && hwnd != IntPtr.Zero && TryComputeVideoRect(hwnd, left, top, right, bottom, out rect))
+        {
+            if (!applied || !hadRect || !SameRect(rect, lastRect))
+            {
+                ClipCursor(ref rect);
+                applied = true;
+                lastRect = rect;
+                hadRect = true;
+                CenterCursor(rect);
+            }
+            else if (recenter)
+            {
+                CenterCursor(rect);
+            }
+
+            long dx = 0;
+            long dy = 0;
+            lock (Gate)
+            {
+                captureActive = true;
+                dx = pendingDx;
+                dy = pendingDy;
+                pendingDx = 0;
+                pendingDy = 0;
+            }
+            if (dx != 0 || dy != 0)
+            {
+                if (dx > MAX_DELTA) dx = MAX_DELTA;
+                else if (dx < -MAX_DELTA) dx = -MAX_DELTA;
+                if (dy > MAX_DELTA) dy = MAX_DELTA;
+                else if (dy < -MAX_DELTA) dy = -MAX_DELTA;
+                Console.Out.WriteLine(
+                    "delta " + dx.ToString(CultureInfo.InvariantCulture) + " " + dy.ToString(CultureInfo.InvariantCulture));
+                Console.Out.Flush();
+            }
+        }
+        else
+        {
+            lock (Gate)
+            {
+                captureActive = false;
+                centerRequested = false;
+                pendingDx = 0;
+                pendingDy = 0;
+            }
+            if (applied)
+            {
+                ClipCursor(IntPtr.Zero);
+                applied = false;
+                hadRect = false;
+            }
+        }
+    }
+
+    static bool applied = false;
+    static bool hadRect = false;
+    static RECT lastRect = new RECT();
+
+    static void CenterCursor(RECT rect)
+    {
+        int centerX = rect.Left + (rect.Right - rect.Left) / 2;
+        int centerY = rect.Top + (rect.Bottom - rect.Top) / 2;
+        SetCursorPos(centerX, centerY);
     }
 
     static void ReadCommands()
@@ -174,6 +495,7 @@ static class MouseLock
         {
             lockWanted = false;
             targetHwnd = IntPtr.Zero;
+            captureActive = false;
             quitRequested = true;
         }
     }
@@ -190,6 +512,7 @@ static class MouseLock
             {
                 lockWanted = false;
                 targetHwnd = IntPtr.Zero;
+                captureActive = false;
                 quitRequested = true;
             }
             return;
@@ -200,6 +523,10 @@ static class MouseLock
             {
                 lockWanted = false;
                 targetHwnd = IntPtr.Zero;
+                captureActive = false;
+                centerRequested = false;
+                pendingDx = 0;
+                pendingDy = 0;
             }
             return;
         }
@@ -209,12 +536,63 @@ static class MouseLock
             if (!ulong.TryParse(parts[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value)) return;
             IntPtr hwnd = new IntPtr(unchecked((long)value));
             if (hwnd == IntPtr.Zero) return;
+
+            double left = 0.0;
+            double top = 0.0;
+            double right = 1.0;
+            double bottom = 1.0;
+            if (parts.Length >= 6)
+            {
+                double parsedLeft;
+                double parsedTop;
+                double parsedRight;
+                double parsedBottom;
+                if (TryParseRatio(parts[2], out parsedLeft) &&
+                    TryParseRatio(parts[3], out parsedTop) &&
+                    TryParseRatio(parts[4], out parsedRight) &&
+                    TryParseRatio(parts[5], out parsedBottom))
+                {
+                    parsedLeft = Clamp01(parsedLeft);
+                    parsedTop = Clamp01(parsedTop);
+                    parsedRight = Clamp01(parsedRight);
+                    parsedBottom = Clamp01(parsedBottom);
+                    if (parsedRight - parsedLeft >= 0.01 && parsedBottom - parsedTop >= 0.01)
+                    {
+                        left = parsedLeft;
+                        top = parsedTop;
+                        right = parsedRight;
+                        bottom = parsedBottom;
+                    }
+                }
+            }
+
             lock (Gate)
             {
+                if (targetHwnd != hwnd) captureActive = false;
                 targetHwnd = hwnd;
                 lockWanted = true;
+                rectLeft = left;
+                rectTop = top;
+                rectRight = right;
+                rectBottom = bottom;
+                centerRequested = true;
+                pendingDx = 0;
+                pendingDy = 0;
             }
         }
+    }
+
+    static bool TryParseRatio(string text, out double value)
+    {
+        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value)) return false;
+        return !double.IsNaN(value) && !double.IsInfinity(value);
+    }
+
+    static double Clamp01(double value)
+    {
+        if (value < 0.0) return 0.0;
+        if (value > 1.0) return 1.0;
+        return value;
     }
 
     static bool SameRect(RECT a, RECT b)
@@ -222,7 +600,13 @@ static class MouseLock
         return a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
     }
 
-    static bool TryComputeClientRect(IntPtr hwnd, out RECT clip)
+    static bool TryComputeVideoRect(
+        IntPtr hwnd,
+        double leftRatio,
+        double topRatio,
+        double rightRatio,
+        double bottomRatio,
+        out RECT clip)
     {
         clip = new RECT();
         try
@@ -245,11 +629,33 @@ static class MouseLock
             origin.Y = 0;
             if (!ClientToScreen(hwnd, ref origin)) return false;
 
-            clip.Left = origin.X;
-            clip.Top = origin.Y;
-            clip.Right = origin.X + width;
-            clip.Bottom = origin.Y + height;
-            return clip.Right > clip.Left && clip.Bottom > clip.Top;
+            double left = Clamp01(leftRatio);
+            double top = Clamp01(topRatio);
+            double right = Clamp01(rightRatio);
+            double bottom = Clamp01(bottomRatio);
+            if (right - left < 0.01 || bottom - top < 0.01) return false;
+
+            int clientLeft = origin.X;
+            int clientTop = origin.Y;
+            int clientRight = origin.X + width;
+            int clientBottom = origin.Y + height;
+
+            int clipLeft = origin.X + (int)Math.Round(width * left);
+            int clipTop = origin.Y + (int)Math.Round(height * top);
+            int clipRight = origin.X + (int)Math.Round(width * right);
+            int clipBottom = origin.Y + (int)Math.Round(height * bottom);
+
+            if (clipLeft < clientLeft) clipLeft = clientLeft;
+            if (clipTop < clientTop) clipTop = clientTop;
+            if (clipRight > clientRight) clipRight = clientRight;
+            if (clipBottom > clientBottom) clipBottom = clientBottom;
+            if (clipRight - clipLeft < 2 || clipBottom - clipTop < 2) return false;
+
+            clip.Left = clipLeft;
+            clip.Top = clipTop;
+            clip.Right = clipRight;
+            clip.Bottom = clipBottom;
+            return true;
         }
         catch
         {

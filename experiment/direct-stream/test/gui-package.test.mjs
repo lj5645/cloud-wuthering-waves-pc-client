@@ -136,6 +136,7 @@ test("preload invoke/event channels are handled by the main process", () => {
     "game:get-bootstrap",
     "game:report-status",
     "game:set-mouse-lock",
+    "game:update-mouse-lock-rect",
     "game:focus-window",
     "game:request-stop",
     "game:cancel-start",
@@ -145,9 +146,10 @@ test("preload invoke/event channels are handled by the main process", () => {
   }
   assert.ok(handledOn.has("game:notify-closed"));
   assert.match(preload, /setMouseLock: \(payload\) => invoke\("game:set-mouse-lock", payload\)/);
+  assert.match(preload, /updateMouseLockRect: \(payload\) => invoke\("game:update-mouse-lock-rect", payload\)/);
 });
 
-test("runtime logs persist under data/logs/app.log and are visible in the stage overlay", () => {
+test("runtime logs persist under data/logs/app.log without any on-screen log UI", () => {
   const main = read("gui/main.mjs");
   const preload = read("gui/preload.cjs");
   const renderer = read("gui/renderer.mjs");
@@ -169,18 +171,30 @@ test("runtime logs persist under data/logs/app.log and are visible in the stage 
   assert.match(main, /logFileOk:/);
   assert.match(main, /webrtcProbe:/);
   assert.match(preload, /log:\s*\(line\)\s*=>\s*ipcRenderer\.send\("app:log"/);
+  assert.match(renderer, /function logLine\(text\)/);
   assert.match(renderer, /api\.log\(line\)/);
   assert.match(renderer, /formatSdpSummary/);
   assert.match(renderer, /formatStatsSummary/);
-  assert.match(renderer, /setStageLogOpen/);
-  assert.match(renderer, /btnOverlayLog/);
-  assert.match(renderer, /btnStageLog/);
-  assert.match(html, /id="stageLogPanel"/);
-  assert.match(html, /id="stageLogOutput"/);
-  assert.match(html, /id="btnOverlayLog"/);
-  assert.match(html, /id="btnStageLog"/);
+  assert.doesNotMatch(renderer, /logLines|renderLogViews|setStageLogOpen|isStageLogDrawerOpen/);
+  assert.doesNotMatch(
+    renderer,
+    /btnClearLog|btnOverlayLog|btnStageLog|btnCloseStageLog|stageLogPanel|stageLogOutput|logOutput/,
+  );
   assert.match(html, /<video id="gameVideo"[^>]*autoplay muted playsinline/);
-  assert.match(css, /\.stage-log-panel\s*\{/);
+  assert.match(html, /data\\logs\\app\.log/);
+  for (const id of [
+    "btnFullscreen",
+    "logOutput",
+    "btnClearLog",
+    "btnOverlayLog",
+    "btnStageLog",
+    "btnCloseStageLog",
+    "stageLogPanel",
+    "stageLogOutput",
+  ]) {
+    assert.doesNotMatch(html, new RegExp(`id="${id}"`), `obsolete on-screen UI #${id} must be removed`);
+  }
+  assert.doesNotMatch(css, /\.stage-log-panel|\.stage-log-head|\.stage-log-output|\.log-output|\.log-card/);
   assert.match(css, /\.overlay-actions\s*\{/);
 });
 
@@ -255,8 +269,10 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   assert.ok(!/requestPointerLock|exitPointerLock|pointerLock/i.test(inputSection));
   assert.match(inputSection, /canSendGameInput\(rt\)/);
   assert.match(inputSection, /sendInputEntries\(/);
-  assert.match(inputSection, /if \(event\.key === "F11"\)/);
+  assert.match(inputSection, /if \(isGameRole && event\.key === "F11"\)/);
+  assert.match(inputSection, /if \(isGameRole && event\.key === "F11"\) return;/);
   assert.match(inputSection, /toggleFullscreen\(\)/);
+  assert.match(renderer, /async function toggleFullscreen\(\) \{\s*if \(!isGameRole \|\| !api\) return;/);
   assert.doesNotMatch(inputSection, /event\.(?:altKey|ctrlKey|metaKey)/);
   assert.doesNotMatch(inputSection, /Escape|event\.key === "Alt"|event\.code === "Escape"/);
   assert.match(renderer, /function modifierKeyId\(event\)/);
@@ -274,7 +290,7 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   const hintIndex = html.indexOf('id="inputHint"');
   assert.ok(hintIndex > toolbarStart, "input hint must live in the bottom toolbar, not the video overlay");
   assert.ok(!html.slice(html.indexOf('id="videoStage"'), toolbarStart).includes('id="inputHint"'));
-  assert.match(html, /id="inputHint"[\s\S]*?默认锁定鼠标（Ctrl\+Alt 释放\/重新锁定）[\s\S]*?Esc\/Alt 原样发送给游戏[\s\S]*?F11 全屏/);
+  assert.match(html, /id="inputHint"[\s\S]*?鼠标已居中锁定在画面内（Ctrl\+Alt 释放\/重新锁定）[\s\S]*?Esc\/Alt 原样发送给游戏[\s\S]*?F11 全屏/);
   assert.match(css, /\.stage-toolbar\s*\{[\s\S]*?flex:\s*0 0 48px;[\s\S]*?height:\s*48px;/);
   assert.match(css, /\.input-hint\s*\{[\s\S]*?flex:\s*0 1 auto;/);
 });
@@ -478,9 +494,11 @@ test("launcher and dedicated game window are isolated, role-scoped and size to t
     "btnStopLauncherGame",
     "btnStopGame",
     "btnStageFullscreen",
-    "btnStageLog",
   ]) {
     assert.match(html, new RegExp(`id="${id}"`), `missing #${id}`);
+  }
+  for (const id of ["btnStageLog", "btnOverlayLog", "btnFullscreen", "stageLogPanel", "logOutput"]) {
+    assert.doesNotMatch(html, new RegExp(`id="${id}"`), `obsolete UI #${id} must be removed`);
   }
   assert.match(css, /body\[data-role="game"\] #loginPanel/);
   assert.match(css, /body\[data-role="game"\] #launcherPanel/);
@@ -491,7 +509,44 @@ test("launcher and dedicated game window are isolated, role-scoped and size to t
   assert.match(main, /function normalizeGameOptions\(/);
 });
 
-test("game mouse confinement uses native ClipCursor helper with default lock and Ctrl+Alt toggle", () => {
+test("launcher auto-hides while the game window runs and returns when it exits; fullscreen is game-only", () => {
+  const main = read("gui/main.mjs");
+  const renderer = read("gui/renderer.mjs");
+  const html = read("gui/index.html");
+
+  const launcherCreate = main.slice(
+    main.indexOf("function createLauncherWindow()"),
+    main.indexOf("function pickDisplayForGameWindow()"),
+  );
+  const gameCreate = main.slice(
+    main.indexOf("function createGameWindow("),
+    main.indexOf("// Smoke test (offline UI/preload check used by CI)"),
+  );
+  assert.ok(launcherCreate.length > 500);
+  assert.ok(gameCreate.length > 1000);
+
+  assert.match(main, /function hideLauncherForGame\(\)/);
+  assert.match(main, /function showLauncherWindow\(\)/);
+  assert.match(launcherCreate, /win\.once\("ready-to-show", \(\) => \{[\s\S]*?win\.show\(\);/);
+  assert.ok(!launcherCreate.includes("attachFullscreenEvents"), "launcher must not attach fullscreen listeners");
+  assert.ok(!launcherCreate.includes("window:set-fullscreen"));
+  assert.match(gameCreate, /win\.once\("ready-to-show", \(\) => \{\s*if \(win\.isDestroyed\(\)\) return;\s*hideLauncherForGame\(\);\s*win\.show\(\);\s*win\.focus\(\);\s*\}\);/);
+  assert.match(gameCreate, /win\.on\("closed", \(\) => \{[\s\S]*?sendWindowEvent\(launcherWindow, "window:event", \{ type: "game-closed", reason, isError \}\);\s*showLauncherWindow\(\);/);
+  assert.match(gameCreate, /win\.webContents\.on\("render-process-gone",[\s\S]*?gameCloseReason = `游戏窗口渲染进程异常退出（\$\{reasonName\}）`;[\s\S]*?gameCloseIsError = true;[\s\S]*?win\.close\(\);/);
+  assert.match(gameCreate, /stopMouseLockHelper\(\);/);
+  assert.match(main, /attachFullscreenEvents\(win\);/);
+  assert.match(main, /ipcMain\.handle\("window:set-fullscreen", \(event, payload\) => \{\s*if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);/);
+  assert.match(
+    renderer,
+    /function handleWindowEvent\(payload\) \{[\s\S]*?if \(payload\.type === "fullscreen"\) \{\s*if \(!isGameRole\) return;/,
+  );
+  assert.match(renderer, /async function toggleFullscreen\(\) \{\s*if \(!isGameRole \|\| !api\) return;/);
+  assert.match(renderer, /function updateFullscreenUi\(\) \{\s*if \(!isGameRole \|\| !ui\.btnStageFullscreen\) return;/);
+  assert.match(renderer, /if \(isGameRole && event\.key === "F11"\)/);
+  assert.doesNotMatch(html, /id="btnFullscreen"/);
+});
+
+test("game mouse confinement uses raw input centered in the video content rect with Ctrl+Alt toggle", () => {
   const main = read("gui/main.mjs");
   const renderer = read("gui/renderer.mjs");
   const preload = read("gui/preload.cjs");
@@ -502,24 +557,53 @@ test("game mouse confinement uses native ClipCursor helper with default lock and
 
   assert.match(main, /path\.join\(process\.resourcesPath, "native", "CloudWuwaMouseLock\.exe"\)/);
   assert.match(main, /function startMouseLockHelper\(\)/);
-  assert.match(main, /stdio:\s*\["pipe", "ignore", "ignore"\]/);
-  assert.match(main, /writeMouseLockCommand\(child,\s*`lock \$\{hwnd\}`\)/);
-  assert.match(main, /child\.stdin\.write\("release\\n"\)/);
-  assert.match(main, /function applyGameMouseLock\(locked\)/);
-  assert.match(main, /ipcMain\.handle\("game:set-mouse-lock"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\)/);
+  assert.match(main, /stdio:\s*\["pipe", "pipe", "ignore"\]/);
+  assert.match(main, /function handleMouseLockHelperOutput\(child, rawLine\)/);
+  assert.match(main, /parts\[0\] !== "delta"/);
+  assert.match(main, /sendWindowEvent\(gameWindow, "window:event", \{ type: "mouse-delta", dx, dy \}\)/);
+  assert.match(main, /function normalizeMouseLockRect\(rect\)/);
+  assert.match(main, /function formatMouseLockRect\(rect\)/);
+  assert.match(main, /function formatMouseLockRequest\(hwndHex, rect\)/);
+  assert.match(main, /writeMouseLockCommand\(child, formatMouseLockRequest\(hwnd, normalizedRect\)\)/);
+  assert.match(main, /function applyGameMouseLock\(locked, rect\)/);
+  assert.match(main, /ipcMain\.handle\("game:set-mouse-lock"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);[\s\S]*?applyGameMouseLock\(Boolean\(payload\?\.locked\), payload\?\.rect\)/);
+  assert.match(main, /ipcMain\.handle\("game:update-mouse-lock-rect"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);[\s\S]*?writeMouseLockCommand\(child, formatMouseLockRequest\(mouseLockHwndHex, rect\)\)/);
   assert.match(main, /mouseLockHelper: mouseLockHelperOk/);
   assert.match(preload, /setMouseLock: \(payload\) => invoke\("game:set-mouse-lock", payload\)/);
+  assert.match(preload, /updateMouseLockRect: \(payload\) => invoke\("game:update-mouse-lock-rect", payload\)/);
 
   assert.match(helper, /\[DllImport\("user32\.dll", SetLastError = true\)\]\s*static extern bool ClipCursor\(ref RECT rect\);/);
   assert.match(helper, /ClipCursor\(ref rect\);/);
   assert.match(helper, /ClipCursor\(IntPtr\.Zero\);/);
   assert.match(helper, /GetForegroundWindow\(\)/);
+  assert.match(helper, /RegisterRawInputDevices/);
+  assert.match(helper, /RIDEV_INPUTSINK/);
+  assert.match(helper, /WM_INPUT/);
+  assert.match(helper, /GetRawInputData/);
+  assert.match(helper, /HandleRawInput/);
+  assert.match(helper, /SetCursorPos/);
+  assert.match(helper, /CenterCursor\(RECT rect\)/);
+  assert.match(helper, /SetCursorPos\(centerX, centerY\);/);
+  assert.match(helper, /SetTimer\(sinkWindow, new IntPtr\(1\), \(uint\)TICK_MS, IntPtr\.Zero\)/);
+  assert.match(helper, /"delta " \+ dx\.ToString\(CultureInfo\.InvariantCulture\)/);
+  assert.match(helper, /TryComputeVideoRect/);
   assert.match(helper, /if \(args\[0\] == "--self-test"\) return 0;/);
-  assert.ok(!/SetCursorPos|mouse_event|SendInput/i.test(helper));
+  assert.doesNotMatch(helper, /mouse_event|SendInput/i);
 
   assert.match(renderer, /void setMouseLockState\(true, \{ reason: "启动游戏默认锁定" \}\);/);
   assert.match(renderer, /function setMouseLockState\(locked,/);
-  assert.match(renderer, /api\.setMouseLock\(\{ locked: targetLocked \}\)/);
+  assert.match(renderer, /api\.setMouseLock\(\{ locked: targetLocked, rect: lockRect \}\)/);
+  assert.match(renderer, /function currentMouseLockRectPayload\(\)/);
+  assert.match(renderer, /function scheduleMouseLockRectSync\(\)/);
+  assert.match(renderer, /api\.updateMouseLockRect\(\{ rect \}\)/);
+  assert.match(renderer, /window\.addEventListener\("resize", scheduleMouseLockRectSync\)/);
+  assert.match(renderer, /scheduleMouseLockRectSync\(\);/);
+  assert.match(renderer, /function isRelativeMouseMode\(rt\)[\s\S]*?state\.mouseLocked && rt && rt\.cursorStatus !== "show"/);
+  assert.match(renderer, /function handleRawMouseDelta\(payload\)/);
+  assert.match(renderer, /handleRawMouseDelta\(payload\)/);
+  assert.match(renderer, /updateLockedMouseState\(rt\.mouseState, \{/);
+  assert.match(renderer, /function onMouseMove\(event\)[\s\S]*?if \(isRelativeMouseMode\(rt\)\) return;/);
+  assert.match(renderer, /if \(!isRelativeMouseMode\(rt\)\) updateMouseFromEvent\(rt, event\);/);
   assert.match(renderer, /function toggleMouseLockFromChord\(\)/);
   assert.match(renderer, /const next = !state\.mouseLocked;/);
   assert.match(renderer, /if \(payload\.type === "mouse-lock" && payload\.locked === false\)/);

@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld("wuwaDirect", {
   notifyGameClosed: (payload) => ipcRenderer.send("game:notify-closed", payload),
   focusGameWindow: () => invoke("game:focus-window"),
   setMouseLock: (payload) => invoke("game:set-mouse-lock", payload),
+  updateMouseLockRect: (payload) => invoke("game:update-mouse-lock-rect", payload),
   requestStopGame: (payload) => invoke("game:request-stop", payload),
   startGame: (payload) => invoke("game:start", payload),
   cancelStart: () => invoke("game:cancel-start"),
