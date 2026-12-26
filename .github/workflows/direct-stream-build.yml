@@ -42,6 +42,24 @@ jobs:
       - name: Download Electron runtime
         run: node node_modules/electron/install.js
 
+      - name: Compile native mouse-lock helper
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc" }
+          New-Item -ItemType Directory -Force -Path build\native | Out-Null
+          & $csc /nologo /optimize+ /codepage:65001 /target:winexe /out:build\native\CloudWuwaMouseLock.exe native\MouseLock.cs
+          if ($LASTEXITCODE -ne 0) { throw "csc mouse lock helper failed: exit=$LASTEXITCODE" }
+          $helper = Join-Path (Get-Location) 'build\native\CloudWuwaMouseLock.exe'
+          if (-not (Test-Path $helper)) { throw "Mouse lock helper missing: $helper" }
+          $probe = Start-Process -FilePath $helper -ArgumentList '--self-test' -PassThru -WindowStyle Hidden
+          if (-not $probe.WaitForExit(10000)) {
+            try { $probe.Kill() } catch {}
+            throw "Mouse lock helper --self-test timed out"
+          }
+          if ($probe.ExitCode -ne 0) { throw "Mouse lock helper --self-test failed: exit=$($probe.ExitCode)" }
+
       - name: Unit tests (offline, Windows)
         run: npm test
 
@@ -65,7 +83,7 @@ jobs:
           $res = $raw | ConvertFrom-Json
           if ($code -ne 0) { throw "Electron smoke exit code $code" }
           if (-not $res.ok) { throw "Electron smoke result ok=false" }
-          foreach ($name in @('protocol','ready','uiReady','title','preloadApi','noNodeGlobals','state','appVersion','launcherRole','bootstrapGated','sessionShape','noSecretInSummary','dataDirOk','logFileOk','webrtc')) {
+          foreach ($name in @('protocol','ready','uiReady','title','preloadApi','noNodeGlobals','state','appVersion','launcherRole','bootstrapGated','sessionShape','noSecretInSummary','dataDirOk','logFileOk','mouseLockHelper','webrtc')) {
             if (-not $res.checks.$name) { throw "Electron smoke check failed: $name" }
           }
           $expectedData = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path 'data'))
@@ -102,6 +120,9 @@ jobs:
           if (-not ($entries | Where-Object { $_ -eq 'resources/app.asar' -or $_ -like '*/resources/app.asar' })) {
             throw "resources/app.asar not found in GUI zip"
           }
+          if (-not ($entries | Where-Object { $_ -eq 'resources/native/CloudWuwaMouseLock.exe' -or $_ -like '*/resources/native/CloudWuwaMouseLock.exe' })) {
+            throw "resources/native/CloudWuwaMouseLock.exe not found in GUI zip"
+          }
           Write-Host "GUI zip: $zipPath ($((Get-Item $zipPath).Length) bytes)"
           "GUI_ZIP=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "STREAM_VER=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -126,7 +147,7 @@ jobs:
           $res = $raw | ConvertFrom-Json
           if ($code -ne 0) { throw "Packaged GUI smoke exit code $code" }
           if (-not $res.ok) { throw "Packaged GUI smoke result ok=false" }
-          foreach ($name in @('protocol','ready','uiReady','title','preloadApi','noNodeGlobals','state','appVersion','launcherRole','bootstrapGated','sessionShape','noSecretInSummary','dataDirOk','logFileOk','webrtc')) {
+          foreach ($name in @('protocol','ready','uiReady','title','preloadApi','noNodeGlobals','state','appVersion','launcherRole','bootstrapGated','sessionShape','noSecretInSummary','dataDirOk','logFileOk','mouseLockHelper','webrtc')) {
             if (-not $res.checks.$name) { throw "Packaged GUI smoke check failed: $name" }
           }
           $expectedData = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path 'dist\win-unpacked\data'))
@@ -306,8 +327,8 @@ jobs:
             "- $cliZip — legacy command-line diagnostics zip (CloudWuwaDirect.exe launcher + bundled node.exe + werift + ffmpeg/ffplay).",
             "- MD5SUMS.txt",
             "",
-            "GUI usage: extract to a writable folder and double-click CloudWuwaDirect.exe. The launcher window handles the compact official-style login card, imported sessions, wallet duration and start settings. Click 开始游戏 and the launcher starts the cloud session, then automatically opens a dedicated game window sized to the selected resolution (physical pixels converted by display DPI, aspect ratio preserved, clamped to the display work area). The game window sends Esc (in-game menu) and Alt (in-game show cursor) straight to the game; F11 toggles fullscreen. No Pointer Lock is used. Keyboard and mouse only; no gamepad.",
-            "Runtime logs are visible in the game window via 查看运行日志 / 运行日志 (and the launcher log card) and saved (sanitized) to data\\logs\\app.log beside the exe. 0.3.6 keeps the 0.3.5 official host message layer (LocalIm -> ChannelType -> PackedData, intercept_app, DataToGameWithKey replies for OnCloudGameLogin / OnCloudGameLoginPreLaunch / OnGamePadDeviceChange, BusinessData parsing with confirm and raw fallback, PipeState=1 / SendResolutionByClient prelaunch triggers, first-frame bitrate/FPS/resolution settings, OnCursorData cursor handling) and splits launcher vs game windows with main-process role-gated bootstrap/login bridge IPC. The split-window layout, resolution sizing, Esc/Alt forwarding and redesigned compact login UI are NOT yet verified with a real account in CI or locally; share data\\logs\\app.log if anything fails (never share session.json, tokens, phone numbers or verification codes).",
+            "GUI usage: extract to a writable folder and double-click CloudWuwaDirect.exe. The launcher window handles the compact official-style login card, imported sessions, wallet duration and start settings. Click 开始游戏 and the launcher starts the cloud session, then automatically opens a dedicated game window sized to the launcher-selected resolution (video area in DIP by display scale, with a fixed 48px bottom toolbar outside that calculation; larger targets scale down preserving aspect ratio inside the work area). The mouse is confined to the game window by default through a native ClipCursor helper; Ctrl+Alt releases it so the cursor can leave, and pressing Ctrl+Alt again re-locks it. Esc (in-game menu) and Alt (in-game show cursor) are forwarded unchanged to the game; only F11 toggles fullscreen. No Pointer Lock is used. Keyboard and mouse only; no gamepad.",
+            "Runtime logs are visible in the game window via 查看运行日志 / 运行日志 (and the launcher log card) and saved (sanitized) to data\\logs\\app.log beside the exe. 0.3.7 moves the hint line out of the video overlay into the bottom toolbar, confines the mouse by default with Ctrl+Alt toggle, forwards the launcher resolution/fps/bitrate settings on every game-facing protocol path (SDPInfo, prelaunch login, SetGameResolution, first-frame settings and input coordinate mapping), hides server IP/port from every UI/log/progress message (region and line label only; addresses remain internal for signaling and answer candidate rewriting), and keeps the 0.3.5/0.3.6 official host message layer and split launcher/game windows. The native mouse lock, Ctrl+Alt chord, launcher-resolution delivery/window sizing, address redaction and toolbar placement are NOT yet verified with a real account in CI or locally; share data\\logs\\app.log if anything fails (never share session.json, tokens, phone numbers or verification codes).",
             "All local data (session.json, settings/localStorage, cache, logs) is stored in the data folder beside the main exe, not under %USERPROFILE% / %APPDATA%. An old session in %USERPROFILE%\\.cloud-wuwa-direct\\session.json is no longer auto-read; import it once via the GUI if needed.",
             "",
             "CommonStartGame bizData is sent as a JSON string since 0.2.2; if HTTP 400 persists, share the sanitized response snippet shown in the GUI error banner/log.",

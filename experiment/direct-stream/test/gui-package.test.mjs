@@ -31,6 +31,12 @@ test("package.json version and electron-builder settings match the GUI app", () 
   assert.equal(pkg.build.win.icon, "build/icon.ico");
   assert.equal(pkg.build.artifactName, "cloud-wuwa-direct-${version}-win-${arch}.${ext}");
   assert.equal(pkg.build.win.target[0].target, "zip");
+  assert.deepEqual(pkg.build.extraResources, [
+    {
+      from: "build/native/CloudWuwaMouseLock.exe",
+      to: "native/CloudWuwaMouseLock.exe",
+    },
+  ]);
   assert.ok(pkg.build.files.includes("gui/**/*"));
   assert.ok(pkg.build.files.includes("src/**/*"));
 });
@@ -52,6 +58,8 @@ test("GUI files, icons and imports are present", () => {
     "src/diagnostics.mjs",
     "src/log-sanitize.mjs",
     "src/window-layout.mjs",
+    "src/server-label.mjs",
+    "native/MouseLock.cs",
   ]) {
     assert.ok(exists(file), `missing ${file}`);
   }
@@ -65,6 +73,9 @@ test("GUI files, icons and imports are present", () => {
   assert.match(main, /wuwa:\/\/app\/gui\/index\.html/);
   assert.match(main, /from "\.\.\/src\/window-layout\.mjs"/);
   assert.match(main, /computeGameWindowLayout/);
+  assert.match(main, /GAME_STAGE_TOOLBAR_HEIGHT/);
+  assert.match(main, /from "\.\.\/src\/server-label\.mjs"/);
+  assert.match(main, /CloudWuwaMouseLock\.exe/);
 });
 
 test("data directory is stored beside the main program, not under the user profile", () => {
@@ -124,6 +135,7 @@ test("preload invoke/event channels are handled by the main process", () => {
   for (const channel of [
     "game:get-bootstrap",
     "game:report-status",
+    "game:set-mouse-lock",
     "game:focus-window",
     "game:request-stop",
     "game:cancel-start",
@@ -132,6 +144,7 @@ test("preload invoke/event channels are handled by the main process", () => {
     assert.ok(handled.has(channel), `main must handle ${channel}`);
   }
   assert.ok(handledOn.has("game:notify-closed"));
+  assert.match(preload, /setMouseLock: \(payload\) => invoke\("game:set-mouse-lock", payload\)/);
 });
 
 test("runtime logs persist under data/logs/app.log and are visible in the stage overlay", () => {
@@ -232,7 +245,8 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   assert.match(input, /export function computeVideoContentRect/);
   assert.match(html, /id="gameVideo"/);
   // Input handlers are gated on playing/DataChannel, not on Pointer Lock.
-  // F11 is the only host shortcut; Escape/Alt are forwarded as CtrlMsg keys.
+  // F11 is the only host shortcut; Escape/Alt are forwarded as CtrlMsg keys,
+  // while Ctrl+Alt is the deliberate native mouse-lock toggle chord.
   const inputSection = renderer.slice(
     renderer.indexOf("function onKeyDown(event)"),
     renderer.indexOf("function onMouseMove(event)"),
@@ -243,12 +257,26 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   assert.match(inputSection, /sendInputEntries\(/);
   assert.match(inputSection, /if \(event\.key === "F11"\)/);
   assert.match(inputSection, /toggleFullscreen\(\)/);
-  assert.doesNotMatch(inputSection, /Escape|AltLeft|AltRight|event\.(?:altKey|ctrlKey|metaKey)/);
+  assert.doesNotMatch(inputSection, /event\.(?:altKey|ctrlKey|metaKey)/);
+  assert.doesNotMatch(inputSection, /Escape|event\.key === "Alt"|event\.code === "Escape"/);
+  assert.match(renderer, /function modifierKeyId\(event\)/);
+  assert.match(renderer, /function chordModifiersHeld\(\)/);
+  assert.match(inputSection, /if \(chordModifiersHeld\(\)\)/);
+  assert.match(inputSection, /toggleMouseLockFromChord\(\)/);
+  assert.match(renderer, /function toggleMouseLockFromChord\(\)[\s\S]*?releaseAllInputs\(rt\)/);
   assert.match(renderer, /Esc\/Alt 原样发送给游戏/);
   assert.match(input, /Escape:\s*27,/);
   assert.match(input, /if \(code === "AltLeft"\) return 164;/);
   assert.match(input, /if \(code === "AltRight"\) return 165;/);
-  assert.match(html, /Esc\/Alt 直接发送给游戏/);
+  assert.match(html, /Esc\/Alt 原样发送给游戏/);
+  const toolbarStart = html.indexOf('<div class="stage-toolbar">');
+  assert.ok(toolbarStart > 0);
+  const hintIndex = html.indexOf('id="inputHint"');
+  assert.ok(hintIndex > toolbarStart, "input hint must live in the bottom toolbar, not the video overlay");
+  assert.ok(!html.slice(html.indexOf('id="videoStage"'), toolbarStart).includes('id="inputHint"'));
+  assert.match(html, /id="inputHint"[\s\S]*?默认锁定鼠标（Ctrl\+Alt 释放\/重新锁定）[\s\S]*?Esc\/Alt 原样发送给游戏[\s\S]*?F11 全屏/);
+  assert.match(css, /\.stage-toolbar\s*\{[\s\S]*?flex:\s*0 0 48px;[\s\S]*?height:\s*48px;/);
+  assert.match(css, /\.input-hint\s*\{[\s\S]*?flex:\s*0 1 auto;/);
 });
 
 test("host game login bridge is gated by main, persistent, and never logs credentials", () => {
@@ -299,7 +327,8 @@ test("renderer implements official host login replies, game app-data and first-f
   assert.match(renderer, /queueLoginBridgeReply\(rt, "prelaunch"\)/);
   assert.match(renderer, /sendGameResolutionSetting\(rt, "pipe"\)/);
   assert.match(renderer, /case "client_resolution"/);
-  assert.match(renderer, /queueLoginBridgeReply\(rt, "prelaunch", \{ screenResolution \}\)/);
+  assert.match(renderer, /queueLoginBridgeReply\(rt, "prelaunch"\)/);
+  assert.doesNotMatch(renderer, /queueLoginBridgeReply\(rt, "prelaunch", \{/);
   assert.match(renderer, /case "game_state"/);
   assert.match(renderer, /function applyFirstFrameSettings/);
   assert.match(renderer, /buildResetVideoBitrateCmdBytes\(gear\.upperLimit\)/);
@@ -308,9 +337,16 @@ test("renderer implements official host login replies, game app-data and first-f
   assert.match(renderer, /buildSetGameResolutionCmdBytes\(physical\.width, physical\.height\)/);
   assert.match(renderer, /sendGameResolutionSetting\(rt, "repeat"\)/);
   assert.match(renderer, /}, 3000\);/);
-  assert.match(renderer, /function getGameVideoResolution/);
-  assert.match(renderer, /Number\(ui\.gameVideo\?\.videoWidth\)/);
-  assert.match(renderer, /Number\(ui\.gameVideo\?\.clientWidth\)/);
+  assert.match(renderer, /function getGameVideoResolution\(rt\)/);
+  assert.match(
+    renderer,
+    /function getGameVideoResolution\(rt\)[\s\S]*?const options = rt\?\.options \|\| state\.currentOptions \|\| \{\};[\s\S]*?Number\(options\.width\)[\s\S]*?Number\(options\.height\)/,
+  );
+  assert.match(renderer, /function getPhysicalResolutionForGame\(rt\)[\s\S]*?return getGameVideoResolution\(rt\)/);
+  assert.match(renderer, /const sdpResolution = getGameVideoResolution\(rt\);/);
+  assert.doesNotMatch(renderer, /computePhysicalResolution\(/);
+  assert.doesNotMatch(renderer, /Number\(ui\.gameVideo\?\.videoWidth\)/);
+  assert.doesNotMatch(renderer, /Number\(ui\.gameVideo\?\.clientWidth\)/);
   assert.match(renderer, /登录内容不记录/);
   assert.ok(!/logLine\([^)]*(?:loginInfo|\.Token|\.token|\.Uid|\.cuid)/.test(renderer));
 });
@@ -343,7 +379,7 @@ test("launcher and dedicated game window are isolated, role-scoped and size to t
   assert.doesNotMatch(stateHandler, /sdkData|\btarget\b/);
   assert.match(
     main,
-    /ipcMain\.handle\("game:get-bootstrap"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);[\s\S]*?if \(!gameLaunchGranted \|\| !activeGameSession\)[\s\S]*?return \{ ok: true, appVersion: EXPERIMENT_VERSION, sdkData, target, options \};/,
+    /ipcMain\.handle\("game:get-bootstrap"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);[\s\S]*?if \(!gameLaunchGranted \|\| !activeGameSession\)[\s\S]*?return \{ ok: true, appVersion: EXPERIMENT_VERSION, sdkData, target, options, serverLabel \};/,
   );
   assert.match(main, /游戏窗口已读取本次启动信息（sdkData 内容不记录）/);
   assert.match(main, /ipcMain\.handle\("game:report-status"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);/);
@@ -357,13 +393,18 @@ test("launcher and dedicated game window are isolated, role-scoped and size to t
   );
   assert.ok(startHandler.length > 1000);
   assert.match(startHandler, /activeGameSession = \{[\s\S]*?sdkData: started\.sdkData,[\s\S]*?target: started\.gs,/);
+  assert.match(startHandler, /const summary = publicStartSummary\(prepared, started\);/);
   assert.match(startHandler, /created = createGameWindow\(activeGameSession\)/);
   const normalizedStart = startHandler.replace(/\r\n/g, "\n");
   const startReturn = normalizedStart.slice(normalizedStart.indexOf("return {\n        ok: true,\n        mode: \"game-window\""));
   assert.ok(startReturn.length > 100);
   assert.match(startReturn, /mode: "game-window"/);
   assert.match(startReturn, /gameWindow: \{/);
+  assert.match(startReturn, /videoWidth: layout\.videoWidth/);
+  assert.match(startReturn, /videoHeight: layout\.videoHeight/);
+  assert.match(startReturn, /toolbarHeight: layout\.toolbarHeight/);
   assert.doesNotMatch(startReturn, /sdkData|\btarget\b|packedData|token|cuid/i);
+  assert.match(startHandler, /画面区域 \$\{layout\.videoWidth\}×\$\{layout\.videoHeight\} DIP \+ 底栏 \$\{layout\.toolbarHeight\}px/);
 
   // Game window is measured against the display work area and the selected
   // target resolution, using DIP content size and preserving aspect ratio.
@@ -372,6 +413,9 @@ test("launcher and dedicated game window are isolated, role-scoped and size to t
   assert.match(main, /frameWidth = Math\.max\(0, bounds\.width - contentWidth\);/);
   assert.match(main, /frameHeight = Math\.max\(0, bounds\.height - contentHeight\);/);
   assert.match(main, /const layout = computeGameWindowLayout\(\{/);
+  assert.match(main, /toolbarHeight:\s*GAME_STAGE_TOOLBAR_HEIGHT,/);
+  assert.match(main, /initialHeight =\s*[\s\S]*?GAME_STAGE_TOOLBAR_HEIGHT/);
+  assert.match(main, /minHeight:\s*180 \+ GAME_STAGE_TOOLBAR_HEIGHT/);
   assert.match(
     main,
     /win\.setBounds\(\{ x: layout\.x, y: layout\.y, width: layout\.width, height: layout\.height \}\);/,
@@ -408,6 +452,7 @@ test("launcher and dedicated game window are isolated, role-scoped and size to t
     renderer.indexOf("function exitGameWindow("),
     renderer.indexOf("function handleRuntimeLost("),
   );
+  assert.match(exitBody, /void setMouseLockState\(false\);/);
   assert.match(exitBody, /reportGameStatus\(isError \? "error" : "stopped", finalReason\);/);
   assert.match(exitBody, /api\.notifyGameClosed\(\{ reason: finalReason, isError \}\);/);
   assert.match(renderer, /payload\.type === "stop-request"/);
@@ -444,6 +489,47 @@ test("launcher and dedicated game window are isolated, role-scoped and size to t
   assert.match(main, /launcherRole: info\.state\?\.role === "launcher"/);
   assert.match(main, /bootstrapGated: info\.bootstrapGated === true/);
   assert.match(main, /function normalizeGameOptions\(/);
+});
+
+test("game mouse confinement uses native ClipCursor helper with default lock and Ctrl+Alt toggle", () => {
+  const main = read("gui/main.mjs");
+  const renderer = read("gui/renderer.mjs");
+  const preload = read("gui/preload.cjs");
+  const helper = read("native/MouseLock.cs");
+  const workflowPath = path.resolve(ROOT, "..", "..", ".github", "workflows", "direct-stream-build.yml");
+  assert.ok(fs.existsSync(workflowPath), "CI workflow must exist");
+  const workflow = fs.readFileSync(workflowPath, "utf8");
+
+  assert.match(main, /path\.join\(process\.resourcesPath, "native", "CloudWuwaMouseLock\.exe"\)/);
+  assert.match(main, /function startMouseLockHelper\(\)/);
+  assert.match(main, /stdio:\s*\["pipe", "ignore", "ignore"\]/);
+  assert.match(main, /writeMouseLockCommand\(child,\s*`lock \$\{hwnd\}`\)/);
+  assert.match(main, /child\.stdin\.write\("release\\n"\)/);
+  assert.match(main, /function applyGameMouseLock\(locked\)/);
+  assert.match(main, /ipcMain\.handle\("game:set-mouse-lock"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\)/);
+  assert.match(main, /mouseLockHelper: mouseLockHelperOk/);
+  assert.match(preload, /setMouseLock: \(payload\) => invoke\("game:set-mouse-lock", payload\)/);
+
+  assert.match(helper, /\[DllImport\("user32\.dll", SetLastError = true\)\]\s*static extern bool ClipCursor\(ref RECT rect\);/);
+  assert.match(helper, /ClipCursor\(ref rect\);/);
+  assert.match(helper, /ClipCursor\(IntPtr\.Zero\);/);
+  assert.match(helper, /GetForegroundWindow\(\)/);
+  assert.match(helper, /if \(args\[0\] == "--self-test"\) return 0;/);
+  assert.ok(!/SetCursorPos|mouse_event|SendInput/i.test(helper));
+
+  assert.match(renderer, /void setMouseLockState\(true, \{ reason: "启动游戏默认锁定" \}\);/);
+  assert.match(renderer, /function setMouseLockState\(locked,/);
+  assert.match(renderer, /api\.setMouseLock\(\{ locked: targetLocked \}\)/);
+  assert.match(renderer, /function toggleMouseLockFromChord\(\)/);
+  assert.match(renderer, /const next = !state\.mouseLocked;/);
+  assert.match(renderer, /if \(payload\.type === "mouse-lock" && payload\.locked === false\)/);
+  assert.ok(!/requestPointerLock|exitPointerLock|pointerLock/i.test(renderer));
+
+  assert.match(workflow, /csc\.exe/);
+  assert.match(workflow, /\/target:winexe \/out:build\\native\\CloudWuwaMouseLock\.exe native\\MouseLock\.cs/);
+  assert.match(workflow, /--self-test/);
+  assert.ok((workflow.match(/'mouseLockHelper'/g) || []).length >= 2);
+  assert.match(workflow, /resources\/native\/CloudWuwaMouseLock\.exe/);
 });
 
 test("login view uses a compact official-style card with bundled local assets", () => {

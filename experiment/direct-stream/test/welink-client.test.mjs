@@ -336,12 +336,13 @@ test("resolveGsIp uses direct IP, overseas first line, ISP match and fallbacks",
 test("WelinkClient runs the full proxy signaling and data channel command flow", async () => {
   FakeWebSocket.instances = [];
   const pc = makeFakePc();
+  const clientLogs = [];
   const client = new WelinkClient({
     sdkData: SDK_DATA,
     width: 1600,
     height: 900,
     codecType: 18,
-    logger: () => {},
+    logger: (line) => clientLogs.push(String(line)),
     fetchImpl: noFetch(),
     WebSocketImpl: FakeWebSocket,
     createPeerImpl: () => pc,
@@ -418,6 +419,12 @@ test("WelinkClient runs the full proxy signaling and data channel command flow",
   assert.equal(client.stats.answerApplied, true);
   assert.equal(client.stats.answerBytes, client.answerSdp.length);
   assert.ok(client.stats.signalMessages >= 3);
+  assert.ok(clientLogs.some((line) => line.includes("GS 云端游戏服务器 · 直连线路")));
+  assert.ok(clientLogs.some((line) => line.includes("registering gsUrl")));
+  for (const line of clientLogs) {
+    assert.ok(!/10\.1\.1\.1|\b9000\b/.test(line), "welink logs must hide the internal server address");
+  }
+  assert.equal(events.filter((e) => e.name === "signal_message").length, 3);
 
   // READY is skipped until the data channel opens.
   await new Promise((resolve) => setTimeout(resolve, 35));

@@ -2,6 +2,8 @@
 // Runtime logs must never contain account tokens, CU IDs, phone numbers or
 // session JSON contents; filters below are a last line of defence.
 
+import { sanitizeServerAddressText } from "./server-label.mjs";
+
 const REDACTED = "[已脱敏]";
 
 export function sanitizeLogText(text, maxLength = 2000) {
@@ -26,6 +28,8 @@ export function sanitizeLogText(text, maxLength = 2000) {
   );
   // Mainland China mobile numbers
   out = out.replace(/(?<!\d)1[3-9]\d{9}(?!\d)/g, "[手机号已脱敏]");
+  // Server IP addresses are never shown to the user (only a server label).
+  out = sanitizeServerAddressText(out);
   out = out.replace(/[ 　]+/g, " ").trim();
   const limit = Math.max(40, Math.floor(Number(maxLength) || 2000));
   if (out.length > limit) out = `${out.slice(0, limit - 1)}…`;

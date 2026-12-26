@@ -23,6 +23,7 @@ import {
 import { buildBizData, buildLaunchParams } from "./protocol.mjs";
 import { measureSpeed, toRegionDelayBody } from "./speed.mjs";
 import { parseDispatchMsg, resolveGsIp, resolveGsPort } from "./welink-client.mjs";
+import { formatServerLabel } from "./server-label.mjs";
 import { createAbortError, isAbortError, uuidV7 } from "./util.mjs";
 
 function toIntOption(value, name, fallback, { min, max }) {
@@ -300,8 +301,7 @@ export async function prepareGame(options = {}) {
 
 function describeDispatchShape(sdkData) {
   const gsIp = sdkData?.gsIp;
-  const gsIpKind =
-    Array.isArray(gsIp) || String(gsIp || "").includes("type") ? "list" : (gsIp || "?");
+  const gsIpKind = Array.isArray(gsIp) || String(gsIp || "").includes("type") ? "list" : gsIp ? "string" : "missing";
   return `gsIp=${gsIpKind} gsVer=${sdkData?.gsVer ?? "?"} schemeType=${sdkData?.schemeType ?? "?"}`;
 }
 
@@ -383,7 +383,7 @@ export async function startAndWait(options = {}) {
   });
   if (!ipInfo?.ip) throw new Error("无法解析游戏服务器地址 (gsIp)");
   throwIfAborted(signal, "start");
-  emit("dispatch", `游戏服务器 ${ipInfo.ip}:${port} (来源 ${ipInfo.source})`, {});
+  emit("dispatch", `游戏服务器 ${formatServerLabel({ region: prepared.primaryRegion, source: ipInfo.source })}`, {});
   return {
     queued,
     startCode: Number(startResp?.code),
@@ -417,7 +417,7 @@ export function publicStartSummary(prepared, started) {
     regions: prepared.regionSummary,
     primaryRegion: prepared.primaryRegion,
     nodeCount: prepared.nodeCount,
-    gs: started.gs,
+    serverLabel: formatServerLabel({ region: prepared.primaryRegion, source: started.gs?.source }),
     queued: started.queued,
   };
 }

@@ -190,7 +190,7 @@
                 <button id="btnStopLauncherGame" class="btn btn-danger" type="button">停止游戏</button>
               </div>
             </div>
-            <p class="hint">启动器只负责登录与启动；开始后会自动展开独立的游戏窗口，窗口画面按所选分辨率展开。游戏窗口内键鼠直接操作，Esc（游戏菜单）与 Alt（显示光标）都会发送给游戏，F11 切换全屏。</p>
+            <p class="hint">启动器只负责登录与启动；开始后会自动展开独立的游戏窗口，画面区域严格按这里所选的分辨率设置并发送给游戏，底部操作栏（停止并关闭 / F11 全屏 / 运行日志）固定 48px 不计入分辨率。进入游戏后默认锁定鼠标在游戏框内，按 Ctrl+Alt 可释放鼠标移出游戏框，再按一次 Ctrl+Alt 重新锁定；Esc（游戏菜单）与 Alt（显示光标）原样发送给游戏，F11 切换全屏。</p>
           </div>
         </div>
 
@@ -225,12 +225,12 @@
             </div>
             <pre id="stageLogOutput" class="stage-log-output"></pre>
           </div>
-          <div id="inputHint" class="input-hint" hidden>Esc/Alt 直接发送给游戏 · 鼠标点击画面即可操作 · F11 全屏</div>
         </div>
         <div class="stage-toolbar">
           <button id="btnStopGame" class="btn btn-danger" type="button">停止并关闭</button>
           <button id="btnStageFullscreen" class="btn" type="button">全屏 (F11)</button>
           <button id="btnStageLog" class="btn" type="button">运行日志</button>
+          <span id="inputHint" class="input-hint" hidden>默认锁定鼠标（Ctrl+Alt 释放/重新锁定） · Esc/Alt 原样发送给游戏 · F11 全屏</span>
           <span id="stageStatus" class="stage-status"></span>
         </div>
       </section>

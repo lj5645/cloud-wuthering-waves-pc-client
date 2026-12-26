@@ -12,6 +12,7 @@ import {
   rewriteAnswerCandidates,
 } from "./protocol.mjs";
 import { uuidV7 } from "./util.mjs";
+import { formatServerLabel, sanitizeServerAddressText } from "./server-label.mjs";
 
 const ARM_SCHEME_TYPE = "arm_ks";
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 30000;
@@ -299,7 +300,9 @@ export class WelinkClient extends EventEmitter {
     if (!sdkData || typeof sdkData !== "object") throw new Error("WelinkClient requires sdkData");
     parseDispatchMsg(sdkData);
     this.sdkData = sdkData;
-    this.log = typeof options.logger === "function" ? options.logger : () => {};
+    const rawLog = typeof options.logger === "function" ? options.logger : () => {};
+    this.log = (...args) =>
+      rawLog(...args.map((arg) => (typeof arg === "string" ? sanitizeServerAddressText(arg) : arg)));
     this.width = options.width ?? WELINK.launch.width;
     this.height = options.height ?? WELINK.launch.height;
     this.codecType = Number(options.codecType ?? sdkData.codecType ?? WELINK.launch.codecType);
@@ -408,7 +411,7 @@ export class WelinkClient extends EventEmitter {
       this.currentIp = address.ip;
       this.webRtcPort = resolveGsPort(this.sdkData);
       this.log(
-        `[welink] GS ${this.currentIp}:${this.webRtcPort} (source=${address.source}, schemeType=${this.sdkData.schemeType ?? ""}, gsVer=${this.sdkData.gsVer ?? ""})`,
+        `[welink] GS ${formatServerLabel({ source: address.source })} (schemeType=${this.sdkData.schemeType ?? ""}, gsVer=${this.sdkData.gsVer ?? ""})`,
       );
 
       const pc = this.createPeerImpl();
@@ -856,7 +859,7 @@ export class WelinkClient extends EventEmitter {
 
       ws.onopen = () => {
         if (this.closed || this.ws !== ws) return;
-        this.log(`[welink] signaling open, registering gsUrl=${gsUrl}`);
+        this.log("[welink] signaling open, registering gsUrl");
         try {
           ws.send(JSON.stringify({ gsUrl }));
         } catch (err) {

@@ -19,7 +19,6 @@ import {
   buildSdpInfoBrowser,
   classifyRawGameData,
   computeGameDpi,
-  computePhysicalResolution,
   decodeSimpleCmdBytes,
   detectGamePlatformFormat,
   detectOsFromUserAgent,
@@ -48,6 +47,7 @@ import {
   formatStatsSummary,
   summarizeStats,
 } from "../src/diagnostics.mjs";
+import { formatServerLabel, sanitizeServerAddressText } from "../src/server-label.mjs";
 
 const $ = (id) => document.getElementById(id);
 const api = window.wuwaDirect;
@@ -149,12 +149,19 @@ const state = {
   gameStatusText: "",
   gameWindow: null,
   currentOptions: null,
+  mouseLocked: false,
+  mouseLockSupported: true,
+  mouseLockAnnounced: false,
+  mouseLockErrorLogged: false,
 };
 
 let runtime = null;
 let startAttempt = 0;
 let walletRequestId = 0;
 let gameExiting = false;
+let mouseLockRequestSeq = 0;
+let mouseLockChordActive = false;
+const heldModifierKeys = new Set();
 const logLines = [];
 const MAX_LOG_LINES = 400;
 const MAX_LOG_LINE_CHARS = 1000;
@@ -178,13 +185,13 @@ const WALLET_PAY_LABELS = {
 
 function setStatus(text, kind = "") {
   if (!ui.statusText) return;
-  ui.statusText.textContent = String(text || "");
+  ui.statusText.textContent = sanitizeServerAddressText(String(text || ""));
   ui.statusDot.className = `status-dot${kind ? ` ${kind}` : ""}`;
 }
 
 function showError(message) {
   if (!ui.errorBanner) return;
-  ui.errorBanner.textContent = String(message || "未知错误");
+  ui.errorBanner.textContent = sanitizeServerAddressText(String(message || "未知错误"));
   ui.errorBanner.hidden = false;
 }
 
@@ -216,7 +223,8 @@ function renderLogViews() {
 
 function logLine(text) {
   const stamp = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-  const line = `[${stamp}] ${String(text ?? "").slice(0, MAX_LOG_LINE_CHARS)}`;
+  const safeText = sanitizeServerAddressText(String(text ?? "")).slice(0, MAX_LOG_LINE_CHARS);
+  const line = `[${stamp}] ${safeText}`;
   logLines.push(line);
   if (logLines.length > MAX_LOG_LINES) logLines.splice(0, logLines.length - MAX_LOG_LINES);
   renderLogViews();
@@ -752,6 +760,9 @@ function handleWindowEvent(payload) {
     if (payload.type === "stop-request") {
       logLine(`[游戏窗口] 收到启动器停止请求：${payload.reason || "停止游戏"}`);
       stopGame(payload.reason || "已从启动器停止游戏");
+    } else if (payload.type === "mouse-lock" && payload.locked === false) {
+      if (runtime) releaseAllInputs(runtime);
+      setMouseLockState(false, { fromMain: true, reason: payload.reason || "helper-exit" });
     }
     return;
   }
@@ -765,7 +776,7 @@ function handleWindowEvent(payload) {
 }
 
 function applyLauncherGameStatus(phase, message) {
-  const text = String(message ?? "").slice(0, 300);
+  const text = sanitizeServerAddressText(String(message ?? "")).slice(0, 300);
   if (text) state.gameStatusText = text;
   updateStartButton();
   if (phase === "error") {
@@ -782,7 +793,7 @@ function applyLauncherGameStatus(phase, message) {
 }
 
 function handleLauncherGameClosed(payload) {
-  const reason = String(payload?.reason || "游戏窗口已关闭");
+  const reason = sanitizeServerAddressText(String(payload?.reason || "游戏窗口已关闭"));
   const isError = Boolean(payload?.isError);
   const wasStarting = state.gamePhase === "starting";
   if (wasStarting) startAttempt += 1;
@@ -809,8 +820,8 @@ function handleLauncherGameClosed(payload) {
 // ---------------------------------------------------------------------------
 
 function showStageOverlay(title, message, { spinner = true, cancelLabel = null } = {}) {
-  ui.stageTitle.textContent = title || "";
-  ui.stageMessage.textContent = message || "";
+  ui.stageTitle.textContent = sanitizeServerAddressText(String(title || ""));
+  ui.stageMessage.textContent = sanitizeServerAddressText(String(message || ""));
   ui.stageSpinner.hidden = !spinner;
   ui.stageSpinner.classList.toggle("static", !spinner);
   ui.btnCancelConnect.hidden = !cancelLabel;
@@ -838,28 +849,121 @@ function updateStreamingWaitingOverlay(title, message) {
   showStageOverlay(title, message, { spinner: true, cancelLabel: null });
 }
 
+function resetMouseLockChord() {
+  heldModifierKeys.clear();
+  mouseLockChordActive = false;
+}
+
+function markMouseLockUnsupported(message) {
+  state.mouseLockSupported = false;
+  state.mouseLocked = false;
+  if (!state.mouseLockErrorLogged) {
+    state.mouseLockErrorLogged = true;
+    logLine(`鼠标锁定不可用：${message || "当前环境不支持原生鼠标锁定"}（窗口内鼠标不受限制）`);
+  }
+}
+
+async function setMouseLockState(locked, { fromMain = false, reason = "" } = {}) {
+  if (!isGameRole) return false;
+  const targetLocked = Boolean(locked);
+  if (fromMain) {
+    mouseLockRequestSeq += 1;
+    state.mouseLocked = false;
+    state.mouseLockAnnounced = false;
+    logLine("鼠标锁定已释放（原生鼠标锁定辅助程序已退出）");
+    if (runtime) refreshStageStatus(runtime);
+    return false;
+  }
+  if (!api || typeof api.setMouseLock !== "function") {
+    markMouseLockUnsupported("预加载接口缺少 setMouseLock");
+    if (runtime) refreshStageStatus(runtime);
+    return false;
+  }
+  const seq = ++mouseLockRequestSeq;
+  const previous = state.mouseLocked;
+  state.mouseLocked = targetLocked;
+  if (runtime) refreshStageStatus(runtime);
+  let res;
+  try {
+    res = await api.setMouseLock({ locked: targetLocked });
+  } catch (err) {
+    res = {
+      ok: false,
+      supported: false,
+      locked: false,
+      error: { message: err?.message || String(err) },
+    };
+  }
+  if (seq !== mouseLockRequestSeq) return state.mouseLocked;
+  if (res?.ok) {
+    const actual = Boolean(res.locked);
+    state.mouseLocked = actual;
+    state.mouseLockSupported = res.supported !== false;
+    state.mouseLockErrorLogged = false;
+    if (!state.mouseLockAnnounced || actual !== previous) {
+      state.mouseLockAnnounced = true;
+      if (actual) {
+        logLine("鼠标已锁定在游戏窗口内（按 Ctrl+Alt 可释放鼠标移出窗口，再按一次重新锁定）");
+      } else {
+        logLine("鼠标锁定已释放（按 Ctrl+Alt 可重新锁定在游戏窗口内）");
+      }
+    }
+  } else {
+    state.mouseLocked = false;
+    if (res?.supported === false) state.mouseLockSupported = false;
+    if (!state.mouseLockErrorLogged) {
+      state.mouseLockErrorLogged = true;
+      const message = res?.error?.message || reason || "未知错误";
+      logLine(`鼠标锁定不可用：${message}（窗口内鼠标不受限制）`);
+    }
+  }
+  if (runtime) refreshStageStatus(runtime);
+  return state.mouseLocked;
+}
+
+function toggleMouseLockFromChord() {
+  if (!isGameRole) return;
+  const rt = runtime;
+  if (rt) releaseAllInputs(rt);
+  if (!state.mouseLockSupported) {
+    if (!state.mouseLockErrorLogged) {
+      logLine("鼠标锁定不可用（窗口内鼠标不受限制）");
+      state.mouseLockErrorLogged = true;
+    }
+    if (rt) refreshStageStatus(rt);
+    return;
+  }
+  const next = !state.mouseLocked;
+  void setMouseLockState(next);
+}
+
 function refreshStageStatus(rt) {
   if (!rt || rt.closed) return;
-  const parts = [`${rt.target.ip}:${rt.target.port}`];
+  const parts = [rt.serverLabel || "云端游戏服务器"];
   if (rt.videoPlaying) parts.push("画面已连接");
   else if (rt.videoTrack) parts.push("已收到视频轨道，等待画面");
   else parts.push("等待画面");
   if (!rt.dcOpen) parts.push("等待数据通道");
   else if (rt.cursorStatus === "show") parts.push("游戏显示光标");
   else if (rt.cursorStatus === "hide") parts.push("系统光标已隐藏");
-  else parts.push("键鼠直通（未锁定）");
+  else parts.push("键鼠直通");
+  if (!state.mouseLockSupported) parts.push("鼠标锁定不可用");
+  else parts.push(state.mouseLocked ? "鼠标已锁定" : "鼠标已释放");
   ui.stageStatus.textContent = parts.join(" · ");
   const showHint = Boolean(rt.videoPlaying && rt.dcOpen);
   ui.inputHint.hidden = !showHint;
   if (showHint) {
-    ui.inputHint.textContent =
-      rt.cursorStatus === "show"
-        ? "游戏显示光标 · Esc/Alt 原样发送给游戏 · F11 全屏"
-        : "键鼠输入已启用（未锁定指针）· Esc/Alt 原样发送给游戏 · F11 全屏";
+    const lockText = !state.mouseLockSupported
+      ? "鼠标锁定不可用"
+      : state.mouseLocked
+        ? "鼠标已锁定（Ctrl+Alt 释放）"
+        : "鼠标已释放（Ctrl+Alt 重新锁定）";
+    ui.inputHint.textContent = `${lockText} · Esc/Alt 原样发送给游戏 · F11 全屏`;
   }
 }
 
 function cleanupStageUi() {
+  resetMouseLockChord();
   try {
     ui.gameVideo.style.cursor = "";
   } catch {
@@ -898,11 +1002,12 @@ function createInputStats() {
   return { counts: {}, total: 0, bytes: 0, pending: false, firstLogged: false };
 }
 
-function createRuntime(options, sdkData, target) {
+function createRuntime(options, sdkData, target, serverLabel = "") {
   return {
     options,
     sdkData,
     target,
+    serverLabel: String(serverLabel || "云端游戏服务器").slice(0, 80),
     closed: false,
     pc: null,
     dc: null,
@@ -1085,10 +1190,12 @@ function getGameVideoContentRect() {
 }
 
 function getGameVideoResolution(rt) {
-  const width = Number(ui.gameVideo?.videoWidth) || Number(rt?.options?.width) || WELINK.launch.width;
-  const height =
-    Number(ui.gameVideo?.videoHeight) || Number(rt?.options?.height) || WELINK.launch.height;
-  return { width: Math.max(1, Math.trunc(width)), height: Math.max(1, Math.trunc(height)) };
+  // Everything sent to the game (SDPInfo, prelaunch, SetGameResolution and
+  // input cursor mapping) follows the resolution chosen in the launcher.
+  const options = rt?.options || state.currentOptions || {};
+  const width = Number(options.width) || WELINK.launch.width;
+  const height = Number(options.height) || WELINK.launch.height;
+  return { width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) };
 }
 
 function syncMouseStateGameSize(rt) {
@@ -1335,6 +1442,7 @@ function reportGameStatus(phase, message) {
 function exitGameWindow(reason, { isError = false } = {}) {
   if (!isGameRole || gameExiting) return;
   gameExiting = true;
+  void setMouseLockState(false);
   if (runtime) closeRuntime(runtime, { sendExit: false });
   state.gamePhase = "idle";
   state.currentOptions = null;
@@ -1445,8 +1553,9 @@ function sendPackedDataResponse(rt) {
     rt.channelTypeSent = true;
     logLine("已发送 ChannelType（注册主通道 501500001）");
   }
-  const sdpVideoWidth = Math.round(Number(ui.gameVideo?.clientWidth)) || WELINK.launch.width;
-  const sdpVideoHeight = Math.round(Number(ui.gameVideo?.clientHeight)) || WELINK.launch.height;
+  const sdpResolution = getGameVideoResolution(rt);
+  const sdpVideoWidth = sdpResolution.width;
+  const sdpVideoHeight = sdpResolution.height;
   const sdpInfo = buildSdpInfoBrowser(rt.sdkData, {
     width: sdpVideoWidth,
     height: sdpVideoHeight,
@@ -1466,7 +1575,7 @@ function sendPackedDataResponse(rt) {
       clearInterval(rt.readyTimer);
       rt.readyTimer = null;
     }
-    logLine(`已发送 PackedData（SDPInfo 握手，画面区域 ${sdpVideoWidth}×${sdpVideoHeight}）`);
+    logLine(`已发送 PackedData（SDPInfo 握手，按启动器分辨率 ${sdpVideoWidth}×${sdpVideoHeight}）`);
     showStageOverlay("已进入游戏会话", "握手数据已确认，正在等待视频流...", {
       spinner: true,
       cancelLabel: null,
@@ -1491,19 +1600,10 @@ function maybeSendInterceptApp(rt) {
   return true;
 }
 
-function getPhysicalResolutionForGame() {
-  const body = document.body;
-  const width = Number(body?.clientWidth) || Number(window.innerWidth) || 0;
-  const height = Number(body?.clientHeight) || Number(window.innerHeight) || 0;
-  const res = computePhysicalResolution({
-    clientWidth: width,
-    clientHeight: height,
-    devicePixelRatio: Number(window.devicePixelRatio) || 1,
-  });
-  return {
-    width: Math.max(1, Math.round(Number(res.width) || 0)),
-    height: Math.max(1, Math.round(Number(res.height) || 0)),
-  };
+function getPhysicalResolutionForGame(rt) {
+  // Use the launcher-selected resolution directly; never derive game-facing
+  // resolution from the video element, body size or display DPR.
+  return getGameVideoResolution(rt);
 }
 
 function getBitrateGearRange(rt) {
@@ -1519,7 +1619,7 @@ function getBitrateGearRange(rt) {
 
 function sendGameResolutionSetting(rt, reason = "") {
   if (!rt || rt.closed) return false;
-  const physical = getPhysicalResolutionForGame();
+  const physical = getPhysicalResolutionForGame(rt);
   let bytes;
   try {
     bytes = buildSetGameResolutionCmdBytes(physical.width, physical.height);
@@ -1543,7 +1643,7 @@ function applyFirstFrameSettings(rt) {
   if (!rt.dc || rt.dc.readyState !== "open") return false;
   const fps = Number(rt.options?.fps) || WELINK.launch.fps;
   const gear = getBitrateGearRange(rt);
-  const physical = getPhysicalResolutionForGame();
+  const physical = getPhysicalResolutionForGame(rt);
   const packets = [];
   try {
     packets.push({ name: "ResetVideoBitrate", bytes: buildResetVideoBitrateCmdBytes(gear.upperLimit) });
@@ -1568,7 +1668,7 @@ function applyFirstFrameSettings(rt) {
     rt.firstFrameSettingsLogged = true;
     logLine(
       `已按官方首帧流程发送设置：码率上限/下限 ${gear.upperLimit}/${gear.lowerLimit} kbps，` +
-        `FPS=${fps}，物理分辨率 ${physical.width}×${physical.height}`,
+        `FPS=${fps}，启动器分辨率 ${physical.width}×${physical.height}`,
     );
   }
   const timer = setTimeout(() => {
@@ -1752,7 +1852,7 @@ async function sendCloudGameLoginReply(rt) {
   }
 }
 
-async function sendPreLaunchLoginReply(rt, screenResolution = null) {
+async function sendPreLaunchLoginReply(rt) {
   if (!isRuntimeActive(rt) || rt.closed) return;
   if (!rt.isPreopen) return;
   if (!api || typeof api.getGameLoginBridge !== "function") {
@@ -1782,14 +1882,15 @@ async function sendPreLaunchLoginReply(rt, screenResolution = null) {
     logLine(`获取预登录桥接信息失败：${String(res?.error?.message || "返回字段不完整").slice(0, 120)}`);
     return;
   }
-  const physical = getPhysicalResolutionForGame();
+  const physical = getPhysicalResolutionForGame(rt);
   const fps = Number(rt.options?.fps) || WELINK.launch.fps;
+  const optionDpi = Number(rt.options?.dpi);
   const payload = buildPreLaunchLoginPayload({
     loginInfo: info,
     fps,
-    dpi: computeGameDpi(window.devicePixelRatio),
+    dpi: Number.isFinite(optionDpi) && optionDpi > 0 ? Math.round(optionDpi) : computeGameDpi(window.devicePixelRatio),
     physicalResolution: physical,
-    screenResolution: screenResolution || undefined,
+    screenResolution: physical,
     device: navigator.userAgent,
     platform: detectGamePlatformFormat(navigator.userAgent) || WELINK.launch.platform,
   });
@@ -1808,18 +1909,17 @@ async function sendPreLaunchLoginReply(rt, screenResolution = null) {
     rt.prelaunchReplyLogged = true;
     logLine(
       `已按官方预开流程回复预登录设置（SetIsWebPlatform → OnCloudGameLoginPreLaunch；` +
-        `物理分辨率=${physical.width}×${physical.height}，` +
-        `屏幕分辨率=${payload.ScreenResolution.Width}×${payload.ScreenResolution.Height}，` +
+        `分辨率=${physical.width}×${physical.height}（启动器设置），` +
         `FPS=${payload.Fps}；登录内容不记录）`,
     );
   }
 }
 
-function queueLoginBridgeReply(rt, kind, options = {}) {
+function queueLoginBridgeReply(rt, kind) {
   if (!rt || rt.closed) return;
   const run = () =>
     kind === "prelaunch"
-      ? sendPreLaunchLoginReply(rt, options?.screenResolution || null)
+      ? sendPreLaunchLoginReply(rt)
       : sendCloudGameLoginReply(rt);
   if (!rt.loginBridgeChain) rt.loginBridgeChain = Promise.resolve();
   rt.loginBridgeChain = rt.loginBridgeChain.then(run).catch((err) => {
@@ -2118,10 +2218,12 @@ function handleServerData(rt, data) {
           : null;
       if (markHostMessageOnce(rt, "client_resolution")) {
         logLine(
-          `云端请求客户端分辨率（SendResolutionByClient=${screenResolution ? `${screenResolution.width}×${screenResolution.height}` : "回落物理分辨率"}），正在按官方流程回复预登录`,
+          `云端请求客户端分辨率（SendResolutionByClient=${
+            screenResolution ? `${screenResolution.width}×${screenResolution.height}` : "未给出"
+          }），按启动器设置的分辨率回复预登录`,
         );
       }
-      queueLoginBridgeReply(rt, "prelaunch", { screenResolution });
+      queueLoginBridgeReply(rt, "prelaunch");
       break;
     }
     case "game_state":
@@ -2581,20 +2683,23 @@ async function connectBrowserStream(startResult, options) {
   const target = startResult.target;
   if (!sdkData || typeof sdkData !== "object") throw new Error("启动结果缺少 sdkData");
   if (!target?.ip || !target?.port) throw new Error("启动结果缺少游戏服务器地址");
+  const serverLabel =
+    startResult.serverLabel ||
+    formatServerLabel({ region: startResult.primaryRegion, source: target.source });
 
-  const rt = createRuntime(options, sdkData, target);
+  const rt = createRuntime(options, sdkData, target, serverLabel);
   runtime = rt;
   state.gamePhase = "connecting";
   renderPanels();
   showStageOverlay(
     "正在连接游戏服务器",
-    `目标 ${target.ip}:${target.port}，正在建立 WebRTC 连接...`,
+    `${serverLabel}，正在建立 WebRTC 连接...`,
     { spinner: true, cancelLabel: "停止并关闭" },
   );
-  reportGameStatus("connecting", `正在连接游戏服务器 ${target.ip}:${target.port}`);
+  reportGameStatus("connecting", `正在连接游戏服务器（${serverLabel}）`);
   refreshStageStatus(rt);
   logLine(
-    `云端已下发，目标服务器 ${target.ip}:${target.port} (${target.source || "unknown"})；` +
+    `云端已下发，目标服务器：${serverLabel}；` +
       `接收能力 video=${describeReceiverCodecs("video")} audio=${describeReceiverCodecs("audio")}`,
   );
   setStatus("正在连接游戏服务器...", "busy");
@@ -2815,9 +2920,13 @@ const LAUNCH_PROGRESS_TITLES = {
 
 function updateLauncherProgress(title, message) {
   if (isGameRole) return;
-  if (ui.launcherProgressTitle && title) ui.launcherProgressTitle.textContent = title;
+  if (ui.launcherProgressTitle && title) {
+    ui.launcherProgressTitle.textContent = sanitizeServerAddressText(String(title).slice(0, 120));
+  }
   if (ui.launcherProgressMessage) {
-    ui.launcherProgressMessage.textContent = String(message ?? "").slice(0, 300);
+    ui.launcherProgressMessage.textContent = sanitizeServerAddressText(
+      String(message ?? "").slice(0, 300),
+    );
   }
 }
 
@@ -2891,11 +3000,15 @@ async function handleStartGame() {
   // Main opened the dedicated game window; the launcher does not own the
   // WebRTC stream anymore. It only tracks the window and receives status.
   const winInfo = res.gameWindow || {};
-  const layoutText = winInfo.contentWidth
-    ? `${winInfo.contentWidth}×${winInfo.contentHeight} DIP（目标 ${winInfo.targetWidth}×${winInfo.targetHeight}${
-        winInfo.clamped ? "，受屏幕可用区域限制已等比缩小" : ""
-      }）`
-    : "独立窗口";
+  const videoWidth = winInfo.videoWidth || winInfo.contentWidth;
+  const videoHeight = winInfo.videoHeight;
+  const toolbarHeight = winInfo.toolbarHeight ?? 48;
+  const layoutText =
+    winInfo.contentWidth && videoHeight
+      ? `画面 ${videoWidth}×${videoHeight} DIP（启动器分辨率 ${winInfo.targetWidth}×${winInfo.targetHeight}${
+          winInfo.clamped ? "，受屏幕可用区域限制已等比缩小" : ""
+        }）+ 底栏 ${toolbarHeight}px（不计入分辨率）`
+      : "独立窗口";
   state.gamePhase = "idle";
   state.currentOptions = null;
   state.gameRunning = true;
@@ -2906,7 +3019,9 @@ async function handleStartGame() {
   renderPanels();
   updateStartButton();
   setStatus("游戏运行中（独立窗口）", "ok");
-  logLine(`[启动] 已打开独立游戏窗口：${layoutText}；Esc/Alt 将原样发送给游戏`);
+  logLine(
+    `[启动] 已打开独立游戏窗口：${layoutText}；默认锁定鼠标在游戏框内（Ctrl+Alt 释放/重新锁定），Esc/Alt 将原样发送给游戏`,
+  );
 }
 
 async function handleCancelStart() {
@@ -3004,7 +3119,7 @@ async function stopGame(reason = "已停止游戏") {
 }
 
 // ---------------------------------------------------------------------------
-// Game input (Welink CtrlMsg protocol, no Pointer Lock)
+// Game input (Welink CtrlMsg protocol; native Ctrl+Alt mouse lock, no Pointer Lock)
 // ---------------------------------------------------------------------------
 
 function isStageUiEventTarget(target) {
@@ -3021,10 +3136,51 @@ function keyIdForEvent(event, rawKeyCode) {
   return event.code || (rawKeyCode ? `key:${rawKeyCode}` : "");
 }
 
+function modifierKeyId(event) {
+  const code = String(event?.code || "");
+  if (code === "ControlLeft" || code === "ControlRight" || code === "AltLeft" || code === "AltRight") {
+    return code;
+  }
+  if (event?.key === "Control") return "ControlLeft";
+  if (event?.key === "Alt") return "AltLeft";
+  return "";
+}
+
+function chordModifiersHeld() {
+  let ctrl = false;
+  let alt = false;
+  for (const id of heldModifierKeys) {
+    if (id === "ControlLeft" || id === "ControlRight") ctrl = true;
+    else if (id === "AltLeft" || id === "AltRight") alt = true;
+  }
+  return ctrl && alt;
+}
+
 function onKeyDown(event) {
+  if (isGameRole) {
+    const modId = modifierKeyId(event);
+    if (modId) {
+      heldModifierKeys.add(modId);
+      if (chordModifiersHeld()) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!mouseLockChordActive) {
+          mouseLockChordActive = true;
+          toggleMouseLockFromChord();
+        }
+        return;
+      }
+    }
+    if (mouseLockChordActive) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+  }
   // F11 is the only host shortcut in the game window. Esc (in-game menu) and
   // Alt (in-game show-cursor) are never intercepted; they fall through to the
-  // normal CtrlMsg key path below and are sent to the game.
+  // normal CtrlMsg key path below and are sent to the game. Ctrl+Alt is the
+  // mouse-lock toggle handled above while both modifiers are held.
   if (event.key === "F11") {
     event.preventDefault();
     toggleFullscreen();
@@ -3046,6 +3202,23 @@ function onKeyDown(event) {
 }
 
 function onKeyUp(event) {
+  if (isGameRole) {
+    const modId = modifierKeyId(event);
+    if (modId) {
+      heldModifierKeys.delete(modId);
+      if (mouseLockChordActive) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!chordModifiersHeld()) mouseLockChordActive = false;
+        return;
+      }
+    }
+    if (mouseLockChordActive) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+  }
   if (event.key === "F11") return;
   const rt = runtime;
   if (!rt || rt.closed) return;
@@ -3224,8 +3397,9 @@ function bindUiEvents() {
   for (const el of settingsControls()) el.addEventListener("change", saveSettings);
 
   ui.gameVideo.muted = true;
-  // No click-to-lock: mouse movement/buttons are sent directly from the
-  // unlocked game video and Esc/Alt remain normal game keys.
+  // Mouse confinement is native (main-process helper), not browser Pointer
+  // Lock: locked by default, Ctrl+Alt releases/re-locks; Esc/Alt remain normal
+  // game keys and F11 is the only local host shortcut.
   ui.gameVideo.addEventListener("playing", () => {
     const rt = runtime;
     if (!rt || rt.closed) return;
@@ -3347,9 +3521,13 @@ function bindUiEvents() {
   document.addEventListener("keydown", onKeyDown, true);
   document.addEventListener("keyup", onKeyUp, true);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && runtime) releaseAllInputs(runtime);
+    if (document.hidden) {
+      resetMouseLockChord();
+      if (runtime) releaseAllInputs(runtime);
+    }
   });
   window.addEventListener("blur", () => {
+    resetMouseLockChord();
     if (runtime) releaseAllInputs(runtime);
   });
   window.addEventListener("beforeunload", () => {
@@ -3559,9 +3737,19 @@ async function bootGameWindow() {
   const options =
     bootInfo.options && typeof bootInfo.options === "object" ? bootInfo.options : readSettings();
   state.currentOptions = options;
+  const bootServerLabel =
+    bootInfo.serverLabel ||
+    formatServerLabel({
+      region: bootInfo.primaryRegion,
+      source: bootInfo.target?.source,
+    });
   logLine(
-    `[游戏窗口] 本次启动目标：${options.width}×${options.height} @${options.fps || "?"}FPS（sdkData 内容不记录）`,
+    `[游戏窗口] 本次启动目标：${options.width}×${options.height} @${options.fps || "?"}FPS；` +
+      `服务器：${bootServerLabel}（sdkData 内容不记录）`,
   );
+  // Confine the OS cursor to the game window by default; Ctrl+Alt releases
+  // and re-locks it. The native helper is driven by main over IPC.
+  void setMouseLockState(true, { reason: "启动游戏默认锁定" });
   try {
     await connectBrowserStream(bootInfo, options);
   } catch (err) {

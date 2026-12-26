@@ -58,6 +58,7 @@ import {
   writeSdpFile,
 } from "./src/playback.mjs";
 import { RtpRelay } from "./src/relay.mjs";
+import { formatServerLabel, sanitizeServerAddressText } from "./src/server-label.mjs";
 import { WelinkClient, parseDispatchMsg } from "./src/welink-client.mjs";
 import { isAbortError, maskSecret, uuidV7 } from "./src/util.mjs";
 import { getDataDir } from "./src/storage.mjs";
@@ -176,7 +177,7 @@ function printJson(value) {
 }
 
 function logLine(...args) {
-  console.error(...args);
+  console.error(...args.map((arg) => (typeof arg === "string" ? sanitizeServerAddressText(arg) : arg)));
 }
 
 function jsonMode(options) {
@@ -871,7 +872,7 @@ async function handleStart(args, options) {
   log(`[cloud] 下发完成 providerType=${dispatchInfo.providerType ?? "?"}`);
   const { sdkData } = extractDispatchInfo(dispatchInfo);
   log(
-    `[cloud] dispatchMsg 已解析 (gsIp=${Array.isArray(sdkData.gsIp) || String(sdkData.gsIp || "").includes("type") ? "list" : sdkData.gsIp || "?"}, gsVer=${sdkData.gsVer ?? "?"}, schemeType=${sdkData.schemeType ?? "?"})`,
+    `[cloud] dispatchMsg 已解析 (gsIp=${Array.isArray(sdkData.gsIp) || String(sdkData.gsIp || "").includes("type") ? "list" : sdkData.gsIp ? "string" : "missing"}, gsVer=${sdkData.gsVer ?? "?"}, schemeType=${sdkData.schemeType ?? "?"})`,
   );
 
   // --- Welink direct stream ------------------------------------------------
@@ -1018,7 +1019,7 @@ async function handleStart(args, options) {
     }
     streamStartedAt = Date.now();
     log(
-      `[welink] 握手完成: GS ${conn.ip}:${conn.port} source=${conn.source} candidates=${conn.candidates}${conn.munged ? " stereo=1 已注入" : ""}`,
+      `[welink] 握手完成: GS ${formatServerLabel({ source: conn.source })} candidates=${conn.candidates}${conn.munged ? " stereo=1 已注入" : ""}`,
     );
 
     if (!finishReason) {

@@ -1,7 +1,7 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
 实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**（当前版本 0.3.6）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+桌面窗口程序**（当前版本 0.3.7）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
 查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
 直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
 仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
@@ -11,8 +11,7 @@
 `protoVersion` 流程的 `LocalIm` / `ChannelType` 主通道注册与首帧 `intercept_app` 通知，
 并让键鼠 `CtrlMsg` 输入不再必须等待 Pointer Lock 成功（同时接入官方 `OnCursorData` 光标
 显示/隐藏与自定义图标逻辑）。0.3.5 针对“能进去看到登录的背景，但无法显示游戏内容”补齐
-官方页面的宿主消息层：带 `key` 的 `DataToGameWithKey`（`OnCloudGameLogin` /
-`OnCloudGameLoginPreLaunch` / `OnGamePadDeviceChange` 等）、裸非 SimpleCmd 数据回退、`BusinessData`
+官方页面的宿主消息层：带 `key` 的 `DataToGameWithKey`（`OnCloudGameLogin` / `OnCloudGameLoginPreLaunch` / `OnGamePadDeviceChange` 等）、裸非 SimpleCmd 数据回退、`BusinessData`
 确认、`PipeState=1` → 预登录与分辨率、`SendResolutionByClient`、首帧码率/帧率/分辨率设置，
 并把 SDPInfo 与鼠标坐标改用 `<video>` 实际像素/显示尺寸。0.3.6 改为**启动器窗口与独立游戏窗口
 分离**：启动器只负责登录/导入、时长、设置与启动流程，云端下发成功后主进程自动展开一个专门
@@ -20,6 +19,24 @@
 可用区域内；彻底移除 Pointer Lock，不再绑定/拦截 Esc（游戏菜单）与 Alt（游戏内显示光标），
 两者均原样作为游戏按键发送，仅 F11 仍为全屏快捷键；登录页改为紧凑的官方 H5 风格白色卡片，
 使用随程序打包的官方 logo 本地 SVG。
+
+0.3.7 针对实机反馈继续调整：
+- 画面底部提示从游戏画面/舞台覆盖层移出，改放在最下方固定工具栏的提示文字里，不再遮挡游戏画面。
+- **默认锁定鼠标在游戏窗口内**：Windows 下由随包附带的小型原生 ClipCursor 辅助程序
+  （`native/MouseLock.cs` → `resources/native/CloudWuwaMouseLock.exe`）跟随游戏窗口客户区限制
+  系统鼠标，不再依赖 Pointer Lock；游戏启动后默认锁定，按 **Ctrl+Alt** 释放以移出窗口，再按一次
+  Ctrl+Alt 重新锁定。Esc 与单按 Alt 仍原样发送给游戏，不绑定本地动作；F11 仍为本地全屏快捷键。
+  辅助程序只在游戏窗口可见、未最小化且有焦点时限制鼠标，失焦/最小化/窗口关闭/程序退出时自动释放。
+- **不再显示游戏服务器 IP/端口**：界面、提示、进度与持久日志只显示脱敏后的区服与线路类型
+  （如「区服 B · 直连线路」「云端游戏服务器 · 运营商匹配线路」）；服务器地址仅保留在内部
+  WebRTC/WS 信令与 answer 候选改写中，所有对外与落盘文本另有地址兜底脱敏。
+- **分辨率完全按启动器设置传给游戏**：SDPInfo、预登录 `DeviceResolution`/`ScreenResolution`、
+  `SetGameResolution`、首帧设置与鼠标坐标换算均使用启动器窗口选择的
+  `width/height/fps/bitrateGear/dpi`，不再取 `<video>` 实际显示尺寸或浏览器 DPR；游戏窗口按
+  启动器所选目标分辨率展开。
+- **底部工具栏不参与分辨率计算**：底部固定 48px 工具栏（停止并关闭 / 全屏 F11 / 运行日志 /
+  提示与状态）加在所选分辨率视频区域之外；视频区域按目标分辨率换算 DIP，并在显示器可用区域内
+  等比缩放，工具栏始终固定 48px（极小工作区才会被压缩）。
 
 > **重要说明**
 > - 这是个人学习/实验性质的原型，与库洛游戏（Kuro Games）无关，也未经官方授权。
@@ -29,8 +46,10 @@
 >   必须由你在官方页面正常完成后把结果参数填入界面或命令行。
 > - 整套“真实账号 + 真机直播 + 键鼠输入”的链路**尚未在 CI 实测验证**（见文末“未验证项”）；
 >   0.3.5 的真实账号链路由使用者反馈“可以进游戏了”，但 0.3.6 的双窗口分离、按分辨率展开窗口、
->   Esc/Alt 直通与新版登录界面**仍待真实账号实机确认**。0.3.6 只保证了离线单元测试和 Electron
->   界面离线冒烟（含 WebRTC 本机协商探针）；请以实验心态使用。
+>   Esc/Alt 直通与新版登录界面，以及 0.3.7 的默认鼠标锁定/Ctrl+Alt 切换、工具栏提示位置、
+>   按启动器设置传递分辨率与隐藏服务器地址**仍待真实账号实机确认**。0.3.7 只保证了离线单元测试和
+>   Electron 界面离线冒烟（含原生鼠标锁定辅助程序 `--self-test` 与 WebRTC 本机协商探针）；
+>   请以实验心态使用。
 
 ## 它做什么
 
@@ -41,11 +60,16 @@
   ├─ 云游戏 API (cloud-game-sh.aki-game.com)
   │    Login / WalletInfo / SetRegionSelectModel / GetRegionToScore
   │    CommonStartGame / CommonQueueInfo / CancelQueue -> { sdkData, gs:{ip,port} }
+  │      （gs 地址只在主进程内部用于信令/候选改写，界面与日志只显示区服/线路标签）
   ├─ 启动器窗口：只拿脱敏会话摘要、时长摘要与启动进度/结果窗口尺寸，拿不到 sdkData/target
-  ├─ 游戏窗口：启动成功后自动创建，按所选分辨率（物理像素 ÷ 显示器缩放）设置内容区，
-  │    用 screen.getDisplayMatching + 显示器 workArea + 窗框尺寸计算位置，必要时等比缩小居中
+  ├─ 游戏窗口：启动成功后自动创建，视频区域按启动器所选目标分辨率（物理像素 ÷ 显示器缩放）
+  │    设置内容区，底部固定 48px 工具栏加在视频区域之外；用 screen.getDisplayMatching +
+  │    显示器 workArea + 窗框尺寸计算位置，必要时等比缩小居中
+  ├─ 原生鼠标锁定辅助程序（Windows，resources/native/CloudWuwaMouseLock.exe）：按主进程指令对
+  │    当前游戏窗口客户区 ClipCursor；失焦/最小化/隐藏/窗口关闭/退出自动释放
   └─ IPC 按窗口角色鉴权：game:get-bootstrap 只返回给游戏窗口；game:get-login-bridge
-       只返回给已成功启动的游戏窗口；窗口内无菜单，Esc/Alt 不被 Electron 拦截
+       只返回给已成功启动的游戏窗口；game:set-mouse-lock 只接受游戏窗口；
+       窗口内无菜单，Esc/Alt 不被 Electron 拦截
 
 [启动器渲染进程 gui/renderer.mjs?role=launcher]  ← 沙箱内，无 Node 权限，CSP 限制
   └─ 紧凑的官方风格登录卡片（本地 logo SVG）、导入会话、时长、启动设置、启动进度、
@@ -66,36 +90,44 @@
   ├─ <video>/<audio> 原生播放 H264 + Opus（视频静音自动播放，声音走独立 <audio>）
   ├─ 运行诊断：脱敏 SDP/候选/ICE/DataChannel/轨道/媒体事件/WebRTC 统计快照、输入包统计，
   │    显示在舞台日志抽屉并落盘到 data\logs\app.log
-  └─ 键鼠输入：CtrlMsg SimpleCmd + InputOPData，画面播放后即可发送；无 Pointer Lock，
-     Esc（游戏菜单）与 Alt（显示光标）原样发往游戏，仅 F11 为本地全屏快捷键
+  ├─ 键鼠输入：CtrlMsg SimpleCmd + InputOPData，画面播放后即可发送；无 Pointer Lock；
+  │    Ctrl+Alt 切换原生鼠标窗口锁定（默认锁定、释放后可移出、再按重新锁定），
+  │    Esc（游戏菜单）与 Alt（显示光标）原样发往游戏，仅 F11 为本地全屏快捷键；
+  │    界面/日志只显示服务器线路标签，不显示 IP/端口
+  └─ 窗口底部固定 48px 工具栏：停止并关闭 / 全屏 (F11) / 运行日志 / 提示与状态；
+     画面提示不再叠在视频区域，工具栏高度不参与目标分辨率计算
 ```
 
 ## 目录
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.6，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.7，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/角色窗口/IPC/菜单/自定义协议/冒烟
-    preload.cjs           contextBridge 暴露最小 API（wuwaDirect）
+    preload.cjs           contextBridge 暴露最小 API（wuwaDirect，含 setMouseLock）
     renderer.mjs          界面逻辑 + 浏览器原生 WebRTC/信令/DataChannel/键鼠输入（按窗口角色）
-    index.html            官方风格登录卡片、导入、启动器、独立游戏舞台页面
-    style.css             深色界面、官方风格登录卡片与舞台样式
+    index.html            官方风格登录卡片、导入、启动器、独立游戏舞台与底部工具栏页面
+    style.css             深色界面、官方风格登录卡片与舞台样式（固定 48px 工具栏）
     assets/logo-pc.svg    随程序打包的官方 H5 logo 本地 SVG（无外部脚本/引用）
+  native/
+    MouseLock.cs          Windows 原生窗口鼠标限制辅助程序源码（CI 用 csc 编译为 exe）
   build/
     icon.ico / icon.png   应用图标（来自主分支官方 logo）
+    native/CloudWuwaMouseLock.exe  CI 编译产物（未入库，打包进 resources/native/）
   src/
     constants.mjs         公开的官方前端配置（H5/CLOUD/WELINK 常量、心跳/退出字节）
     browser-protocol.mjs  浏览器安全的 SimpleCmd/SDP/command 协议工具
     browser-input.mjs     浏览器安全的键鼠输入编码与鼠标状态跟踪
-    window-layout.mjs     游戏窗口内容区/窗框尺寸与显示器 workArea 等比适配计算
+    window-layout.mjs     游戏窗口视频区/固定工具栏/窗框尺寸与显示器 workArea 等比适配计算
+    server-label.mjs      仅显示区服/线路类型的服务器标签与 IP/端口兜底脱敏
     game-flow.mjs         主进程用的启动流程（登录云、选服、启动、排队、解析 GS）
     cloud.mjs             云游戏 API 客户端、时长/卡片选择、区服整理
     h5login.mjs           H5 登录接口、GeeTest 参数、会话文件读写
     storage.mjs           主程序目录下 data 文件夹的路径解析（CLI 与 GUI 共用）
     diagnostics.mjs       脱敏的 SDP / WebRTC 统计摘要（不输出地址、指纹、ICE 凭据）
-    log-sanitize.mjs      落盘日志脱敏（JWT/Authorization/敏感字段/手机号）与单行化
+    log-sanitize.mjs      落盘日志脱敏（JWT/Authorization/敏感字段/手机号/IP）与单行化
     protocol.mjs          Node 侧 SimpleCmd protobuf、PackedData、SDP 改写
     speed.mjs             Welink 测速配置 + WebSocket ping 节点测速
     welink-client.mjs     Node/werift 版 Welink 客户端（CLI 与旧链路使用）
@@ -110,7 +142,7 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.6-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.7-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
@@ -121,7 +153,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   或工具栏的「运行日志」，也可以把 `data\logs\app.log` 发给开发者排查（不要发送
   `data\session.json`、短信验证码或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.6-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.7-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -148,19 +180,32 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
    `CommonStartGame` →（如需）排队 → 解析 GS 地址。启动器内显示进度，启动/排队阶段可点
    「取消启动」。云端下发成功后，主进程**自动展开独立的游戏窗口**；启动器不承载 WebRTC/画面，
    只显示「游戏运行中（独立窗口）」「切换到游戏窗口」「停止游戏」与窗口尺寸信息。
-5. **独立游戏窗口**：窗口内容区按所选目标分辨率换算为 Electron DIP 尺寸（例如 2560×1440 在
-   200% 缩放的显示器上内容区为 1280×720 DIP），扣除窗框后按所在显示器的可用工作区等比缩放
-   （分辨率大于屏幕时保持宽高比缩小并居中，不会超出任务栏/屏幕），随后在该窗口内建立原生 WebRTC
-   连接并播放游戏画面与声音（`<video>` 默认静音以避开自动播放拦截，声音由独立 `<audio>` 播放）。
+5. **独立游戏窗口**：视频区域按启动器所选目标分辨率换算为 Electron DIP 尺寸（例如
+   2560×1440 在 200% 缩放的显示器上视频区域为 1280×720 DIP），最下方固定 48px 工具栏加在
+   视频区域之外，不参与分辨率计算；扣除窗框和工具栏后按所在显示器的可用工作区等比缩放
+   （分辨率大于屏幕时保持宽高比缩小并居中，不会超出任务栏/屏幕），随后在该窗口内建立原生
+   WebRTC 连接并播放游戏画面与声音（`<video>` 默认静音以避开自动播放拦截，声音由独立
+   `<audio>` 播放）。传递到游戏内的 SDPInfo、预登录分辨率、`SetGameResolution`、首帧设置与
+   鼠标坐标映射均使用启动器设置的 `width/height/fps/bitrateGear/dpi`，不再按 `<video>` 实际
+   显示尺寸或浏览器 DPR 改写。
    - **画面开始播放后即可操作**：键盘、鼠标移动/点击/滚轮会通过官方 `CtrlMsg` 协议发往云端；
-     鼠标坐标按 `<video>` 实际显示的画面区域（`object-fit: contain` 去掉黑边后）换算到游戏分辨率。
-   - **无 Pointer Lock**：程序不会请求或绑定指针锁定，也不会修改/拦截游戏快捷键。**Esc** 作为
-     游戏内菜单键、**Alt** 作为游戏内显示光标键均原样发送给游戏（同样支持左右 Alt 164/165 与
-     Esc 27 的官方键码）；只有 **F11** 保留为本地全屏快捷键。游戏窗口没有 Electron 菜单栏，
-     避免 Alt/Esc 被菜单吞掉。
+     鼠标坐标按 `<video>` 实际显示的画面区域（`object-fit: contain` 去掉黑边后）换算到启动器
+     所选游戏分辨率。
+   - **鼠标锁定（原生 `ClipCursor`）**：游戏启动后默认把系统鼠标限制在游戏窗口内；需要把鼠标
+     移出窗口时按 **Ctrl+Alt** 释放锁定，再按一次 **Ctrl+Alt** 可重新锁定。锁定由随包发布的主进程
+     辅助程序按当前游戏窗口客户区设置，不请求浏览器 Pointer Lock；游戏窗口失焦、最小化、隐藏、
+     关闭或程序退出时会自动释放。切换时先释放已按住的键鼠状态，避免 Ctrl/Alt 卡键。
+   - **Esc/Alt/F11**：**Esc** 作为游戏内菜单键、**Alt** 作为游戏内显示光标键均原样发送给游戏
+     （支持左右 Alt 164/165 与 Esc 27 的官方键码）；只有 **F11** 保留为本地全屏快捷键。
+     游戏窗口没有 Electron 菜单栏，避免 Alt/Esc 被菜单吞掉。
    - **光标显示**：云端 `OnCursorData` 为 `hide` 时隐藏系统光标，`show` 时显示系统光标或官方
      下发的自定义 `.ico` 光标（含热点）。
-   - 游戏窗口底部工具栏：「停止并关闭」、全屏 (F11)、「运行日志」、当前连接状态。
+   - **固定底部工具栏**：从左到右为「停止并关闭」、全屏 (F11)、「运行日志」、画面操作提示
+     （默认锁定鼠标 / Ctrl+Alt 释放或重新锁定 / Esc、Alt 原样发送 / F11 全屏）与当前连接状态；
+     提示只在工具栏显示，不再叠在视频画面上。
+   - **服务器信息**：界面、覆盖层、进度与日志只显示区服和线路类型标签（如「区服 B · 直连线路」、
+     「云端游戏服务器 · 运营商匹配线路」），**不显示也不落盘游戏服务器 IP/端口**；服务器地址
+     仅保留在主进程/渲染进程内部的 WebRTC 信令与候选改写中，所有对外文本另有地址兜底脱敏。
    - **查看运行日志**：点覆盖层上的「查看运行日志」或工具栏的「运行日志」打开日志抽屉
      （「收起」关闭）。全部日志同时脱敏追加到 `data\logs\app.log`（超过 1 MiB 轮转为
      `app.log.1`）；启动器页底部按钮只清空当前界面文本，不影响已落盘的 `app.log`。
@@ -169,10 +214,10 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
      等命令，会显示在日志和状态里（重复/未知命令去重，避免刷屏）。
    - 等待画面超过 1.5/5/12/25 秒时会记录连接状态、候选对、视频/音频 RTP 与解码统计，并给出
      卡在 ICE、DTLS/RTP、解码还是 `<video>` 自动播放的提示；12 秒后覆盖层也会显示原因摘要。
-   - 每 5 秒汇总一次最近发送的键鼠包数/字节数、云端光标状态与 Esc/Alt 透传，便于排查“画面有了
-     但点击无效”的问题。
-   - 关闭游戏窗口（点窗口关闭按钮、工具栏「停止并关闭」或启动器「停止游戏」）会先发送退出/结束
-     WebRTC，再通知启动器回到可操作状态；游戏异常结束时启动器会显示错误原因。
+   - 每 5 秒汇总一次最近发送的键鼠包数/字节数、云端光标/鼠标锁定状态与 Esc/Alt 透传，便于排查
+     “画面有了但点击无效”的问题。
+   - 关闭游戏窗口（点窗口关闭按钮、工具栏「停止并关闭」或启动器「停止游戏」）会先释放鼠标锁定
+     并发送退出/结束 WebRTC，再通知启动器回到可操作状态；游戏异常结束时启动器会显示错误原因。
 6. **出错时**：红色横幅显示错误信息（云接口 HTTP 状态与脱敏后的响应体片段、信令/ICE/数据通道
    错误等），启动器日志卡片和游戏窗口日志抽屉都会保留流程日志（不打印 token、cuid、手机号原文）。
 
@@ -183,10 +228,12 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   焦点在输入框/按钮/日志抽屉等界面控件上时不会误发游戏输入。
 - 键盘：按 `event.code` 区分按键，`keyCode` 经官方规则把左右 Ctrl/Shift/Alt 规范成
   162/163、160/161、164/165；重复按键忽略；发 `keydown`/`keyup` 对应的 DOWN/UP。
-  **Esc（27，游戏菜单）与 Alt（164/165，游戏内显示光标）不绑定任何本地动作，原样发送给游戏**；
-  游戏窗口已移除 Electron 菜单；仅 F11 作为本地全屏快捷键被拦截。
+  **Esc（27，游戏菜单）与单按 Alt（164/165，游戏内显示光标）不绑定任何本地动作，原样发送给游戏**；
+  游戏窗口已移除 Electron 菜单；仅 F11 作为本地全屏快捷键被拦截。同时按下 **Ctrl+Alt** 作为
+  本地鼠标锁定切换组合键（先释放当前按键状态，组合键两键都松开前不再发送输入）。
 - 鼠标：左/中/右/后退/前进对应 action 512/513/514/518/519；鼠标位置在 `<video>` 实际画面区域
-  （扣除 letterbox 黑边）内换算游戏坐标（不再有锁定/相对移动模式）；移动经
+  （扣除 letterbox 黑边）内换算到启动器设置的游戏分辨率；锁定由主进程原生辅助程序把系统鼠标
+  限制在游戏窗口客户区（默认启动即锁定，Ctrl+Alt 释放/重新锁定），不请求 Pointer Lock。移动经
   `requestAnimationFrame` 合并发送 MOUSE_MOV(516)；滚轮统一为 ±120（MOUSE_WHEEL 515）。
 - 光标模式：处理官方 `OnCursorData` 的 `show`/`hide` 状态；`show` 时显示系统光标或官方下发的
   自定义 `.ico` 光标与热点（校验 base64，异常值忽略），`hide` 时隐藏系统光标。
@@ -194,9 +241,10 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   `OnAuthResult`/`ginput_level`/`BitrateChange`/`swap_gs_info`/`GameState` 等只记去重日志；
   `PipeState=1` 触发官方预登录回复与 `SetGameResolution`，`SendResolutionByClient` 按其分辨率
   回复预登录；重复 `protoVersion` 记录一次且暂不重复发送 `PackedData`。
-- 失焦、切到后台、打开日志抽屉、停止游戏时自动补发 UP（已按下的键/按钮）。
+- 失焦、切到后台、打开日志抽屉、切换鼠标锁定、停止游戏时自动补发 UP（已按下的键/按钮）。
 - **不包含手柄支持**（Gamepad API 尚未接入）、触摸或移动端输入。所有输入协议为官方 H5 SDK
-  静态还原，0.3.6 的 Esc/Alt 透传与无锁定输入是否被真实游戏接受**未实测**。
+  静态还原，0.3.7 的原生 `ClipCursor` 鼠标锁定/Ctrl+Alt 切换、工具栏提示位置、按启动器参数
+  下发的分辨率与 IP 隐藏效果**均待真实游戏实机验证**。
 
 ## 从源码运行 / 开发
 
@@ -267,7 +315,9 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   避免 Alt/Esc 被 Electron 菜单消费。主进程全局也移除了应用菜单。
 - 界面会话摘要只含 `updatedAt`、脱敏用户名、脱敏手机号；日志不打印 token、`cuid`、明文手机号。
   `data\logs\app.log` 在写入前会脱敏 JWT、`Authorization`/Cookie、token/cuid/phone/密码等字段
-  值及疑似手机号；SDP/统计摘要不包含候选地址、ICE 用户名/密码或 DTLS 指纹。主进程只接受来自
+  值及疑似手机号；SDP/统计摘要不包含候选地址、ICE 用户名/密码或 DTLS 指纹。**游戏服务器 IP/端口
+  不出现在界面、进度、覆盖层或日志中**，只显示区服/线路类型标签；对外文本与落盘日志另有
+  IPv4/`[IPv6]` 地址兜底脱敏，服务器地址只用于内部 WebRTC/WS 信令和 answer 候选改写。主进程只接受来自
   已知启动器/游戏窗口 `wuwa://app/` 页面（角色匹配）的 `app:log` 消息，并限制单行长度、按
   1 MiB 轮转。
 - 游戏登录桥接：主进程只在“来自独立游戏窗口、且本次启动已成功（`gameLaunchGranted` 且有
@@ -284,6 +334,38 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 
 ## 修复与版本记录
 
+- **0.3.7**：根据反馈“下面的提示不要显示在游戏内、鼠标要默认锁定在游戏框内并用 Ctrl+Alt 释放、
+  不要显示服务器 IP、把启动器设置的分辨率传给游戏并按它展开窗口、最下面一排工具栏不参与
+  分辨率计算”：
+  - **提示移到固定工具栏**：`#inputHint` 从 `#videoStage` 覆盖层移到 `.stage-toolbar` 内部，
+    位于「停止并关闭 / 全屏 (F11) / 运行日志」之后、连接状态之前；视频画面上不再叠加这行提示，
+    CSS 用省略号容纳长文本。工具栏固定 `flex: 0 0 48px; height: 48px`，不计入分辨率。
+  - **窗口尺寸把工具栏算在视频区之外**：`computeGameWindowLayout` 新增 `toolbarHeight`
+    （及 `videoWidth/videoHeight/toolbarHeight` 返回字段），视频区域按启动器目标分辨率换算
+    DIP，固定 48px 工具栏加在外部，再按工作区等比缩放并把工具栏限制在可用高度内；
+    `gui/main.mjs` 初始/最小高度也计入 48px。单元测试新增正常、高 DPI、超大分辨率缩放和
+    极小工作区工具栏压缩用例。
+  - **默认鼠标锁定 + Ctrl+Alt 切换**：新增 `native/MouseLock.cs`，CI 在 Windows 用 .NET
+    `csc.exe /target:winexe` 编译到 `build/native/CloudWuwaMouseLock.exe`，通过
+    `extraResources` 打包到 `resources/native/`；辅助程序从 stdin 接收 `lock <hwnd>` /
+    `release` / `quit`，按当前前台游戏窗口客户区调用 Win32 `ClipCursor`，窗口不可见/最小化/
+    失焦/关闭/辅助程序退出时自动释放，`--self-test` 供冒烟验证。主进程新增有版本号防竞态的
+    `startMouseLockHelper` / `applyGameMouseLock` / `game:set-mouse-lock` IPC（只接受游戏窗口），
+    预加载暴露 `setMouseLock`；渲染进程启动游戏时默认锁定，Ctrl+Alt 组合键先 `releaseAllInputs`
+    再本地切换（不发往游戏），两键松开前抑制输入；Esc 与单按 Alt 仍原样发送，仅 F11 是本地全屏键。
+    窗口关闭、退出、失焦/最小化通知都会释放。冒烟与工作流新增 `mouseLockHelper` 和 exe 打包校验。
+  - **启动器分辨率贯穿游戏协议**：渲染进程 `getGameVideoResolution` 只取 `rt.options`
+    的 `width/height`，`getPhysicalResolutionForGame` 直接返回它；SDPInfo、预登录
+    `DeviceResolution`/`ScreenResolution`、`SetGameResolution`、首帧/补发分辨率设置与鼠标坐标
+    映射全部使用启动器设置，不再读 `<video>` 实际尺寸；预登录 DPI 优先用启动器 `dpi` 选项；
+    主进程 `normalizeGameOptions` 补齐/保留 `dpi`。
+  - **隐藏服务器 IP/端口**：新增 `src/server-label.mjs`（区服/线路类型标签、IPv4/`[IPv6]` 兜底
+    脱敏），`game-flow` 的进度与启动摘要只输出 `serverLabel`（如「区服 B · 直连线路」），
+    `welink-client` 和 CLI 日志显示 GS 线路标签并脱敏地址；主进程进度/日志/状态、渲染进程
+    状态/日志/覆盖层和 `log-sanitize` 落盘前都经过地址脱敏，内部信令/候选改写仍使用真实地址。
+  - 新增 `test/server-label.test.mjs` 与 `window-layout` 工具栏用例，并在 `game-flow`、
+    `welink-client`、`gui-package` 测试中覆盖启动器分辨率、IP 隐藏、工具栏位置、原生鼠标锁定
+    辅助程序与 Ctrl+Alt 行为；真实账号下鼠标锁定/Ctrl+Alt、分辨率下发和隐藏地址效果**待实机验证**。
 - **0.3.6**：根据反馈“可以进游戏了，但不要绑定 Esc/Alt，分辨率未让窗口框按游戏分辨率展开，
   登录框与游戏框分离，并模仿官方登录页显示元素”：
   - **窗口分离**：`gui/main.mjs` 拆分为启动器窗口与独立游戏窗口。启动器只负责登录/导入、
@@ -443,13 +525,17 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
    `DataToGameWithKey` 重发与确认、`BusinessData` 解析、首帧码率/帧率/分辨率设置）基于官方
    页面与 SDK 静态还原；使用者已反馈 0.3.5 “可以进游戏了”，但 CI 本身不访问线上服务。
    0.3.6 的启动器/游戏双窗口分离、按所选分辨率展开窗口（含高 DPI 与屏幕限制）、
-   Esc/Alt 原样发送以及官方风格登录卡片均**仍待实机验证**；若进入游戏后 Esc 菜单/Alt 光标
-   或窗口尺寸不符合预期，请反馈 `data\logs\app.log` 对应片段。
+   Esc/Alt 原样发送以及官方风格登录卡片均**仍待实机验证**；0.3.7 进一步把全部游戏内分辨率
+   参数改为取启动器设置、固定工具栏排除在视频尺寸外并隐藏服务器地址，这些改动以及默认
+   `ClipCursor` 鼠标锁定/Ctrl+Alt 切换在真实账号下的效果**也未实机验证**；若窗口尺寸、
+   锁定或日志显示不符合预期，请反馈 `data\logs\app.log` 对应片段。
 6. **输入协议**：键盘/鼠标 `CtrlMsg` 的 protobuf 编码、action 编号、坐标换算与
    光标显示/隐藏逻辑按官方 H5 SDK 静态还原；0.3.6 已完全移除 Pointer Lock，仅 F11 为本地
-   全屏快捷键，Esc/Alt 原样发送给游戏。真实游戏内 Esc 菜单、Alt 显示光标以及无锁定鼠标操作
-   是否完全符合预期**未实测**；**没有手柄/Gamepad 支持**（`OnGamePadDeviceChange` 仅按官方
-   无手柄回复）。
+   全屏快捷键，Esc/Alt 原样发送给游戏。0.3.7 新增默认原生 `ClipCursor` 窗口鼠标锁定与
+   Ctrl+Alt 释放/重新锁定（`native/MouseLock.cs` 仅在 CI 做编译和 `--self-test`，本机静态检查
+   与离线冒烟未验证真实 DX 游戏窗口内的锁定/释放/多显示器行为）。真实游戏内 Esc 菜单、
+   Alt 显示光标、Ctrl+Alt 切换鼠标锁定以及锁定下的鼠标操作是否完全符合预期**未实测**；
+   **没有手柄/Gamepad 支持**（`OnGamePadDeviceChange` 仅按官方无手柄回复）。
 7. **功能范围**：没有断线重连、没有 `GameRestart` 自动处理（只记录日志）、没有 `keepLive` 回复、
    没有 Fe 统计上报、没有移动端/触摸；收到 `restart` / `exit` 后按版本记录并回到启动器或停止。
 8. **GeeTest/风控**：不自动破解验证码；登录/发码被风控拒绝时只能按官方流程人工处理。
@@ -464,21 +550,29 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   `GameState`、`parseBusinessDataPayload`、`classifyRawGameData`、分辨率/DPI/平台/登录/
   预登录/手柄载荷与消息名白名单）、`browser-input`（InputOPData 编码/键鼠归一化/鼠标状态；
   0.3.4 增补 `computeVideoContentRect` 去黑边；0.3.6 增补 Esc 27/左右 Alt 164/165 归一化断言）、
-  `game-flow`（启动流程/排队/取消/摘要脱敏）、`window-layout`（0.3.6 新增：目标分辨率内容区、
-  高 DPI DIP 换算、超大分辨率在 workArea 内等比缩小、窗框扣除与默认 1080p 回退）、
-  `gui-package`（页面 ID/预加载通道/打包配置静态检查；0.3.4 增补官方握手顺序；0.3.5 增补登录
-  桥接主进程门禁、宿主消息与首帧设置；0.3.6 增补双窗口角色鉴权与 bootstrap 门禁、独立游戏窗口
-  尺寸/菜单移除、无 Pointer Lock、Esc/Alt 直通、官方风格登录卡片与本地 logo 等静态断言），以及
-  0.3.2 新增的 `diagnostics`（脱敏 SDP/WebRTC 统计摘要与不泄漏地址/凭据）和 `log-sanitize`
-  （日志脱敏、单行化与截断）。**不访问任何线上接口**。
+  `game-flow`（启动流程/排队/取消/摘要脱敏；0.3.7 增补进度与启动摘要只含区服/线路标签、
+  不出现 IP/端口）、`window-layout`（0.3.6 新增：目标分辨率内容区、高 DPI DIP 换算、超大
+  分辨率在 workArea 内等比缩小、窗框扣除与默认 1080p 回退；0.3.7 增补固定 48px 工具栏
+  位于视频区之外、极大分辨率缩放与极小工作区工具栏压缩用例）、`server-label`（0.3.7 新增：
+  区服/线路标签与 IPv4/IPv6/端口脱敏，防误伤版本号/文本）、`gui-package`（页面 ID/预加载
+  通道/打包配置静态检查；0.3.4 增补官方握手顺序；0.3.5 增补登录桥接主进程门禁、宿主消息
+  与首帧设置；0.3.6 增补双窗口角色鉴权与 bootstrap 门禁、独立游戏窗口尺寸/菜单移除、无
+  Pointer Lock、Esc/Alt 直通、官方风格登录卡片与本地 logo 等静态断言；0.3.7 增补提示位于
+  固定工具栏、启动器分辨率贯穿全部游戏协议、隐藏服务器地址、原生鼠标锁定辅助程序源码/
+  构建/打包/预加载/默认锁定/Ctrl+Alt 切换断言），以及 0.3.2 新增的 `diagnostics`（脱敏
+  SDP/WebRTC 统计摘要与不泄漏地址/凭据）和 `log-sanitize`（日志脱敏、单行化与截断；0.3.7
+  增补 IP 兜底脱敏）。**不访问任何线上接口**。
 - `.github/workflows/direct-stream.yml`：`ubuntu-latest` + Node 24，安装依赖、`node --check`
-  语法检查（含 `src/window-layout.mjs` 与测试）、`npm test`。
+  语法检查（含 `src/window-layout.mjs`、`src/server-label.mjs` 与测试）、`npm test`。
 - `.github/workflows/direct-stream-build.yml`：`windows-latest` + Node 24，安装依赖并运行离线测试；
-  运行 Electron 离线冒烟（`electron . --smoke-test <file>`，检查 `wuwa://app` 协议、预加载 API、
-  无 Node 全局变量、会话摘要不含 token/手机号、`userData`/`sessionData` 位于主程序 `data`
-  文件夹、`launcherRole` 确认启动器角色、`bootstrapGated` 确认启动器被拒绝读取游戏 bootstrap、
-  `logFileOk` 确认 `data\logs\app.log` 已写入、`webrtc` 离线协商探针通过等）；用
-  `electron-builder` 打 Windows x64 zip `cloud-wuwa-direct-<version>-win-x64.zip`；另外保留
-  下载/校验 FFmpeg、编译 `CloudWuwaDirect.exe` 启动器的 CLI 便携包
-  `cloud-wuwa-direct-cli-<version>-win-x64.zip`；两个 zip 与 `MD5SUMS.txt` 一起发布到滚动预发布
-  `direct-stream-latest`。CI 仅运行离线测试与离线冒烟，不验证真实账号、直播与游戏内输入。
+  在 Windows 用系统 `csc.exe` 编译 `native/MouseLock.cs` 为 `build/native/CloudWuwaMouseLock.exe`
+  并运行 `--self-test`；运行 Electron 离线冒烟（`electron . --smoke-test <file>`，检查 `wuwa://app`
+  协议、预加载 API、无 Node 全局变量、会话摘要不含 token/手机号、`userData`/`sessionData` 位于
+  主程序 `data` 文件夹、`launcherRole` 确认启动器角色、`bootstrapGated` 确认启动器被拒绝读取
+  游戏 bootstrap、`logFileOk` 确认 `data\logs\app.log` 已写入、`mouseLockHelper` 确认原生鼠标
+  锁定辅助程序可执行、`webrtc` 离线协商探针通过等）；用 `electron-builder` 打 Windows x64 zip
+  `cloud-wuwa-direct-<version>-win-x64.zip`（校验包内包含
+  `resources/native/CloudWuwaMouseLock.exe`）；另外保留下载/校验 FFmpeg、编译
+  `CloudWuwaDirect.exe` 启动器的 CLI 便携包 `cloud-wuwa-direct-cli-<version>-win-x64.zip`；
+  两个 zip 与 `MD5SUMS.txt` 一起发布到滚动预发布 `direct-stream-latest`。CI 仅运行离线测试、
+  辅助程序 `--self-test` 与离线冒烟，不验证真实账号、直播与游戏内输入。

@@ -510,8 +510,19 @@ test("startAndWait submits CommonStartGame and returns GS details", async () => 
     source: "direct",
     isSingleLineModel: false,
   });
-  assert.ok(progress.some((event) => event.phase === "dispatch" && /10\.1\.2\.3:14441/.test(event.message)));
-  assert.ok(logs.some((line) => line.includes("dispatchMsg 已解析")));
+  const dispatchProgress = progress.filter((event) => event.phase === "dispatch");
+  assert.ok(
+    dispatchProgress.some(
+      (event) => /区服 B · 直连线路/.test(event.message) && !/10\.1\.2\.3|14441/.test(event.message),
+    ),
+  );
+  assert.ok(logs.some((line) => line.includes("dispatchMsg 已解析") && line.includes("gsIp=string")));
+  for (const line of logs) {
+    assert.ok(!/10\.1\.2\.3|14441/.test(line), "dispatch logs must hide the server address and port");
+  }
+  for (const event of progress) {
+    assert.ok(!/10\.1\.2\.3|14441/.test(event.message), "progress must hide the server address and port");
+  }
 });
 
 test("startAndWait polls through a queue and reports waiting time", async () => {
@@ -617,7 +628,7 @@ test("startAndWait surfaces missing GS port and missing resolved IP", async () =
   );
 });
 
-test("publicStartSummary exposes only settings, wallet, regions and GS metadata", async () => {
+test("publicStartSummary exposes only settings, wallet, regions and a server label", async () => {
   const { prepared } = await prepareForStart();
   const started = {
     queued: false,
@@ -627,11 +638,11 @@ test("publicStartSummary exposes only settings, wallet, regions and GS metadata"
   };
   const summary = publicStartSummary(prepared, started);
   assert.deepEqual(Object.keys(summary).sort(), [
-    "gs",
     "nodeCount",
     "primaryRegion",
     "queued",
     "regions",
+    "serverLabel",
     "settings",
     "wallet",
   ]);
@@ -652,10 +663,10 @@ test("publicStartSummary exposes only settings, wallet, regions and GS metadata"
   assert.deepEqual(summary.regions, prepared.regionSummary);
   assert.equal(summary.primaryRegion, "B");
   assert.equal(summary.nodeCount, 2);
-  assert.deepEqual(summary.gs, started.gs);
+  assert.equal(summary.serverLabel, "区服 B · 直连线路");
   assert.equal(summary.queued, false);
   const text = JSON.stringify(summary);
-  for (const secret of ["auth-secret", "packed-secret", "verify-secret", "tok", "cuid"]) {
+  for (const secret of ["auth-secret", "packed-secret", "verify-secret", "tok", "cuid", "10.1.2.3", "14441"]) {
     assert.ok(!text.includes(secret), `summary must not contain ${secret}`);
   }
 });
