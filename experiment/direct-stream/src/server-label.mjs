@@ -13,19 +13,27 @@ const SOURCE_LABELS = {
 
 const ADDRESS_HIDDEN = "[地址已隐藏]";
 
+function sanitizeServerRegion(region) {
+  return String(region ?? "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 48);
+}
+
 export function describeServerSource(source) {
   const key = String(source ?? "").trim().toLowerCase();
   return SOURCE_LABELS[key] || "已分配线路";
 }
 
+export function formatServerRegion({ region } = {}) {
+  const safeRegion = sanitizeServerRegion(region);
+  return safeRegion ? `区服 ${safeRegion}` : "云端游戏服务器";
+}
+
 export function formatServerLabel({ region, source } = {}) {
-  const safeRegion = String(region ?? "")
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 48);
   const sourceLabel = describeServerSource(source);
-  return `${safeRegion ? `区服 ${safeRegion}` : "云端游戏服务器"} · ${sourceLabel}`;
+  return `${formatServerRegion({ region })} · ${sourceLabel}`;
 }
 
 // Defense in depth for logs/UI strings: hide any IPv4 address (with optional

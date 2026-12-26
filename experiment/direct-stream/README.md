@@ -1,7 +1,7 @@
 # cloud-wuwa-direct（云·鸣潮直连实验桌面端）
 
 实验分支 `experiment/direct-stream` 下的原型。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**（当前版本 0.3.16）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+桌面窗口程序**（当前版本 0.3.17）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
 查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
 直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
 仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
@@ -12,6 +12,23 @@
 0.3.6 拆分为启动器窗口与独立游戏窗口，移除 Pointer Lock，Esc/Alt 原样发送给游戏，登录改为官方
 H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按启动器设置的分辨率贯穿全部游戏协议、
 隐藏服务器 IP/端口且仅显示区服/线路标签。
+
+0.3.17 精简右下角状态并新增实时网速显示：
+- **底栏状态瘦身**：右下角不再显示线路类型（只显示区域名，如「区服 B」「云端游戏服务器」）、画质/帧率/
+  超分状态、键鼠/光标/鼠标锁定状态，以及 `#inputHint` 的 Win+Shift、Esc/Alt、F11 提示胶囊（HTML/CSS/
+  渲染逻辑均移除；键位与 Esc/Alt 透传行为不变）；只保留区域名、画面/数据通道等待或已连接、等待确认退出
+  等极简状态。覆盖层、进度与日志仍保留「区服 + 线路类型」标签。
+- **实时带宽显示**：底栏最右侧新增 `#stageNetSpeed`，显示 `带宽：X.XX MB/s`。每 1000ms 调用
+  `RTCPeerConnection.getStats()`，汇总所有 `inbound-rtp` 视频流（主码流/RTX/Simulcast）的
+  `bytesReceived` 实际字节增量，除以实际经过时间得到接收速率；**不使用画质档位估算，也不从配置码率
+  换算**。采样方式与官方 SDK `WebrtcStat` 每秒读取 `inbound-rtp` 视频 `bytesReceived` 的做法一致；
+  无可用统计时显示 `-- MB/s`，计数器回退/重连时重新建立基线。
+- **测试与文档**：新增 `src/network-speed.mjs` 与 `test/network-speed.test.mjs`（视频流汇总、音频/
+  非入站过滤、字节差速计算、计数器/时钟回退重置、占位格式）；`test/server-label.test.mjs` 增补
+  `formatServerRegion`；`test/gui-package.test.mjs` 更新底栏/状态静态断言并移除旧提示断言；版本与
+  发布说明更新到 0.3.17。
+- **未验证**：离线单测/静态断言与 Electron 离线冒烟不覆盖真实 WebRTC 视频流；真实账号下底栏网速
+  数值与官方页面显示对照、切换画质后的即时变化与长时刷新稳定性**尚未实机确认**。
 
 0.3.16 根据实机反馈继续修复鼠标锁定、点击与滚轮输入：
 - **非焦点不发送视角移动**：新增 `isGameWindowFocused()`（`document.hasFocus()` 且页面未隐藏），对 DOM
@@ -295,7 +312,7 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 
 ```
 experiment/direct-stream/
-  package.json            Electron 桌面版配置（0.3.16，Electron 45.8.2 / electron-builder 26.18.0）
+  package.json            Electron 桌面版配置（0.3.17，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/角色窗口/IPC/菜单/自定义协议/冒烟，
@@ -307,7 +324,7 @@ experiment/direct-stream/
                           相对/绝对鼠标模式、视频内容区锁定矩形、点击画面自动锁定与焦点门禁、
                           底部工具栏画质/帧率实时切换、断线自动重连/线路轮换、GameRestart 等待、
                           NoInputNotify 保活、Fe 6125 日志、ExitGame 退出确认、剪贴板写入、
-                          ServerMessage 结构化日志与画质增强 Beta 开关
+                          ServerMessage 结构化日志、画质增强 Beta 开关、极简底栏状态与实时带宽
     index.html            官方风格登录卡片、导入、启动器（含画质/帧率/画质增强 Beta 选项）、独立游戏舞台、
                           底部工具栏画质（含画质增强 Beta）/帧率面板页面
     style.css             深色界面、官方风格登录卡片与舞台样式（固定 48px 工具栏、向上弹出的画质/帧率面板、
@@ -334,7 +351,8 @@ experiment/direct-stream/
     gamepad.mjs           手柄设备类型识别、Xbox/PS4 映射/死区/轴换算、V2/旧版状态 diff 与震动解析（0.3.13）
     fe-stats.mjs          官方 Fe 统计公式/去重与 20 秒本地 6125 日志生成（0.3.13，不上传）
     window-layout.mjs     游戏窗口视频区/固定工具栏/窗框尺寸与显示器 workArea 等比适配计算
-    server-label.mjs      仅显示区服/线路类型的服务器标签与 IP/端口兜底脱敏
+    server-label.mjs      区服/线路类型标签、区服区域标签与 IP/端口兜底脱敏
+    network-speed.mjs     每秒采样 WebRTC inbound-rtp 视频 bytesReceived 的实际带宽计算与格式化（0.3.17）
     game-flow.mjs         主进程用的启动流程（登录云、选服、启动、排队、解析 GS）
     cloud.mjs             云游戏 API 客户端、时长/卡片选择、区服整理
     h5login.mjs           H5 登录接口、GeeTest 参数、会话文件读写
@@ -355,7 +373,7 @@ experiment/direct-stream/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.16-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+**下载 `cloud-wuwa-direct-0.3.17-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
 `CloudWuwaDirect.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
@@ -366,7 +384,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
   或鼠标/视角异常，请把 `data\logs\app.log` 脱敏后发给开发者排查（**不要**发送
   `data\session.json`、短信验证码、token 或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.16-win-x64.zip`（自带 node.exe 与
+- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.17-win-x64.zip`（自带 node.exe 与
   ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
@@ -450,14 +468,18 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
      显示系统光标或官方下发的自定义 `.ico` 光标（含热点），鼠标改为按画面内绝对坐标映射，
      辅助程序切到 absolute 模式（仅限位，不居中、不采集 Raw Input），退出菜单回到 `hide`
      后自动切回 relative 模式。
-   - **固定底部工具栏**：从左到右为「停止并关闭」、全屏 (F11)、画面操作提示（鼠标居中锁定在
-     画面内 / Win+Shift 释放或重新锁定 / Esc、Alt 原样发送 / F11 全屏）与当前连接状态；
-     没有运行日志按钮或日志抽屉，提示只在工具栏显示，不叠在视频画面上；启动器面板不再显示
-     大段用法说明文字。
-   - **服务器信息**：界面、覆盖层、进度与日志只显示区服和线路类型标签（如「区服 B · 直连线路」、
-     「云端游戏服务器 · 运营商匹配线路」；线路回退/异常时统一显示「首选线路」），**不显示也不
-     落盘游戏服务器 IP/端口**；服务器地址仅保留在主进程/渲染进程内部的 WebRTC 信令与候选改写中，
-     所有对外文本另有地址兜底脱敏。
+   - **固定底部工具栏**：从左到右为「停止并关闭」、全屏 (F11)、画质/帧率按钮、极简状态与
+     最右侧实时带宽。极简状态只显示区服区域（如「区服 B」「云端游戏服务器」）加上画面/数据通道
+     等待或已连接、等待确认退出等连接状态；不再显示画质/帧率/超分、键鼠/光标/鼠标锁定文本，
+     也移除了原 `#inputHint` 的 Win+Shift、Esc/Alt、F11 提示胶囊（键位行为不变）。实时带宽显示
+     `带宽：X.XX MB/s`，每 1000ms 从 `RTCPeerConnection.getStats()` 的 `inbound-rtp` 视频流
+     `bytesReceived` 实际字节增量计算，不使用画质档位估算或码率换算；暂无统计时显示 `-- MB/s`，
+     重连时重置基线。没有运行日志按钮或日志抽屉；启动器面板不再显示大段用法说明文字。
+   - **服务器信息**：覆盖层、进度与日志显示区服和线路类型标签（如「区服 B · 直连线路」、
+     「云端游戏服务器 · 运营商匹配线路」；线路回退/异常时统一显示「首选线路」）；底栏右下角
+     只显示区域标签（如「区服 B」），不显示线路类型。**任何界面与日志都不显示也不落盘游戏服务器
+     IP/端口**；服务器地址仅保留在主进程/渲染进程内部的 WebRTC 信令与候选改写中，所有对外文本
+     另有地址兜底脱敏。
    - **运行日志（仅文件）**：启动器与游戏窗口都不显示日志面板/按钮/抽屉；全部流程与诊断日志
      脱敏后追加写入程序目录 `data\logs\app.log`（超过 1 MiB 轮转为 `app.log.1`）。排查问题时
      请直接查看或发送该日志文件（不要发送 `session.json`、token、手机号或验证码）。
@@ -470,6 +492,8 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
      0.3.15 起画质面板内有「画质增强 Beta」本地 WebGL2 超分开关（需云端 `qualityEnhancement=1`
      且支持 WebGL2，失败自动回退原画）。0.3.16 起未锁定点击画面内容自动重锁、失焦忽略鼠标移动/
      滚轮、滚轮监听在聚焦的 window 上并优先标准 `deltaY`、锁定期间光标持续居中且解锁时回到画面中心。
+     0.3.17 起底栏右下角只保留区域名与极简连接状态，并在最右侧显示由 WebRTC 实际接收视频字节
+     计算的实时带宽（移除全部操作提示文字）。
    - 等待画面超过 1.5/5/12/25 秒时会记录连接状态、候选对、视频/音频 RTP 与解码统计，并给出
      卡在 ICE、DTLS/RTP、解码还是 `<video>` 自动播放的提示；12 秒后覆盖层也会显示原因摘要。
    - 每 5 秒汇总一次最近发送的键鼠包数/字节数、云端光标/鼠标锁定状态与 Esc/Alt 透传，便于排查
@@ -539,7 +563,8 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
 - 触摸/移动端输入未实现。所有输入协议为官方 H5 SDK 静态还原；使用者已确认 0.3.8 的 Raw Input
   居中锁定与视角连续转动正常，0.3.11 的 Win+Shift 按下即释放并在画面内立刻显示光标、Ctrl/Alt
   原样透传、启动器删除大段说明后的界面，以及 0.3.13 的重连/重启等待/保活/手柄、0.3.16 的未聚焦
-  忽略鼠标、点击画面自动锁定、光标持续居中/解锁居中与滚轮修复**仍待真实游戏实机验证**。
+  忽略鼠标、点击画面自动锁定、光标持续居中/解锁居中与滚轮修复、0.3.17 的极简底栏状态与实时带宽
+  显示**仍待真实游戏实机验证**。
 
 ## 从源码运行 / 开发
 
@@ -575,8 +600,9 @@ CLI 的 `wallet`、`nodes`、`start --dry-run` 只做接口/参数检查；`star
 本地 `ffplay`/`ffmpeg` 播放，且没有键鼠/手柄输入，仅适合定位登录、下发、信令、流媒体问题。
 CLI 的诊断解析器（`src/protocol.mjs`）仍保留较旧的命令集合与流程，**不包含** 0.3.13 的重连、
 `GameRestart` 等待、`NoInputNotify` 保活、手柄、Fe `6125` 本地日志以及 0.3.14 的 `ClipBoardCopy`
-剪贴板写入、`ExitGame` 退出确认、`ServerMessage` 结构化日志和 0.3.15 的画质增强 Beta 本地 WebGL2
-超分以及 0.3.16 的鼠标焦点门禁/点击自动锁定/持续居中/滚轮修复等 GUI 新功能；这些行为只在
+剪贴板写入、`ExitGame` 退出确认、`ServerMessage` 结构化日志、0.3.15 的画质增强 Beta 本地 WebGL2
+超分、0.3.16 的鼠标焦点门禁/点击自动锁定/持续居中/滚轮修复，以及 0.3.17 的极简底栏状态与
+WebRTC `inbound-rtp` 视频实际接收带宽显示等 GUI 新功能；这些行为只在
 桌面 GUI 渲染进程与浏览器安全模块中实现。CLI 的
 默认会话文件是它所在程序目录下的 `data\session.json`（与同一目录的 GUI 共用）；独立解包的 CLI
 zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`。Windows CLI 免安装包
@@ -639,6 +665,30 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 
 ## 修复与版本记录
 
+- **0.3.17**：精简右下角状态并新增实时带宽显示：
+  - **底栏状态瘦身**：`refreshStageStatus` 不再输出线路类型、画质/帧率/超分、键鼠/光标/鼠标锁定
+    等文本，只保留 `serverRegionLabel`（区服区域或「云端游戏服务器」）与画面/数据通道等待或
+    已连接、等待确认退出等极简状态；移除 `#inputHint` 元素、`.input-hint` 样式及 renderer 中
+    的提示文案逻辑（Win+Shift、Esc/Alt、F11 键位行为与 Esc/Alt 透传保持不变）。
+  - **区服区域标签**：`src/server-label.mjs` 新增 `formatServerRegion`（清洗控制字符、截断 48 字符，
+    空值回退「云端游戏服务器」）；主进程 `game:get-bootstrap` 新增返回 `serverRegion`
+    （`activeGameSession.summary.primaryRegion`），渲染进程据此生成 `serverRegionLabel` 供底栏
+    显示。覆盖层、进度与日志继续使用包含线路类型的 `serverLabel`。
+  - **实时带宽**：新增 `src/network-speed.mjs`：`extractInboundVideoBytes` 汇总
+    `RTCStatsReport` 中 `inbound-rtp` 且 `kind/mediaType=video` 的 `bytesReceived`；
+    `sampleNetworkSpeed` 按秒差分计算字节/秒并在计数器回退/时钟异常时重建基线；
+    `formatNetworkSpeed` 以 MiB/s 保留两位小数，无数据显示 `-- MB/s`。渲染进程
+    `startNetworkSpeedMonitor` 在每次 `establishConnection` 后以 `NETWORK_SPEED_POLL_INTERVAL_MS`
+    （1000ms）调用 `pc.getStats()`，经 `rt.connId`/`rt.pc`/meter 守卫忽略重连后的旧结果；
+    `teardownConnection` 与 `cleanupStageUi` 停止计时器并重置/隐藏显示。底栏最右侧
+    `#stageNetSpeed` 显示 `带宽：X.XX MB/s`，数值只来自真实接收字节，不按画质档位估算，也不从
+    配置码率换算。
+  - **测试与文档**：新增 `test/network-speed.test.mjs`（视频流汇总与过滤、差速计算、占位格式、
+    计数器/时钟回退）；`test/server-label.test.mjs` 增补 `formatServerRegion`；`test/gui-package.test.mjs`
+    更新底栏与状态断言（确认无旧提示/画质/鼠标/线路文本，确认带宽元素、样式、采样与生命周期
+    接线）并移除 `#inputHint` 断言；版本与发布说明更新到 0.3.17。
+  - **未验证**：上述行为仅经离线单元测试、静态断言与 Electron 离线冒烟；真实账号下底栏实时带宽
+    数值与官方页面对照、切换画质/断线重连后的刷新与重置表现，以及真实桌面上的底栏排版**尚未实机确认**。
 - **0.3.16**：根据实机反馈修复鼠标锁定、点击自动锁定、光标居中与滚轮输入：
   - **非焦点不发送视角移动**：`gui/renderer.mjs` 新增 `isGameWindowFocused()`（`document.hasFocus()`
     且页面未隐藏），在 DOM `mousemove`、主进程转发的 Raw Input `mouse-delta`、待发鼠标移动 rAF 回调与
@@ -1102,10 +1152,13 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
    性能、游戏内切换及重连自动恢复均**未实机验证**；官方远程 shader/colorEnhance 配置不可得，未实现。
    0.3.16 的未聚焦忽略鼠标、点击画面自动锁定、光标持续居中/释放居中与滚轮 `deltaY`/window 监听修复
    仅在离线单测/静态断言中覆盖，真实桌面焦点切换、鼠标居中/解锁位置与游戏内滚轮翻页**未实机验证**。
+   0.3.17 的底栏极简状态与实时带宽显示只经 `network-speed` 单测、静态断言和 Electron 离线冒烟验证；
+   真实账号下底栏排版、带宽数值与官方页面显示对照、切换画质/断线重连后的刷新与重置**未实机验证**。
 7. **功能范围**：0.3.13 已实现连接恢复/线路轮换、`authV2`+`auth` 恢复握手、`GameRestart` 等待、
    `NoInputNotify` 自动保活、手柄与本地 Fe `6125` 日志；0.3.14 增加剪贴板写入、`ExitGame` 退出确认
    与 `ServerMessage` 日志；0.3.15 增加画质增强 Beta 本地 WebGL2 超分；0.3.16 修复鼠标焦点门禁、
-   点击画面自动锁定、光标持续居中/解锁居中与滚轮输入。上述均为静态还原与离线测试，
+   点击画面自动锁定、光标持续居中/解锁居中与滚轮输入；0.3.17 精简底栏状态并新增基于
+   `inbound-rtp` 视频接收字节的实时带宽显示。上述均为静态还原与离线测试，
    **真实账号/真实网络/真实外设下尚未实测**；
    `keepLive` 仍按官方无回包处理（仅去重日志）；剪贴板日志永不记录文本内容，本版也不读取系统
    剪贴板；Fe 统计只在本地 `app.log` 输出，**不上报云端、不做任何外部统计上传**；没有移动端/
@@ -1126,12 +1179,14 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   0.3.4 增补 `computeVideoContentRect` 去黑边；0.3.6 增补 Esc 27/左右 Alt 164/165 归一化断言；
   0.3.8 增补 `updateLockedMouseState` 批量位移拆分、边缘持续累积、渲染矩形缩放与空输入复用
   状态用例；0.3.9 增补 Win+Shift+Alt 组合键识别与 Ctrl 不参与用例；0.3.11 更新为 Win+Shift
-  并断言 Alt 不参与组合键；0.3.16 增补 `normalizeWheelValue` 标准 `deltaY` 优先与旧属性回退用例）、`game-flow`（启动流程/排队/取消/摘要脱敏；0.3.7 增补进度与启动摘要只含区服/
+  并断言 Alt 不参与组合键；0.3.16 增补 `normalizeWheelValue` 标准 `deltaY` 优先与旧属性回退用例）、`network-speed`（0.3.17 新增：`inbound-rtp` 视频流求和与音频/非入站过滤、1000ms
+  间隔、`bytesReceived` 差速与 0.48/0.52 MB/s 格式化、计数器/时钟回退重置与 `-- MB/s` 占位）、
+  `game-flow`（启动流程/排队/取消/摘要脱敏；0.3.7 增补进度与启动摘要只含区服/
   线路标签、不出现 IP/端口）、`window-layout`（0.3.6 新增：目标分辨率内容区、高 DPI DIP 换算、
   超大分辨率在 workArea 内等比缩小、窗框扣除与默认 1080p 回退；0.3.7 增补固定 48px 工具栏
   位于视频区之外、极大分辨率缩放与极小工作区工具栏压缩用例）、`server-label`（0.3.7 新增：
   区服/线路标签与 IPv4/IPv6/端口脱敏，防误伤版本号/文本；0.3.8 断言回退标签统一为
-  「首选线路」）、`gui-package`（页面 ID/预加载通道/打包配置静态检查；0.3.4 增补官方握手
+  「首选线路」；0.3.17 增补 `formatServerRegion` 区域标签/清洗/截断断言）、`gui-package`（页面 ID/预加载通道/打包配置静态检查；0.3.4 增补官方握手
   顺序；0.3.5 增补登录桥接主进程门禁、宿主消息与首帧设置；0.3.6 增补双窗口角色鉴权与
   bootstrap 门禁、独立游戏窗口尺寸/菜单移除、无 Pointer Lock、Esc/Alt 直通、官方风格登录
   卡片与本地 logo 等静态断言；0.3.7 增补提示位于固定工具栏、启动器分辨率贯穿全部游戏协议、
@@ -1162,7 +1217,10 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   启动器复选框与设置读写、本地检测日志不泄漏 sdkData、自动开启/手动切换/锁定禁用/失败回退/重连
   清理、`game:report-super-resolution` 角色门禁与启动器同步的静态断言。0.3.16 在 `gui-package` 增补
   辅助程序 `relative/absolute` 模式、持续居中/释放居中、`isGameWindowFocused` 焦点门禁、
-  `clearPendingMouse`、点击内容区自动锁定与 window 滚轮监听的静态断言。**不访问任何线上接口**。
+  `clearPendingMouse`、点击内容区自动锁定与 window 滚轮监听的静态断言。0.3.17 在 `gui-package`
+  更新底栏状态断言（只显示区域名与连接状态，不含线路/画质/鼠标/Esc/Alt 提示），并增补
+  `#stageNetSpeed` 元素/样式、`serverRegion` bootstrap 字段、`inbound-rtp` 采样及连接生命周期
+  清理的静态断言。**不访问任何线上接口**。
 - `.github/workflows/direct-stream.yml`：`ubuntu-latest` + Node 24，安装依赖、`node --check`
   语法检查（含 `src/window-layout.mjs`、`src/server-label.mjs` 与测试）、`npm test`。
 - `.github/workflows/direct-stream-build.yml`：`windows-latest` + Node 24，安装依赖并运行离线测试；

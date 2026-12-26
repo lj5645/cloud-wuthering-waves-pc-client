@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   describeServerSource,
   formatServerLabel,
+  formatServerRegion,
   sanitizeServerAddressText,
 } from "../src/server-label.mjs";
 import { sanitizeLogText } from "../src/log-sanitize.mjs";
@@ -27,6 +28,15 @@ test("server labels describe only the region and allocated line type", () => {
   assert.ok(!/[\r\n\t]/.test(sanitized));
   assert.ok(sanitized.startsWith("区服 A "));
   assert.ok(sanitized.length <= 48 + "区服  · ".length + 10);
+
+  assert.equal(formatServerRegion({ region: "B" }), "区服 B");
+  assert.equal(formatServerRegion({ region: "  A  " }), "区服 A");
+  assert.equal(formatServerRegion({ region: "" }), "云端游戏服务器");
+  assert.equal(formatServerRegion({}), "云端游戏服务器");
+  assert.equal(formatServerRegion(null), "云端游戏服务器");
+  const regionOnly = formatServerRegion({ region: "A\n\t" + "x".repeat(80) });
+  assert.equal(regionOnly, `区服 A ${"x".repeat(46)}`);
+  assert.ok(!/[\r\n\t]/.test(regionOnly));
 });
 
 test("address sanitizer hides IPv4, host:port and bracketed IPv6 while keeping normal text", () => {

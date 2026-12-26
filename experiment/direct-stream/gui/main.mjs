@@ -932,8 +932,17 @@ function registerIpc() {
           region: activeGameSession.summary?.primaryRegion,
           source: target?.source,
         });
+      const serverRegion = activeGameSession.summary?.primaryRegion || "";
       appendAppLog("main", "游戏窗口已读取本次启动信息（sdkData 内容不记录）");
-      return { ok: true, appVersion: EXPERIMENT_VERSION, sdkData, target, options, serverLabel };
+      return {
+        ok: true,
+        appVersion: EXPERIMENT_VERSION,
+        sdkData,
+        target,
+        options,
+        serverLabel,
+        serverRegion,
+      };
     } catch (err) {
       return { ok: false, error: serializeError(err) };
     }

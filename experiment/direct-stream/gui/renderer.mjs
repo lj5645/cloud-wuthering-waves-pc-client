@@ -114,7 +114,18 @@ import {
   formatStatsSummary,
   summarizeStats,
 } from "../src/diagnostics.mjs";
-import { formatServerLabel, sanitizeServerAddressText } from "../src/server-label.mjs";
+import {
+  NETWORK_SPEED_POLL_INTERVAL_MS,
+  createNetworkSpeedMeter,
+  extractInboundVideoBytes,
+  formatNetworkSpeed,
+  sampleNetworkSpeed,
+} from "../src/network-speed.mjs";
+import {
+  formatServerLabel,
+  formatServerRegion,
+  sanitizeServerAddressText,
+} from "../src/server-label.mjs";
 
 const $ = (id) => document.getElementById(id);
 const api = window.wuwaDirect;
@@ -191,10 +202,10 @@ const ui = {
   stageMessage: $("stageMessage"),
   btnCancelConnect: $("btnCancelConnect"),
   btnRetryConnect: $("btnRetryConnect"),
-  inputHint: $("inputHint"),
   btnStopGame: $("btnStopGame"),
   btnStageFullscreen: $("btnStageFullscreen"),
   stageStatus: $("stageStatus"),
+  stageNetSpeed: $("stageNetSpeed"),
   stageQuality: $("stageQuality"),
   btnQualityToggle: $("btnQualityToggle"),
   stageQualityPanel: $("stageQualityPanel"),
@@ -1088,39 +1099,79 @@ function toggleMouseLockFromChord() {
 
 function refreshStageStatus(rt) {
   if (!rt || rt.closed) return;
-  const parts = [rt.serverLabel || "云端游戏服务器"];
+  const parts = [rt.serverRegionLabel || "云端游戏服务器"];
   if (rt.videoPlaying) parts.push("画面已连接");
   else if (rt.videoTrack) parts.push("已收到视频轨道，等待画面");
   else parts.push("等待画面");
-  if (rt.firstFrameSettingsSent) {
-    const quality = getBitrateGearInfo(
-      rt.options?.bitrateGear ?? state.currentOptions?.bitrateGear,
-    );
-    parts.push(`画质 ${quality.label}`);
-    parts.push(`帧率 ${getFpsInfo(rt.options?.fps ?? state.currentOptions?.fps).label}`);
-  }
-  if (rt.superResolutionEnabled) parts.push("画质增强开启");
   if (!rt.dcOpen) parts.push("等待数据通道");
-  else if (rt.cursorStatus === "show") parts.push("游戏显示光标");
-  else if (rt.cursorStatus === "hide") {
-    parts.push(state.mouseLocked ? "系统光标已隐藏" : "系统光标已显示");
-  } else parts.push("键鼠直通");
-  if (!state.mouseLockSupported) parts.push("鼠标锁定不可用");
-  else parts.push(state.mouseLocked ? "鼠标已居中锁定在画面内" : "鼠标已释放");
   if (rt.exitPromptActive) parts.push("等待确认退出");
   ui.stageStatus.textContent = parts.join(" · ");
-  const showHint = Boolean(rt.videoPlaying && rt.dcOpen && !rt.exitPromptActive);
-  ui.inputHint.hidden = !showHint;
-  if (showHint) {
-    const lockText = !state.mouseLockSupported
-      ? "鼠标锁定不可用"
-      : state.mouseLocked
-        ? "鼠标已居中锁定在画面内（Win+Shift 释放）"
-        : "鼠标已释放（Win+Shift 或点击画面重新锁定）";
-    ui.inputHint.textContent = `${lockText} · Esc/Alt 原样发送给游戏 · F11 全屏`;
-  }
+  updateNetworkSpeedUi(rt);
   updateQualityUi(rt);
   updateFpsUi(rt);
+}
+
+function updateNetworkSpeedUi(rt) {
+  if (!ui.stageNetSpeed) return;
+  if (!rt || rt.closed) {
+    ui.stageNetSpeed.hidden = true;
+    ui.stageNetSpeed.textContent = "";
+    return;
+  }
+  ui.stageNetSpeed.hidden = false;
+  ui.stageNetSpeed.textContent = `带宽：${formatNetworkSpeed(rt.netSpeedBytesPerSecond)}`;
+}
+
+// Poll the live inbound video RTP byte counter once per second, matching the
+// official SDK's WebrtcStat sampling. Values come from received bytes only,
+// never from configured quality tiers or server bitrate targets.
+function startNetworkSpeedMonitor(rt, pc) {
+  if (!rt || !pc) return;
+  stopNetworkSpeedMonitor(rt);
+  const connId = rt.connId;
+  const meter = createNetworkSpeedMeter();
+  rt.netSpeedMeter = meter;
+  let inFlight = false;
+  const isCurrent = () =>
+    isRuntimeActive(rt) && !rt.closed && rt.connId === connId && rt.pc === pc;
+  const sample = () => {
+    if (!isCurrent() || inFlight) return;
+    let request;
+    try {
+      request = pc.getStats();
+    } catch {
+      return;
+    }
+    inFlight = true;
+    Promise.resolve(request)
+      .then((report) => {
+        if (!isCurrent() || rt.netSpeedMeter !== meter) return;
+        const totalBytes = extractInboundVideoBytes(report);
+        if (totalBytes === null) return;
+        const bytesPerSecond = sampleNetworkSpeed(meter, totalBytes, Date.now());
+        if (bytesPerSecond === null || !isCurrent() || rt.netSpeedMeter !== meter) return;
+        rt.netSpeedBytesPerSecond = bytesPerSecond;
+        updateNetworkSpeedUi(rt);
+      })
+      .catch(() => {
+        // Live bandwidth display is best-effort; diagnostics logging handles errors.
+      })
+      .finally(() => {
+        inFlight = false;
+      });
+  };
+  rt.netSpeedTimer = setInterval(sample, NETWORK_SPEED_POLL_INTERVAL_MS);
+  sample();
+}
+
+function stopNetworkSpeedMonitor(rt) {
+  if (!rt) return;
+  if (rt.netSpeedTimer) {
+    clearInterval(rt.netSpeedTimer);
+    rt.netSpeedTimer = null;
+  }
+  rt.netSpeedMeter = null;
+  rt.netSpeedBytesPerSecond = null;
 }
 
 function blurStageUiFocus() {
@@ -1456,8 +1507,11 @@ function cleanupStageUi() {
   } catch {
     // ignore
   }
-  ui.inputHint.hidden = true;
   ui.stageStatus.textContent = "";
+  if (ui.stageNetSpeed) {
+    ui.stageNetSpeed.hidden = true;
+    ui.stageNetSpeed.textContent = "";
+  }
   if (ui.stageQuality) {
     ui.stageQuality.hidden = true;
     ui.stageQuality.classList.remove("mouse-locked");
@@ -1544,7 +1598,7 @@ function formatGsInfo(info) {
   return `ps4=${info?.ps4 ? 1 : 0} ps5=${info?.ps5 ? 1 : 0} input_ver=${ver} camera=${info?.camera ? 1 : 0}`;
 }
 
-function createRuntime(options, sdkData, target, serverLabel = "") {
+function createRuntime(options, sdkData, target, serverLabel = "", serverRegionLabel = "") {
   const superResolutionSupport = getSuperResolutionSupport(sdkData, {
     webgl2: detectWebGl2Support(),
   });
@@ -1553,6 +1607,7 @@ function createRuntime(options, sdkData, target, serverLabel = "") {
     sdkData,
     target,
     serverLabel: String(serverLabel || "云端游戏服务器").slice(0, 80),
+    serverRegionLabel: String(serverRegionLabel || "云端游戏服务器").slice(0, 60),
     closed: false,
     superResolutionEligible: superResolutionSupport.eligible,
     superResolutionWebgl2: superResolutionSupport.webgl2,
@@ -1667,6 +1722,9 @@ function createRuntime(options, sdkData, target, serverLabel = "") {
     mediaNotes: new Set(),
     lastStats: null,
     lastStatsAt: 0,
+    netSpeedMeter: null,
+    netSpeedTimer: null,
+    netSpeedBytesPerSecond: null,
     playingStatsLogged: false,
     inputStats: createInputStats(),
   };
@@ -2108,6 +2166,7 @@ function clearRestartTimers(rt) {
 // restart state for a follow-up connection attempt.
 function teardownConnection(rt, { sendExit = false } = {}) {
   if (!rt) return;
+  stopNetworkSpeedMonitor(rt);
   const dc = rt.dc;
   const remoteDc = rt.remoteDc;
   const ws = rt.ws;
@@ -5016,11 +5075,14 @@ async function connectBrowserStream(startResult, options) {
   const target = startResult.target;
   if (!sdkData || typeof sdkData !== "object") throw new Error("启动结果缺少 sdkData");
   if (!target?.ip || !target?.port) throw new Error("启动结果缺少游戏服务器地址");
+  const serverRegion =
+    startResult.serverRegion || startResult.primaryRegion || "";
   const serverLabel =
     startResult.serverLabel ||
     formatServerLabel({ region: startResult.primaryRegion, source: target.source });
+  const serverRegionLabel = formatServerRegion({ region: serverRegion });
 
-  const rt = createRuntime(options, sdkData, target, serverLabel);
+  const rt = createRuntime(options, sdkData, target, serverLabel, serverRegionLabel);
   runtime = rt;
   state.gamePhase = "connecting";
   renderPanels();
@@ -5059,6 +5121,7 @@ async function establishConnection(rt, { isReconnect = false, attemptNumber = 0 
     throw cancelledError();
   }
   rt.pc = pc;
+  startNetworkSpeedMonitor(rt, pc);
   const isCurrent = () =>
     isRuntimeActive(rt) && !rt.closed && rt.connId === connId && rt.pc === pc;
   const attemptText =
@@ -6181,8 +6244,8 @@ function finishBoot(webrtcProbe = null) {
         ui.btnFocusGame &&
         ui.gameVideo &&
         ui.btnStageFullscreen &&
-        ui.inputHint &&
         ui.stageStatus &&
+        ui.stageNetSpeed &&
         ui.stageQuality &&
         ui.btnQualityToggle &&
         ui.stageQualityPanel &&

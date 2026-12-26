@@ -566,23 +566,6 @@ main {
   }
 }
 
-.input-hint {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 58%;
-  padding: 5px 10px;
-  border-radius: 999px;
-  background: rgba(8, 12, 20, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #dbe7f7;
-  font-size: 12px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
 .stage-toolbar {
   position: relative;
   z-index: 20;
@@ -743,6 +726,17 @@ main {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.stage-net-speed {
+  flex: 0 0 auto;
+  color: #dbe7f7;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
 }
 
 /* ---------------------------------------------------------------------- */

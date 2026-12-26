@@ -289,20 +289,26 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   assert.match(inputSection, /if \(chordModifiersHeld\(\)\)/);
   assert.match(inputSection, /toggleMouseLockFromChord\(\)/);
   assert.match(renderer, /function toggleMouseLockFromChord\(\)[\s\S]*?releaseAllInputs\(rt\)/);
-  assert.match(renderer, /Esc\/Alt 原样发送给游戏/);
+  assert.doesNotMatch(renderer, /Esc\/Alt 原样发送给游戏/);
   assert.match(input, /Escape:\s*27,/);
   assert.match(input, /if \(code === "AltLeft"\) return 164;/);
   assert.match(input, /if \(code === "AltRight"\) return 165;/);
-  assert.match(html, /Esc\/Alt 原样发送给游戏/);
+  assert.doesNotMatch(html, /Esc\/Alt 原样发送给游戏/);
   assert.ok(!/Ctrl\+Alt/.test(html));
   const toolbarStart = html.indexOf('<div class="stage-toolbar">');
   assert.ok(toolbarStart > 0);
-  const hintIndex = html.indexOf('id="inputHint"');
-  assert.ok(hintIndex > toolbarStart, "input hint must live in the bottom toolbar, not the video overlay");
-  assert.ok(!html.slice(html.indexOf('id="videoStage"'), toolbarStart).includes('id="inputHint"'));
-  assert.match(html, /id="inputHint"[\s\S]*?鼠标已居中锁定在画面内（Win\+Shift 释放\/重新锁定）[\s\S]*?Esc\/Alt 原样发送给游戏[\s\S]*?F11 全屏/);
+  const netSpeedIndex = html.indexOf('id="stageNetSpeed"');
+  assert.ok(netSpeedIndex > toolbarStart, "bandwidth display must live in the bottom toolbar");
+  assert.match(
+    html,
+    /<span id="stageStatus" class="stage-status"><\/span>\s*<span id="stageNetSpeed" class="stage-net-speed" hidden>带宽：-- MB\/s<\/span>/,
+  );
+  assert.doesNotMatch(html, /id="inputHint"|input-hint/);
+  assert.doesNotMatch(renderer, /inputHint|input-hint/);
+  assert.doesNotMatch(html, /鼠标已居中锁定在画面内|Esc\/Alt 原样发送给游戏/);
   assert.match(css, /\.stage-toolbar\s*\{[\s\S]*?flex:\s*0 0 48px;[\s\S]*?height:\s*48px;/);
-  assert.match(css, /\.input-hint\s*\{[\s\S]*?flex:\s*0 1 auto;/);
+  assert.match(css, /\.stage-net-speed\s*\{[\s\S]*?font-variant-numeric:\s*tabular-nums;/);
+  assert.doesNotMatch(css, /\.input-hint/);
 });
 
 test("host game login bridge is gated by main, persistent, and never logs credentials", () => {
@@ -405,7 +411,7 @@ test("launcher and dedicated game window are isolated, role-scoped and size to t
   assert.doesNotMatch(stateHandler, /sdkData|\btarget\b/);
   assert.match(
     main,
-    /ipcMain\.handle\("game:get-bootstrap"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);[\s\S]*?if \(!gameLaunchGranted \|\| !activeGameSession\)[\s\S]*?return \{ ok: true, appVersion: EXPERIMENT_VERSION, sdkData, target, options, serverLabel \};/,
+    /ipcMain\.handle\("game:get-bootstrap"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);[\s\S]*?if \(!gameLaunchGranted \|\| !activeGameSession\)[\s\S]*?const serverRegion = activeGameSession\.summary\?\.primaryRegion \|\| "";[\s\S]*?return \{\s*ok: true,\s*appVersion: EXPERIMENT_VERSION,\s*sdkData,\s*target,\s*options,\s*serverLabel,\s*serverRegion,\s*\};/,
   );
   assert.match(main, /游戏窗口已读取本次启动信息（sdkData 内容不记录）/);
   assert.match(main, /ipcMain\.handle\("game:report-status"[\s\S]*?if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);/);
@@ -1029,8 +1035,11 @@ test("in-game toolbar quality/FPS controls use official protocol and sync launch
     renderer.indexOf("function refreshStageStatus"),
     renderer.indexOf("function blurStageUiFocus"),
   );
-  assert.match(refresh, /parts\.push\(`画质 \$\{quality\.label\}`\)/);
-  assert.match(refresh, /parts\.push\(`帧率 \$\{getFpsInfo\(rt\.options\?\.fps \?\? state\.currentOptions\?\.fps\)\.label\}`\)/);
+  assert.match(refresh, /const parts = \[rt\.serverRegionLabel \|\| "云端游戏服务器"\];/);
+  assert.doesNotMatch(refresh, /parts\.push\(`画质 \$\{quality\.label\}`\)/);
+  assert.doesNotMatch(refresh, /parts\.push\(`帧率/);
+  assert.doesNotMatch(refresh, /mouseLocked|mouseLockSupported|cursorStatus|superResolutionEnabled/);
+  assert.match(refresh, /updateNetworkSpeedUi\(rt\);/);
   assert.match(refresh, /updateQualityUi\(rt\);/);
   assert.match(refresh, /updateFpsUi\(rt\);/);
   const cleanup = renderer.slice(
@@ -1049,6 +1058,7 @@ test("in-game toolbar quality/FPS controls use official protocol and sync launch
   );
   for (const id of [
     "stageQuality",
+    "stageNetSpeed",
     "btnQualityToggle",
     "stageQualityPanel",
     "btnQualityGear1",
@@ -1306,7 +1316,7 @@ test("画质增强 Beta uses official support gating, local WebGL2 overlay and l
   assert.match(failureFn, /saveSettings\(\);/);
   assert.match(failureFn, /回退原画/);
   assert.match(failureFn, /reportGameSuperResolution\(false\);/);
-  assert.match(renderer, /if \(rt\.superResolutionEnabled\) parts\.push\("画质增强开启"\)/);
+  assert.doesNotMatch(renderer, /if \(rt\.superResolutionEnabled\) parts\.push\("画质增强开启"\)/);
   assert.match(renderer, /updateSuperResolutionUi\(rt\);\s*\n\s*if \(!isGameRole \|\| !ui\.stageQuality\) return;/);
   assert.match(renderer, /if \(!isLiveControlAvailable\(rt\) \|\| !rt\.superResolutionSupported\)/);
   assert.match(renderer, /ui\.btnSuperRes\.disabled = locked;/);
@@ -1360,4 +1370,61 @@ test("画质增强 Beta uses official support gating, local WebGL2 overlay and l
   assert.match(reportHandler, /return \{ ok: true, enabled \};/);
   assert.match(main, /"reportGameSuperResolution",/);
   assert.match(preload, /reportGameSuperResolution: \(payload\) => invoke\("game:report-super-resolution", payload\)/);
+});
+
+test("bottom-right status is region-only and live bandwidth comes from WebRTC inbound video bytes", () => {
+  const renderer = read("gui/renderer.mjs");
+  const main = read("gui/main.mjs");
+  const html = read("gui/index.html");
+  const css = read("gui/style.css");
+
+  assert.match(renderer, /from "\.\.\/src\/network-speed\.mjs";/);
+  assert.match(
+    renderer,
+    /NETWORK_SPEED_POLL_INTERVAL_MS,\s*createNetworkSpeedMeter,\s*extractInboundVideoBytes,\s*formatNetworkSpeed,\s*sampleNetworkSpeed,/,
+  );
+  const refresh = renderer.slice(
+    renderer.indexOf("function refreshStageStatus"),
+    renderer.indexOf("function blurStageUiFocus"),
+  );
+  assert.match(refresh, /const parts = \[rt\.serverRegionLabel \|\| "云端游戏服务器"\];/);
+  assert.match(refresh, /ui\.stageStatus\.textContent = parts\.join\(" · "\);/);
+  assert.doesNotMatch(refresh, /直连线路|首选线路|运营商匹配线路/);
+  assert.doesNotMatch(refresh, /画质增强开启|键鼠直通|游戏显示光标|系统光标已隐藏|系统光标已显示/);
+  assert.doesNotMatch(refresh, /鼠标已居中锁定|鼠标已释放|鼠标锁定不可用|Win\+Shift|Esc\/Alt|F11/);
+  assert.doesNotMatch(refresh, /firstFrameSettingsSent|getBitrateGearInfo|getFpsInfo/);
+
+  const monitor = renderer.slice(
+    renderer.indexOf("function startNetworkSpeedMonitor"),
+    renderer.indexOf("function stopNetworkSpeedMonitor"),
+  );
+  assert.match(monitor, /request = pc\.getStats\(\);/);
+  assert.match(monitor, /extractInboundVideoBytes\(report\)/);
+  assert.match(monitor, /sampleNetworkSpeed\(meter, totalBytes, Date\.now\(\)\)/);
+  assert.match(monitor, /setInterval\(sample, NETWORK_SPEED_POLL_INTERVAL_MS\)/);
+  assert.match(monitor, /rt\.netSpeedMeter !== meter/);
+  assert.match(monitor, /rt\.connId === connId && rt\.pc === pc/);
+
+  const uiFn = renderer.slice(
+    renderer.indexOf("function updateNetworkSpeedUi"),
+    renderer.indexOf("function startNetworkSpeedMonitor"),
+  );
+  assert.match(uiFn, /带宽：\$\{formatNetworkSpeed\(rt\.netSpeedBytesPerSecond\)\}/);
+
+  assert.match(renderer, /const serverRegion =\s*startResult\.serverRegion \|\| startResult\.primaryRegion \|\| "";/);
+  assert.match(renderer, /const serverRegionLabel = formatServerRegion\(\{ region: serverRegion \}\);/);
+  assert.match(renderer, /createRuntime\(options, sdkData, target, serverLabel, serverRegionLabel\)/);
+  assert.match(renderer, /function createRuntime\(options, sdkData, target, serverLabel = "", serverRegionLabel = ""\)/);
+  assert.match(renderer, /rt\.pc = pc;\s*startNetworkSpeedMonitor\(rt, pc\);/);
+  assert.match(renderer, /function teardownConnection\(rt, \{ sendExit = false \} = \{\}\) \{\s*if \(!rt\) return;\s*stopNetworkSpeedMonitor\(rt\);/);
+  const cleanup = renderer.slice(
+    renderer.indexOf("function cleanupStageUi"),
+    renderer.indexOf("// Runtime lifecycle"),
+  );
+  assert.match(cleanup, /ui\.stageNetSpeed\.hidden = true;[\s\S]*?ui\.stageNetSpeed\.textContent = "";/);
+
+  assert.match(main, /const serverRegion = activeGameSession\.summary\?\.primaryRegion \|\| "";/);
+  assert.match(main, /serverLabel,\s*serverRegion,/);
+  assert.match(html, /id="stageNetSpeed"[^>]*>带宽：-- MB\/s</);
+  assert.match(css, /\.stage-net-speed\s*\{[\s\S]*?font-variant-numeric:\s*tabular-nums;[\s\S]*?white-space:\s*nowrap;/);
 });
