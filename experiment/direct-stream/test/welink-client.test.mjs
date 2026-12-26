@@ -369,6 +369,7 @@ test("WelinkClient runs the full proxy signaling and data channel command flow",
     "connected",
     "protocol_error",
     "signal_closed",
+    "signal_message",
   ]) {
     client.on(name, (payload) => events.push({ name, payload }));
   }
