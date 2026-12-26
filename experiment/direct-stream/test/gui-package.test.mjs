@@ -804,9 +804,10 @@ test("in-game floating quality button switches official 超清/均衡 tiers live
   assert.match(renderer, /\.stage-overlay, \.stage-toolbar, \.stage-quality/);
   assert.match(renderer, /refreshStageStatus[\s\S]*?parts\.push\(`画质 \$\{quality\.label\}`\)/);
   assert.match(renderer, /function cleanupStageUi[\s\S]*?ui\.stageQuality\.hidden = true;[\s\S]*?closeQualityPanel\(\);/);
+  const uiReadyStart = renderer.indexOf("uiReady: Boolean(");
   const uiReady = renderer.slice(
-    renderer.indexOf("uiReady: Boolean("),
-    renderer.indexOf("role: windowRole"),
+    uiReadyStart,
+    renderer.indexOf("window.__wuwaReady = true", uiReadyStart),
   );
   for (const id of [
     "stageQuality",
