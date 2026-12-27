@@ -12,7 +12,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -x
-          curl -s -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/installation/repositories | head -c 1200 || true
+          curl -s -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/installation/repositories | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d["repositories"][0]; print("permissions=", r.get("permissions")); print("role_name=", r.get("role_name")); print("keys=", sorted(r.keys()))' || true
           echo
           gh api -i -X POST repos/lj5645/cloud-wuthering-waves-pc-client/git/refs \
             -f ref=refs/tags/perm-probe2-tag \
