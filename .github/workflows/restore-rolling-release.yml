@@ -25,6 +25,16 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
 
+      - name: Diagnose token write permission
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -x
+          gh api -i -X POST repos/lj5645/cloud-wuthering-waves-pc-client/git/refs \
+            -f ref=refs/tags/release-perm-probe-52154668488 \
+            -f sha=e9c7362fae4afa604317183538b328c0dcacb10f || true
+          gh api -X DELETE repos/lj5645/cloud-wuthering-waves-pc-client/git/refs/tags/release-perm-probe-52154668488 || true
+
       - name: Publish rolling release (direct-stream-latest)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
