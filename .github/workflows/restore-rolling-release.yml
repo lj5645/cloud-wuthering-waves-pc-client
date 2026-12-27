@@ -79,6 +79,6 @@ jobs:
             --repo lj5645/cloud-wuthering-waves-pc-client \
             "dist/$gui_zip" "dist/$cli_zip" dist/MD5SUMS.txt \
             --latest \
-            --target e9c7362fae4afa604317183538b328c0dcacb10f \
+            --target "${{ github.sha }}" \
             --title "Cloud Wuthering Waves PC Client v0.3.25" \
             --notes-file notes.md
