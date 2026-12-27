@@ -1,0 +1,20 @@
+name: perm-probe2
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe default token write
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -x
+          curl -s -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/installation/repositories | head -c 1200 || true
+          echo
+          gh api -i -X POST repos/lj5645/cloud-wuthering-waves-pc-client/git/refs \
+            -f ref=refs/tags/perm-probe2-tag \
+            -f sha=e9c7362fae4afa604317183538b328c0dcacb10f || true
+          gh api -X DELETE repos/lj5645/cloud-wuthering-waves-pc-client/git/refs/tags/perm-probe2-tag || true
