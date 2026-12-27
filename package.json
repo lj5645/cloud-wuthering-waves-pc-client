@@ -34,8 +34,6 @@
       "gui/**/*",
       "src/**/*",
       "build/icon.ico",
-      "build/icon.png",
-      "README.md",
       "package.json"
     ],
     "asar": true,

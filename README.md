@@ -14,7 +14,6 @@
 1. 将压缩包解压到有写入权限的目录（不要放在 `Program Files` 等只读目录）。
 2. 双击 `CloudWutheringWavesPCClient.exe`。
 3. 如果 Windows SmartScreen 提示“已保护你的电脑”，点「更多信息」→「仍要运行」。
-4. 不需要安装 Node.js、FFmpeg 或其他依赖；本机数据和日志保存在 exe 旁边的 `data` 文件夹。
 
 ## 登录
 

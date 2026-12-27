@@ -1,18 +1,12 @@
 # dependencies / build output
 node_modules/
 dist/
-release-files/
+build/native/
+
+# packaged artifacts / checksums
 *.zip
-*.AppImage
-*.tar.gz
 MD5SUMS.txt
 
-# local / user files
-*.user
-*.suo
-.vs/
-
-# scratch
+# local data and test scratch
 data/
-smoke_result.txt
-smoke_result.*.txt
+smoke_result*.txt
