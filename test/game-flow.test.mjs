@@ -502,6 +502,8 @@ test("prepareGame runs wallet, region sync, speed and score steps", async () => 
   assert.equal(scoreDone.regions.length, 2);
   assert.equal(scoreDone.regions[0].name, "B");
   assert.ok(logs.length > 0);
+  assert.ok(logs.includes("[ping] 测速节点延迟：n1=20ms"));
+  assert.ok(logs.includes("[score] 区服延迟排序：1.B 30ms 状态=0；2.A 50ms 状态=1 推荐"));
 
   assert.equal(prepared.options.width, 1280);
   assert.equal(prepared.options.height, 720);

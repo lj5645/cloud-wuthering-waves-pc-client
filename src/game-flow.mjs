@@ -320,6 +320,15 @@ export async function prepareGame(options = {}) {
     `测速完成: ${speed.nodeResult.length} 个节点可用，${speed.failedCount}/${speed.lines.length} 条线路失败`,
     { nodeCount: speed.nodeResult.length, failedCount: speed.failedCount, lineCount: speed.lines.length },
   );
+  const pingDetail = [...speed.nodeResult]
+    .sort((a, b) => Number(a.pingResult) - Number(b.pingResult))
+    .map((entry) => {
+      const delay = Number(entry.pingResult);
+      const name = entry.nodeName || entry.nodeId || "节点";
+      return `${name}=${Number.isFinite(delay) ? delay : "?"}ms`;
+    })
+    .join("，");
+  if (pingDetail) log(`[ping] 测速节点延迟：${pingDetail}`);
 
   emit("score", "正在获取区服节点列表...");
   const scoreResp = await cloud.getRegionToScore(toRegionDelayBody(speed.nodeResult));
@@ -337,6 +346,16 @@ export async function prepareGame(options = {}) {
   emit("score", `区服 ${regions.length} 个，节点 ${nodeList.length} 个，首选 ${regions[0].name}`, {
     regions: regionSummary,
   });
+  const regionDetail = regions
+    .map((region, index) => {
+      const delay = Number(region.ping);
+      const parts = [`${index + 1}.${region.name} ${Number.isFinite(delay) ? `${delay}ms` : "延迟未知"}`];
+      if (Number.isFinite(Number(region.state))) parts.push(`状态=${Number(region.state)}`);
+      if (region.recommend) parts.push("推荐");
+      return parts.join(" ");
+    })
+    .join("；");
+  if (regionDetail) log(`[score] 区服延迟排序：${regionDetail}`);
 
   const launchParams = buildLaunchParams({
     width: gameOptions.width,
