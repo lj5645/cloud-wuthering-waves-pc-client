@@ -29,7 +29,7 @@ export function resolveAppBaseDir({
 export function resolveDefaultDataDir({
   execPath = process.execPath,
   moduleRoot = MODULE_ROOT,
-  envDir = process.env.CLOUD_WUWA_DIRECT_DATA_DIR,
+  envDir = process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_DATA_DIR || process.env.CLOUD_WUWA_DIRECT_DATA_DIR,
   exists = fs.existsSync,
 } = {}) {
   const env = cleanDir(envDir);
@@ -40,7 +40,7 @@ export function resolveDefaultDataDir({
 // Electron data directory: next to the executable (or AppImage) when packaged,
 // package root in development. Matches the main-branch portable layout.
 export function resolveElectronDataDir({
-  envDir = process.env.CLOUD_WUWA_DIRECT_DATA_DIR,
+  envDir = process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_DATA_DIR || process.env.CLOUD_WUWA_DIRECT_DATA_DIR,
   appImage = process.env.APPIMAGE,
   isPackaged = false,
   executableDir,

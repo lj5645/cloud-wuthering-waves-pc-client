@@ -114,7 +114,7 @@ export function buildPlaybackSdp({ answerSdp, videoPort, audioPort, host = "127.
   const lines = [
     "v=0",
     `o=- 0 0 IN IP4 ${host}`,
-    "s=cloud-wuwa-direct",
+    "s=cloud-wuthering-waves-pc-client",
     `c=IN IP4 ${host}`,
     "t=0 0",
   ];

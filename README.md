@@ -1,7 +1,7 @@
-# cloud-wuwa-direct（云·鸣潮直连桌面端）
+# Cloud Wuthering Waves PC Client
 
 本仓库主分支为直连桌面端。**0.3.1 起是一个可直接双击运行的 Electron
-桌面窗口程序**（当前版本 0.3.18）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
+桌面窗口程序**（当前版本 0.3.19）：不用套官方网页，也没有命令窗；在界面里登录/导入本机会话、
 查看时长、选分辨率与帧率，点「开始游戏」后由 Chromium 原生 WebRTC + WebSocket + DataChannel
 直连云·鸣潮云端，用 `<video>/<audio>` 播放游戏画面与声音，并发送键鼠输入。命令行（`cli.mjs`）
 仍保留用于排查问题，但不再是主要使用方式。所有本机会话、设置、缓存与运行日志都保存在主程序
@@ -12,6 +12,13 @@
 0.3.6 拆分为启动器窗口与独立游戏窗口，移除 Pointer Lock，Esc/Alt 原样发送给游戏，登录改为官方
 H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按启动器设置的分辨率贯穿全部游戏协议、
 隐藏服务器 IP/端口且仅显示区服/线路标签。
+
+0.3.19 项目改名：
+- 项目名改为 **Cloud Wuthering Waves PC Client**（中文：云鸣潮PC客户端）：GitHub 仓库与包名为
+  `cloud-wuthering-waves-pc-client`，Windows 主程序/启动器为 `CloudWutheringWavesPCClient.exe`，
+  原生鼠标辅助程序为 `CloudWutheringWavesMouseLock.exe`，GUI 产物为
+  `cloud-wuthering-waves-pc-client-0.3.19-win-x64.zip`（CLI 版文件名另加 `-cli`）。
+- 运行逻辑与界面功能与 0.3.18 相同；旧版本保存的本地设置 key 与旧环境变量仍兼容读取。
 
 0.3.18 仓库整理：
 - **直连桌面端设为主项目**：原 `experiment/direct-stream/` 下的应用移至仓库根目录并作为 `master`
@@ -248,7 +255,7 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
   ├─ 游戏窗口：启动成功后自动创建，视频区域按启动器所选目标分辨率（物理像素 ÷ 显示器缩放）
   │    设置内容区，底部固定 48px 工具栏加在视频区域之外；用 screen.getDisplayMatching +
   │    显示器 workArea + 窗框尺寸计算位置，必要时等比缩小居中
-  ├─ 原生鼠标锁定辅助程序（Windows，resources/native/CloudWuwaMouseLock.exe）：
+  ├─ 原生鼠标锁定辅助程序（Windows，resources/native/CloudWutheringWavesMouseLock.exe）：
   │    隐藏窗口注册 Raw Input（WM_INPUT/RIDEV_INPUTSINK）按 8ms 聚合相对位移，向 stdout 写
   │    `delta <dx> <dy>`；主进程解析后以 window:event {type:"mouse-delta"} 转给游戏窗口。
   │    stdin 接收 `lock <hwnd> <left> <top> <right> <bottom> <relative|absolute>` / `release` / `quit`：
@@ -317,8 +324,8 @@ H5 风格紧凑卡片；0.3.7 将提示移到固定 48px 底部工具栏、按�
 ## 目录
 
 ```
-cloud-wuwa-direct/
-  package.json            Electron 桌面版配置（0.3.18，Electron 45.8.2 / electron-builder 26.18.0）
+cloud-wuthering-waves-pc-client/
+  package.json            Electron 桌面版配置（0.3.19，Electron 45.8.2 / electron-builder 26.18.0）
   cli.mjs                 命令行入口（保留用于诊断：conf/ping/login/wallet/nodes/start/cancel）
   gui/
     main.mjs              Electron 主进程：登录/会话/云接口/角色窗口/IPC/菜单/自定义协议/冒烟，
@@ -341,7 +348,7 @@ cloud-wuwa-direct/
                           ClipCursor/持续居中、relative/absolute 模式与释放前居中（CI 用 csc 编译为 exe）
   build/
     icon.ico / icon.png   应用图标（官方 logo）
-    native/CloudWuwaMouseLock.exe  CI 编译产物（未入库，打包进 resources/native/）
+    native/CloudWutheringWavesMouseLock.exe  CI 编译产物（未入库，打包进 resources/native/）
   src/
     constants.mjs         公开的官方前端配置（H5/CLOUD/WELINK 常量、心跳/退出字节、画质档位）
     quality.mjs           官方超清/均衡画质档位、30/60 帧率选项、实时切换包顺序与旧设置迁移（0.3.10/0.3.12）
@@ -371,7 +378,7 @@ cloud-wuwa-direct/
     playback.mjs / relay.mjs  CLI 的 ffplay/ffmpeg 播放与本地 UDP 转发
     util.mjs              uuidV7、脱敏、sleep/abort 等
   test/                   node:test 离线单元测试（不访问网络）
-  launcher/CloudWuwaDirect.cs  CLI 免安装包的 exe 启动器源码
+  launcher/CloudWutheringWavesPCClient.cs  CLI 免安装包的 exe 启动器源码
 ```
 
 ## Windows 直接下载即用（推荐）
@@ -379,19 +386,19 @@ cloud-wuwa-direct/
 CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` 上测试、构建并发布到
 滚动预发布 `direct-stream-latest`（Actions 页也有 artifact）。
 
-**下载 `cloud-wuwa-direct-0.3.18-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
-`CloudWuwaDirect.exe`：
+**下载 `cloud-wuthering-waves-pc-client-0.3.19-win-x64.zip`（桌面 GUI 版）**，解压后直接双击目录里的
+`CloudWutheringWavesPCClient.exe`：
 
 - 这是一个真正的窗口程序，不会再弹出命令提示符窗口。
 - 包内自带 Electron 运行时，不需要安装 Node.js、FFmpeg 或任何依赖。
-- 程序会把全部本机数据写到 `CloudWuwaDirect.exe` 所在目录的 `data` 文件夹（首次运行会自动
+- 程序会把全部本机数据写到 `CloudWutheringWavesPCClient.exe` 所在目录的 `data` 文件夹（首次运行会自动
   创建），因此请把压缩包解压到有写入权限的目录；不要放在只读的 `Program Files` 下。
 - 运行日志只写入 `data\logs\app.log`（界面不再显示日志面板/按钮）。如果卡在“等待游戏画面”
   或鼠标/视角异常，请把 `data\logs\app.log` 脱敏后发给开发者排查（**不要**发送
   `data\session.json`、短信验证码、token 或账号密码）。
 - 未做代码签名，Windows SmartScreen 可能弹出“已保护你的电脑”；如继续请点「更多信息 → 仍要运行」。
-- 想用旧的命令行诊断版可另下 `cloud-wuwa-direct-cli-0.3.18-win-x64.zip`（自带 node.exe 与
-  ffmpeg/ffplay，双击 `CloudWuwaDirect.exe` 会进入交互命令模式）。
+- 想用旧的命令行诊断版可另下 `cloud-wuthering-waves-pc-client-cli-0.3.19-win-x64.zip`（自带 node.exe 与
+  ffmpeg/ffplay，双击 `CloudWutheringWavesPCClient.exe` 会进入交互命令模式）。
 
 ### 界面使用步骤
 
@@ -403,7 +410,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
    - 也可以导入已有登录信息：展开「导入已有登录信息」，粘贴本机 CLI 的 `session.json` 或包含
      `token`/`cuid`/`sdk_openid` 等字段的 JSON，或点「从文件导入...」。本机已保存的会话位于主程序
      目录的 `data\session.json`，下次打开会被自动识别，无需重复导入。CLI 若与 GUI 使用同一程序
-     目录（或同一 `CLOUD_WUWA_DIRECT_DATA_DIR`）会共用这份会话；独立解包的 CLI zip 有自己的
+     目录（或同一 `CLOUD_WUTHERING_WAVES_PC_CLIENT_DATA_DIR`）会共用这份会话；独立解包的 CLI zip 有自己的
      `data\session.json`，请用「从文件导入...」选择该文件。
      旧版保存在 `%USERPROFILE%\.cloud-wuwa-direct\session.json` 的文件不再自动读取；如需沿用，
      请在界面里用「从文件导入...」导入一次。
@@ -578,7 +585,7 @@ CI 工作流 `.github/workflows/direct-stream-build.yml` 在 `windows-latest` �
 `electron@45.8.2`、`electron-builder@26.18.0`。
 
 ```bash
-cd cloud-wuwa-desktop
+cd cloud-wuthering-waves-pc-client
 npm install
 npm start          # 启动 Electron GUI
 npm test           # 离线单元测试（不访问网络）
@@ -612,7 +619,7 @@ WebRTC `inbound-rtp` 视频实际接收带宽显示等 GUI 新功能；这些行
 桌面 GUI 渲染进程与浏览器安全模块中实现。CLI 的
 默认会话文件是它所在程序目录下的 `data\session.json`（与同一目录的 GUI 共用）；独立解包的 CLI
 zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`。Windows CLI 免安装包
-（`cloud-wuwa-direct-cli-<version>-win-x64.zip`）自带 `node.exe`、`werift` 依赖和
+（`cloud-wuthering-waves-pc-client-cli-<version>-win-x64.zip`）自带 `node.exe`、`werift` 依赖和
 `ffmpeg/ffplay`，仍是旧的命令窗交互模式。
 
 ### CLI start 选项（摘要）
@@ -632,7 +639,8 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 - 本机持久化数据全部集中在主程序目录的 `data` 文件夹：`session.json`（登录会话）、
   Chromium/Electron 的 `userData` 与 `sessionData`（localStorage 设置、缓存）、`logs`
   （含 `app.log`）、`crash-dumps`。程序不再默认读写 `%USERPROFILE%\.cloud-wuwa-direct`
-  或 `%APPDATA%`；也支持用环境变量 `CLOUD_WUWA_DIRECT_DATA_DIR` 手动指定 `data` 之外的位置。
+  或 `%APPDATA%`；也支持用环境变量 `CLOUD_WUTHERING_WAVES_PC_CLIENT_DATA_DIR` 手动指定 `data`
+  之外的位置。旧版的 `CLOUD_WUWA_DIRECT_DATA_DIR` / `CLOUD_WUWA_DIRECT_SESSION` 仍兼容读取。
 - 渲染进程启用了 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、CSP
   （仅 `wuwa://app` 自身脚本/样式/媒体），只通过 `preload.cjs` 的 `window.wuwaDirect` 调用
   主进程接口；`window.open` 被拒绝，导航限制在 `wuwa://app/`。
@@ -670,6 +678,16 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
   登录 token 或密码**。
 
 ## 修复与版本记录
+
+- **0.3.19**：项目改名：
+  - GitHub 仓库、包名、产物与 `appId` 改为 `cloud-wuthering-waves-pc-client`；产品名、主程序与 CLI 启动器改为
+    `CloudWutheringWavesPCClient`（启动器界面与窗口标题为 `Cloud Wuthering Waves PC Client`），原生鼠标辅助程序改为
+    `CloudWutheringWavesMouseLock`；CLI 与环境变量同步新名称（`CLOUD_WUTHERING_WAVES_PC_CLIENT_DATA_DIR` /
+    `CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION`，旧 `CLOUD_WUWA_DIRECT_*` 仍兼容）；渲染进程旧的
+    `cloudWuwaDirect.gui.settings.v1` localStorage 设置会回退读取并改用新 key `cloudWutheringWavesPCClient.gui.settings.v1`。
+  - 版本号递增到 0.3.19；应用逻辑与功能与 0.3.18 相同。
+  - **测试**：更新 `gui-package` / `storage` / `playback` / `h5login` 的包名、可执行文件名、标题与环境变量断言；未改运行逻辑。
+  - **未验证**：沿用 0.3.17/0.3.18 的全部未实机验证项；构建与 Electron 冒烟只由 GitHub Actions 验证。
 
 - **0.3.18**：仓库结构调整：
   - 将原 `experiment/direct-stream/` 的直连桌面端移至仓库根目录，并作为 `master` 主分支内容发布；
@@ -1240,14 +1258,14 @@ zip 使用自己的 `data` 文件夹，可在 GUI 里导入它的 `session.json`
 - `.github/workflows/direct-stream.yml`：`ubuntu-latest` + Node 24，安装依赖、`node --check`
   语法检查（含 `src/window-layout.mjs`、`src/server-label.mjs` 与测试）、`npm test`。
 - `.github/workflows/direct-stream-build.yml`：`windows-latest` + Node 24，安装依赖并运行离线测试；
-  在 Windows 用系统 `csc.exe` 编译 `native/MouseLock.cs` 为 `build/native/CloudWuwaMouseLock.exe`
+  在 Windows 用系统 `csc.exe` 编译 `native/MouseLock.cs` 为 `build/native/CloudWutheringWavesMouseLock.exe`
   并运行 `--self-test`；运行 Electron 离线冒烟（`electron . --smoke-test <file>`，检查 `wuwa://app`
   协议、预加载 API、无 Node 全局变量、会话摘要不含 token/手机号、`userData`/`sessionData` 位于
   主程序 `data` 文件夹、`launcherRole` 确认启动器角色、`bootstrapGated` 确认启动器被拒绝读取
   游戏 bootstrap、`logFileOk` 确认 `data\logs\app.log` 已写入、`mouseLockHelper` 确认原生鼠标
   锁定辅助程序可执行、`webrtc` 离线协商探针通过等）；用 `electron-builder` 打 Windows x64 zip
-  `cloud-wuwa-direct-<version>-win-x64.zip`（校验包内包含
-  `resources/native/CloudWuwaMouseLock.exe`）；另外保留下载/校验 FFmpeg、编译
-  `CloudWuwaDirect.exe` 启动器的 CLI 便携包 `cloud-wuwa-direct-cli-<version>-win-x64.zip`；
+  `cloud-wuthering-waves-pc-client-<version>-win-x64.zip`（校验包内包含
+  `resources/native/CloudWutheringWavesMouseLock.exe`）；另外保留下载/校验 FFmpeg、编译
+  `CloudWutheringWavesPCClient.exe` 启动器的 CLI 便携包 `cloud-wuthering-waves-pc-client-cli-<version>-win-x64.zip`；
   两个 zip 与 `MD5SUMS.txt` 一起发布到滚动预发布 `direct-stream-latest`。CI 仅运行离线测试、
   辅助程序 `--self-test` 与离线冒烟，不验证真实账号、直播与游戏内输入。

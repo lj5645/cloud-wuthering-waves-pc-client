@@ -275,6 +275,8 @@ export async function fullPhoneLogin({ phone, code, geetest, deviceModel, os: cl
 // ---------------------------------------------------------------------------
 
 export function defaultSessionPath() {
+  if (process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION) return process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION;
+  // Deprecated pre-0.3.19 environment variable name, still accepted.
   if (process.env.CLOUD_WUWA_DIRECT_SESSION) return process.env.CLOUD_WUWA_DIRECT_SESSION;
   return path.join(getDataDir(), "session.json");
 }

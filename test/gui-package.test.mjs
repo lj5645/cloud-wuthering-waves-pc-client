@@ -25,16 +25,16 @@ test("package.json version and electron-builder settings match the GUI app", () 
   assert.match(pkg.scripts["dist:win"], /--win zip/);
   assert.equal(pkg.devDependencies.electron, "45.8.2");
   assert.equal(pkg.devDependencies["electron-builder"], "26.18.0");
-  assert.equal(pkg.build.appId, "com.lj5645.cloud-wuwa-direct");
-  assert.equal(pkg.build.productName, "CloudWuwaDirect");
-  assert.equal(pkg.build.win.executableName, "CloudWuwaDirect");
+  assert.equal(pkg.build.appId, "com.lj5645.cloud-wuthering-waves-pc-client");
+  assert.equal(pkg.build.productName, "CloudWutheringWavesPCClient");
+  assert.equal(pkg.build.win.executableName, "CloudWutheringWavesPCClient");
   assert.equal(pkg.build.win.icon, "build/icon.ico");
-  assert.equal(pkg.build.artifactName, "cloud-wuwa-direct-${version}-win-${arch}.${ext}");
+  assert.equal(pkg.build.artifactName, "cloud-wuthering-waves-pc-client-${version}-win-${arch}.${ext}");
   assert.equal(pkg.build.win.target[0].target, "zip");
   assert.deepEqual(pkg.build.extraResources, [
     {
-      from: "build/native/CloudWuwaMouseLock.exe",
-      to: "native/CloudWuwaMouseLock.exe",
+      from: "build/native/CloudWutheringWavesMouseLock.exe",
+      to: "native/CloudWutheringWavesMouseLock.exe",
     },
   ]);
   assert.ok(pkg.build.files.includes("gui/**/*"));
@@ -77,7 +77,10 @@ test("GUI files, icons and imports are present", () => {
   assert.match(main, /computeGameWindowLayout/);
   assert.match(main, /GAME_STAGE_TOOLBAR_HEIGHT/);
   assert.match(main, /from "\.\.\/src\/server-label\.mjs"/);
-  assert.match(main, /CloudWuwaMouseLock\.exe/);
+  assert.match(main, /CloudWutheringWavesMouseLock\.exe/);
+  assert.match(main, /const APP_TITLE = "Cloud Wuthering Waves PC Client";/);
+  assert.match(read("gui/index.html"), /<title>Cloud Wuthering Waves PC Client<\/title>/);
+  assert.match(read("gui/index.html"), /<h1>Cloud Wuthering Waves PC Client<\/h1>/);
 });
 
 test("data directory is stored beside the main program, not under the user profile", () => {
@@ -571,7 +574,7 @@ test("game mouse confinement uses raw input centered in the video content rect w
   assert.ok(fs.existsSync(workflowPath), "CI workflow must exist");
   const workflow = fs.readFileSync(workflowPath, "utf8");
 
-  assert.match(main, /path\.join\(process\.resourcesPath, "native", "CloudWuwaMouseLock\.exe"\)/);
+  assert.match(main, /path\.join\(process\.resourcesPath, "native", "CloudWutheringWavesMouseLock\.exe"\)/);
   assert.match(main, /function startMouseLockHelper\(\)/);
   assert.match(main, /stdio:\s*\["pipe", "pipe", "ignore"\]/);
   assert.match(main, /function handleMouseLockHelperOutput\(child, rawLine\)/);
@@ -651,10 +654,10 @@ test("game mouse confinement uses raw input centered in the video content rect w
   assert.ok(!/requestPointerLock|exitPointerLock|pointerLock/i.test(renderer));
 
   assert.match(workflow, /csc\.exe/);
-  assert.match(workflow, /\/target:winexe \/out:build\\native\\CloudWuwaMouseLock\.exe native\\MouseLock\.cs/);
+  assert.match(workflow, /\/target:winexe \/out:build\\native\\CloudWutheringWavesMouseLock\.exe native\\MouseLock\.cs/);
   assert.match(workflow, /--self-test/);
   assert.ok((workflow.match(/'mouseLockHelper'/g) || []).length >= 2);
-  assert.match(workflow, /resources\/native\/CloudWuwaMouseLock\.exe/);
+  assert.match(workflow, /resources\/native\/CloudWutheringWavesMouseLock\.exe/);
 });
 
 test("login view uses a compact official-style card with bundled local assets", () => {

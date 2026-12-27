@@ -89,7 +89,7 @@ test("buildPlaybackSdp produces a recvonly local SDP with the chosen ports", () 
   const lines = sdp.split("\r\n");
   assert.equal(lines[0], "v=0");
   assert.equal(lines[1], "o=- 0 0 IN IP4 127.0.0.1");
-  assert.equal(lines[2], "s=cloud-wuwa-direct");
+  assert.equal(lines[2], "s=cloud-wuthering-waves-pc-client");
   assert.equal(lines[3], "c=IN IP4 127.0.0.1");
   assert.equal(lines[4], "t=0 0");
   assert.ok(lines.includes("m=video 5004 RTP/AVP 102"));

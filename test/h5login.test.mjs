@@ -487,14 +487,14 @@ test("loadSession rejects malformed files and saveSession requires sdkLogin", ()
   }
 });
 
-test("defaultSessionPath honors CLOUD_WUWA_DIRECT_SESSION", () => {
-  const prev = process.env.CLOUD_WUWA_DIRECT_SESSION;
-  process.env.CLOUD_WUWA_DIRECT_SESSION = path.join(os.tmpdir(), "override-session.json");
+test("defaultSessionPath honors CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION", () => {
+  const prev = process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION;
+  process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION = path.join(os.tmpdir(), "override-session.json");
   try {
     assert.equal(defaultSessionPath(), path.join(os.tmpdir(), "override-session.json"));
   } finally {
-    if (prev === undefined) delete process.env.CLOUD_WUWA_DIRECT_SESSION;
-    else process.env.CLOUD_WUWA_DIRECT_SESSION = prev;
+    if (prev === undefined) delete process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION;
+    else process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION = prev;
   }
 });
 

@@ -1,4 +1,4 @@
-// Electron main process for the CloudWuwaDirect GUI experiment.
+// Electron main process for the Cloud Wuthering Waves PC Client GUI.
 // Account tokens stay in this process; the launcher renderer only receives
 // sanitized session/wallet summaries, while the dedicated game window gets
 // the dispatch sdkData needed to run the browser WebRTC handshake itself.
@@ -60,11 +60,11 @@ import { GAME_STAGE_TOOLBAR_HEIGHT, computeGameWindowLayout } from "../src/windo
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, "..");
-const APP_TITLE = "云·鸣潮直连（实验）";
-const APP_ID = "com.lj5645.cloud-wuwa-direct";
+const APP_TITLE = "Cloud Wuthering Waves PC Client";
+const APP_ID = "com.lj5645.cloud-wuthering-waves-pc-client";
 
 // Keep session, localStorage/settings and Chromium profile data in <app>/data
-// beside CloudWuwaDirect.exe instead of %USERPROFILE% / %APPDATA%.
+// beside CloudWutheringWavesPCClient.exe instead of %USERPROFILE% / %APPDATA%.
 const DATA_DIR = resolveElectronDataDir({
   isPackaged: app.isPackaged,
   executableDir: path.dirname(app.getPath("exe")),
@@ -542,14 +542,14 @@ function attachFullscreenEvents(win) {
 }
 
 // ---------------------------------------------------------------------------
-// Native mouse confinement helper (Windows: resources/native/CloudWuwaMouseLock.exe)
+// Native mouse confinement helper (Windows: resources/native/CloudWutheringWavesMouseLock.exe)
 // ---------------------------------------------------------------------------
 
 function gameMouseLockHelperPath() {
   if (process.platform !== "win32") return null;
   const candidate = app.isPackaged
-    ? path.join(process.resourcesPath, "native", "CloudWuwaMouseLock.exe")
-    : path.join(APP_ROOT, "build", "native", "CloudWuwaMouseLock.exe");
+    ? path.join(process.resourcesPath, "native", "CloudWutheringWavesMouseLock.exe")
+    : path.join(APP_ROOT, "build", "native", "CloudWutheringWavesMouseLock.exe");
   try {
     return fs.existsSync(candidate) ? candidate : null;
   } catch {
@@ -1526,7 +1526,7 @@ function createGameWindow(sessionEntry) {
     minWidth: 320,
     minHeight: 180 + GAME_STAGE_TOOLBAR_HEIGHT,
     useContentSize: true,
-    title: `${APP_TITLE} - 游戏画面`,
+    title: `${APP_TITLE} - Game`,
     backgroundColor: "#000000",
     autoHideMenuBar: true,
     show: false,
@@ -1774,7 +1774,7 @@ async function runSmokeTest(win, file) {
       protocol: info.protocol === "wuwa:",
       ready: info.ready === true,
       uiReady: Boolean(info.smokeState && info.smokeState.uiReady === true),
-      title: String(info.title || "").includes("云·鸣潮"),
+      title: String(info.title || "").includes("Cloud Wuthering Waves PC Client"),
       preloadApi: missingApi.length === 0,
       noNodeGlobals: info.hasRequire === "undefined" && info.hasProcess === "undefined",
       state: Boolean(info.state && info.state.ok),

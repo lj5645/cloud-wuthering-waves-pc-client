@@ -239,7 +239,7 @@ static class MouseLock
             if (args[0] == "--self-test") return 0;
             if (args[0] == "--help" || args[0] == "-h")
             {
-                Console.WriteLine("CloudWuwaMouseLock: stdin commands lock <hwnd-hex> [left top right bottom [relative|absolute]] | release | quit; stdout delta <dx> <dy>");
+                Console.WriteLine("CloudWutheringWavesMouseLock: stdin commands lock <hwnd-hex> [left top right bottom [relative|absolute]] | release | quit; stdout delta <dx> <dy>");
                 return 0;
             }
         }
@@ -250,7 +250,7 @@ static class MouseLock
         {
             if (!CreateSinkWindow())
             {
-                Console.Error.WriteLine("CloudWuwaMouseLock: failed to create raw input sink");
+                Console.Error.WriteLine("CloudWutheringWavesMouseLock: failed to create raw input sink");
                 return 2;
             }
 
@@ -280,7 +280,7 @@ static class MouseLock
     {
         IntPtr instance = GetModuleHandle(null);
         if (instance == IntPtr.Zero) return false;
-        classNamePtr = Marshal.StringToHGlobalUni("CloudWuwaMouseLockRawSink");
+        classNamePtr = Marshal.StringToHGlobalUni("CloudWutheringWavesMouseLockRawSink");
         if (classNamePtr == IntPtr.Zero) return false;
         wndProcDelegate = new WndProcDelegate(WndProc);
 
@@ -303,8 +303,8 @@ static class MouseLock
 
         sinkWindow = CreateWindowEx(
             0,
-            "CloudWuwaMouseLockRawSink",
-            "CloudWuwaMouseLockRawSink",
+            "CloudWutheringWavesMouseLockRawSink",
+            "CloudWutheringWavesMouseLockRawSink",
             0,
             0,
             0,

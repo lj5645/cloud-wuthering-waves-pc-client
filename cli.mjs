@@ -63,7 +63,7 @@ import { WelinkClient, parseDispatchMsg } from "./src/welink-client.mjs";
 import { isAbortError, maskSecret, uuidV7 } from "./src/util.mjs";
 import { getDataDir } from "./src/storage.mjs";
 
-const HELP_TEXT = `cloud-wuwa-direct ${EXPERIMENT_VERSION} — 无浏览器直连云·鸣潮游戏流实验原型
+const HELP_TEXT = `cloud-wuthering-waves-pc-client ${EXPERIMENT_VERSION} — 无浏览器直连云·鸣潮游戏流实验原型
 
 用法:
   node cli.mjs <command> [options]
@@ -327,7 +327,7 @@ async function handleConf(options) {
     printJson(conf);
     return 0;
   }
-  console.log(`cloud-wuwa-direct ${conf.experimentVersion}`);
+  console.log(`cloud-wuthering-waves-pc-client ${conf.experimentVersion}`);
   console.log(`H5: ${conf.h5.apiBase}${conf.h5.apiPrefix}  pkg=${conf.h5.pkg} project=${conf.h5.projectId} product=${conf.h5.productId}`);
   console.log(`     clientId=${conf.h5.clientId} clientSecret=${conf.h5.clientSecret} captchaId=${conf.h5.geetestCaptchaId}`);
   console.log(`CLOUD: ${conf.cloud.baseUrl} appVersion=${conf.cloud.appVersion} platform=${conf.cloud.platform}`);

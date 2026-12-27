@@ -361,11 +361,14 @@ function formatLocalDateTime(value) {
 // Settings persistence (only video options; never credentials)
 // ---------------------------------------------------------------------------
 
-const SETTINGS_KEY = "cloudWuwaDirect.gui.settings.v1";
+const SETTINGS_KEY = "cloudWutheringWavesPCClient.gui.settings.v1";
+const LEGACY_SETTINGS_KEY = "cloudWuwaDirect.gui.settings.v1";
 
 function loadSettings() {
   try {
-    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null");
+    const raw = JSON.parse(
+      localStorage.getItem(SETTINGS_KEY) || localStorage.getItem(LEGACY_SETTINGS_KEY) || "null",
+    );
     if (!raw || typeof raw !== "object") return;
     if (typeof raw.resolution === "string") {
       const exists = Array.from(ui.optResolution.options).some((o) => o.value === raw.resolution);

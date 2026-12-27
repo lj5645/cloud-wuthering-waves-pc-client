@@ -77,9 +77,9 @@ test("resolveDefaultDataDir prefers env, then portable CLI dir, then package roo
 });
 
 test("resolveElectronDataDir matches the portable beside-exe data layout", () => {
-  const packagedDir = path.resolve("/Games/cloud-wuwa-direct-win-x64");
-  const appImage = path.resolve("/opt/cloud-wuwa-direct.AppImage");
-  const devRoot = path.resolve("/repo/cloud-wuwa-direct");
+  const packagedDir = path.resolve("/Games/cloud-wuthering-waves-pc-client-win-x64");
+  const appImage = path.resolve("/opt/cloud-wuthering-waves-pc-client.AppImage");
+  const devRoot = path.resolve("/repo/cloud-wuthering-waves-pc-client");
   assert.equal(
     resolveElectronDataDir({
       envDir: "",
@@ -126,8 +126,8 @@ test("resolveElectronDataDir matches the portable beside-exe data layout", () =>
 
 test("defaultSessionPath lives in <data dir>/session.json, not the user profile", () => {
   const dir = tempDir();
-  const prevSession = process.env.CLOUD_WUWA_DIRECT_SESSION;
-  delete process.env.CLOUD_WUWA_DIRECT_SESSION;
+  const prevSession = process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION;
+  delete process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION;
   try {
     setDataDir(dir);
     assert.equal(getDataDir(), path.resolve(dir));
@@ -146,28 +146,28 @@ test("defaultSessionPath lives in <data dir>/session.json, not the user profile"
     assert.ok(fs.existsSync(path.join(path.resolve(dir), "session.json")));
     assert.equal(loadSession().sdkLogin.cuid, "test-cuid");
 
-    process.env.CLOUD_WUWA_DIRECT_SESSION = path.join(dir, "override.json");
+    process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION = path.join(dir, "override.json");
     assert.equal(defaultSessionPath(), path.join(dir, "override.json"));
   } finally {
     setDataDir(null);
-    if (prevSession === undefined) delete process.env.CLOUD_WUWA_DIRECT_SESSION;
-    else process.env.CLOUD_WUWA_DIRECT_SESSION = prevSession;
+    if (prevSession === undefined) delete process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION;
+    else process.env.CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION = prevSession;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("getDataDir honors CLOUD_WUWA_DIRECT_DATA_DIR when no configured dir is set", () => {
+test("getDataDir honors CLOUD_WUTHERING_WAVES_PC_CLIENT_DATA_DIR when no configured dir is set", () => {
   const dir = tempDir();
   const custom = path.join(dir, "custom");
   try {
     setDataDir(null);
-    withEnv("CLOUD_WUWA_DIRECT_DATA_DIR", custom, () => {
+    withEnv("CLOUD_WUTHERING_WAVES_PC_CLIENT_DATA_DIR", custom, () => {
       assert.equal(getDataDir(), custom);
-      withEnv("CLOUD_WUWA_DIRECT_SESSION", undefined, () => {
+      withEnv("CLOUD_WUTHERING_WAVES_PC_CLIENT_SESSION", undefined, () => {
         assert.equal(defaultSessionPath(), path.join(custom, "session.json"));
       });
     });
-    withEnv("CLOUD_WUWA_DIRECT_DATA_DIR", undefined, () => {
+    withEnv("CLOUD_WUTHERING_WAVES_PC_CLIENT_DATA_DIR", undefined, () => {
       assert.equal(getDataDir(), resolveDefaultDataDir());
       assert.equal(defaultSessionPath(), path.join(resolveDefaultDataDir(), "session.json"));
     });

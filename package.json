@@ -1,8 +1,8 @@
 {
-  "name": "cloud-wuwa-direct",
-  "version": "0.3.18",
+  "name": "cloud-wuthering-waves-pc-client",
+  "version": "0.3.19",
   "private": true,
-  "description": "云·鸣潮直连桌面端：H5 手机号登录、云游戏启动，以及浏览器原生 WebRTC 直连游戏流（键鼠输入）",
+  "description": "Cloud Wuthering Waves PC Client（云·鸣潮PC客户端）：H5 手机号登录、云游戏启动，以及浏览器原生 WebRTC 直连游戏流（键鼠输入）",
   "type": "module",
   "main": "gui/main.mjs",
   "engines": {
@@ -23,9 +23,9 @@
     "electron-builder": "26.18.0"
   },
   "build": {
-    "appId": "com.lj5645.cloud-wuwa-direct",
-    "productName": "CloudWuwaDirect",
-    "artifactName": "cloud-wuwa-direct-${version}-win-${arch}.${ext}",
+    "appId": "com.lj5645.cloud-wuthering-waves-pc-client",
+    "productName": "CloudWutheringWavesPCClient",
+    "artifactName": "cloud-wuthering-waves-pc-client-${version}-win-${arch}.${ext}",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -41,13 +41,13 @@
     "asar": true,
     "extraResources": [
       {
-        "from": "build/native/CloudWuwaMouseLock.exe",
-        "to": "native/CloudWuwaMouseLock.exe"
+        "from": "build/native/CloudWutheringWavesMouseLock.exe",
+        "to": "native/CloudWutheringWavesMouseLock.exe"
       }
     ],
     "win": {
       "icon": "build/icon.ico",
-      "executableName": "CloudWuwaDirect",
+      "executableName": "CloudWutheringWavesPCClient",
       "target": [
         {
           "target": "zip",

@@ -65,7 +65,7 @@ internal static class Program
         try
         {
             int argc;
-            IntPtr ptr = CommandLineToArgvW("CloudWuwaDirect " + line, out argc);
+            IntPtr ptr = CommandLineToArgvW("CloudWutheringWavesPCClient " + line, out argc);
             if (ptr == IntPtr.Zero)
             {
                 return line.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
@@ -97,7 +97,7 @@ internal static class Program
         string cliPath = Path.Combine(dir, "cli.mjs");
         if (!File.Exists(nodePath) || !File.Exists(cliPath))
         {
-            Console.Error.WriteLine("node.exe or cli.mjs is missing next to CloudWuwaDirect.exe");
+            Console.Error.WriteLine("node.exe or cli.mjs is missing next to CloudWutheringWavesPCClient.exe");
             return 1;
         }
 
@@ -133,7 +133,7 @@ internal static class Program
 
     private static int RunInteractive(string dir)
     {
-        Console.WriteLine("CloudWuwaDirect - 无浏览器直连实验原型（命令行工具，不是桌面窗口程序）");
+        Console.WriteLine("CloudWutheringWavesPCClient - 无浏览器直连实验原型（命令行工具，不是桌面窗口程序）");
         Console.WriteLine("直接输入命令按回车执行；输入 help 查看用法，输入 exit 关闭窗口。");
         Console.WriteLine("示例: conf    wallet    login show    start --dry-run");
         Console.WriteLine();
@@ -141,7 +141,7 @@ internal static class Program
         while (true)
         {
             Console.WriteLine();
-            Console.Write("CloudWuwaDirect> ");
+            Console.Write("CloudWutheringWavesPCClient> ");
             string line = Console.ReadLine();
             if (line == null) break;
             line = line.Trim();
