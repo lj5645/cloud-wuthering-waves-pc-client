@@ -133,6 +133,7 @@ const MIME_TYPES = {
   ".png": "image/png",
   ".ico": "image/x-icon",
   ".svg": "image/svg+xml",
+  ".webp": "image/webp",
 };
 
 protocol.registerSchemesAsPrivileged([

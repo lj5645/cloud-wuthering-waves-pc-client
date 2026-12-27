@@ -64,6 +64,8 @@ test("GUI files, icons and imports are present", () => {
     "gui/index.html",
     "gui/style.css",
     "gui/assets/logo-pc.svg",
+    "gui/assets/logo-pc-light.svg",
+    "gui/assets/login-bg.webp",
     "build/icon.ico",
     "build/icon.png",
     "src/browser-protocol.mjs",
@@ -676,12 +678,33 @@ test("game mouse confinement uses raw input centered in the video content rect w
   assert.match(workflow, /resources\/native\/CloudWutheringWavesMouseLock\.exe/);
 });
 
-test("login view uses a compact official-style card with bundled local assets", () => {
+test("login view uses official CG backdrop, hero and refined local card", () => {
   const html = read("gui/index.html");
   const css = read("gui/style.css");
   const renderer = read("gui/renderer.mjs");
+  const main = read("gui/main.mjs");
   const logo = read("gui/assets/logo-pc.svg");
+  const lightLogo = read("gui/assets/logo-pc-light.svg");
+  const loginBg = fs.readFileSync(path.join(ROOT, "gui/assets/login-bg.webp"));
 
+  // Official login CG (pv/cg/login.webp) and the light logo variant are bundled
+  // locally; nothing is fetched from the network.
+  assert.equal(loginBg.subarray(0, 4).toString("ascii"), "RIFF");
+  assert.equal(loginBg.subarray(8, 12).toString("ascii"), "WEBP");
+  assert.ok(loginBg.length > 100000 && loginBg.length < 2500000);
+  assert.match(lightLogo, /<svg\b/);
+  assert.ok(lightLogo.length > 1000 && lightLogo.length < 20000);
+  assert.match(lightLogo, /fill="#f5efe0"/);
+  assert.doesNotMatch(lightLogo, /fill="black"/);
+  assert.doesNotMatch(lightLogo, /<script|<foreignObject|\bon(?:load|error|click)=|\bhref=["']https?:/i);
+  assert.match(main, /"\.webp":\s*"image\/webp"/);
+
+  assert.match(html, /<section id="loginPanel" class="panel login-panel" hidden>/);
+  assert.match(html, /<div class="login-hero" aria-hidden="true">/);
+  assert.match(html, /<img class="login-hero-logo" src="assets\/logo-pc-light\.svg"/);
+  assert.match(html, /<ul class="login-hero-chips">/);
+  assert.match(html, /<div class="login-card-column">/);
+  assert.match(html, /<svg class="official-field-icon"/);
   assert.match(html, /<form id="phoneLoginForm" class="official-login-card"/);
   assert.match(html, /<img class="official-logo" src="assets\/logo-pc\.svg" alt="云·鸣潮" width="170" height="54">/);
   assert.match(html, /<span class="official-prefix">\+86<\/span>/);
@@ -702,17 +725,27 @@ test("login view uses a compact official-style card with bundled local assets", 
   assert.ok(logo.length > 1000 && logo.length < 20000);
   assert.doesNotMatch(logo, /<script|<foreignObject|\bon(?:load|error|click)=|\bhref=["']https?:/i);
 
-  assert.match(css, /\.official-login-card\s*\{[\s\S]*?width:\s*min\(376px,\s*100%\);[\s\S]*?background:\s*#fff;[\s\S]*?border-radius:\s*4px;/);
+  assert.match(css, /body\.login-view::before\s*\{[\s\S]*?url\("assets\/login-bg\.webp"\)/);
+  assert.match(css, /body\.login-view \.topbar\s*\{/);
+  assert.match(css, /body\.login-view #errorBanner\s*\{[\s\S]*?position:\s*fixed;/);
+  assert.match(css, /\.login-panel\s*\{[\s\S]*?display:\s*grid;[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)\s*minmax\(0,\s*376px\);/);
+  assert.match(css, /@media \(max-width: 920px\)\s*\{[\s\S]*?\.login-hero\s*\{\s*display:\s*none;[\s\S]*?\}/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?body\.login-view::before/);
+  assert.match(css, /\.official-login-card\s*\{[\s\S]*?width:\s*min\(376px,\s*100%\);[\s\S]*?background:\s*#fff;[\s\S]*?border-radius:\s*12px;/);
   assert.match(css, /\.official-logo\s*\{[\s\S]*?width:\s*170px;/);
-  assert.match(css, /\.official-input-wrap\s*\{[\s\S]*?height:\s*48px;[\s\S]*?background:\s*#f7f7f7;[\s\S]*?border-radius:\s*1px;/);
+  assert.match(css, /\.official-input-wrap\s*\{[\s\S]*?height:\s*48px;[\s\S]*?background:\s*#f7f7f7;[\s\S]*?border-radius:\s*8px;/);
+  assert.match(css, /\.official-field-icon\s*\{[\s\S]*?width:\s*18px;[\s\S]*?height:\s*18px;/);
   assert.match(css, /\.official-prefix\s*\{[\s\S]*?color:\s*#7e7e7e;/);
   assert.match(css, /\.official-wall\s*\{[\s\S]*?width:\s*1px;[\s\S]*?height:\s*16px;[\s\S]*?background:\s*#b9b9b9;/);
   assert.match(css, /\.official-input-wrap input::placeholder\s*\{[\s\S]*?color:\s*#b9b9b9;/);
-  assert.match(css, /\.official-code-btn\s*\{[\s\S]*?background:\s*#fff;[\s\S]*?color:\s*#e1bb75;/);
-  assert.match(css, /\.official-login-btn\s*\{[\s\S]*?height:\s*48px;[\s\S]*?background:\s*#242424;[\s\S]*?color:\s*#faeed7;/);
-  assert.match(css, /\.official-small-btn\s*\{[\s\S]*?border-radius:\s*6px;[\s\S]*?background:\s*#297bff;[\s\S]*?color:\s*#fff;/);
-  assert.match(css, /\.official-small-btn-ghost\s*\{[\s\S]*?background:\s*#f0f1f2;[\s\S]*?color:\s*#7e7e7e;/);
+  assert.match(css, /\.official-code-btn\s*\{[\s\S]*?background:\s*linear-gradient\(180deg, #fffaf0, #f6ead1\);[\s\S]*?color:\s*#9a6f24;/);
+  assert.match(css, /\.official-login-btn\s*\{[\s\S]*?height:\s*48px;[\s\S]*?background:\s*linear-gradient\(180deg, #2e2e2e, #1b1b1b\);[\s\S]*?color:\s*#faeed7;/);
+  assert.match(css, /\.official-small-btn\s*\{[\s\S]*?border-radius:\s*999px;[\s\S]*?background:\s*#242424;[\s\S]*?color:\s*#f7e8c8;/);
+  assert.match(css, /\.official-small-btn-ghost\s*\{[\s\S]*?background:\s*#f4f1ea;[\s\S]*?color:\s*#7e766a;/);
+  assert.match(css, /\.login-panel \.privacy-note\s*\{[\s\S]*?background:\s*rgba\(6, 10, 16, 0\.42\);/);
 
+  assert.match(renderer, /const showLogin = !isGameRole && idle && !loggedIn && !state\.gameRunning && !state\.gameStopping;/);
+  assert.match(renderer, /if \(document\.body\) document\.body\.classList\.toggle\("login-view", showLogin\);/);
   assert.match(renderer, /if \(!ui\.agreeCheckbox\?\.checked\)\s*\{/);
   assert.match(renderer, /请先阅读并勾选同意《用户协议》与《隐私政策》/);
   assert.match(renderer, /ui\.sendCodeStatus\.hidden = !text/);

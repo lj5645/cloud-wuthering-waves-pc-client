@@ -31,54 +31,68 @@
       <div id="booting" class="booting">正在加载界面...</div>
 
       <section id="loginPanel" class="panel login-panel" hidden>
-        <form id="phoneLoginForm" class="official-login-card" autocomplete="off">
-          <img class="official-logo" src="assets/logo-pc.svg" alt="云·鸣潮" width="170" height="54">
-          <div class="official-input-wrap">
-            <span class="official-prefix">+86</span>
-            <span class="official-wall" aria-hidden="true"></span>
-            <input id="phoneInput" type="tel" inputmode="numeric" maxlength="11" placeholder="请输入手机号" aria-label="手机号">
-          </div>
-          <div class="official-input-wrap official-code-row">
-            <input id="codeInput" type="text" inputmode="numeric" maxlength="6" placeholder="请输入验证码" aria-label="短信验证码">
-            <button id="btnSendCode" class="official-code-btn" type="button">获取验证码</button>
-          </div>
-          <p id="sendCodeStatus" class="official-inline-status" hidden></p>
-          <label class="official-agreement">
-            <input id="agreeCheckbox" type="checkbox">
-            <span>我已阅读并同意 <span class="official-link">《用户协议》</span> 与 <span class="official-link">《隐私政策》</span></span>
-          </label>
-          <button id="btnVerify" class="official-login-btn" type="button">登录</button>
-          <details id="geetestDetails" class="official-advanced">
-            <summary>验证码参数（GeeTest v4，出现 code=41000 时）</summary>
-            <p class="official-advanced-hint">本工具不自动破解验证码。提示需要 GeeTest 验证码时，请先在官方云·鸣潮页面完成验证，再把返回参数填到这里。</p>
-            <label class="official-mini-field">
-              <span>lot_number</span>
-              <input id="gtLot" type="text" spellcheck="false" placeholder="lot_number">
-            </label>
-            <label class="official-mini-field">
-              <span>captcha_output</span>
-              <input id="gtCaptchaOutput" type="text" spellcheck="false" placeholder="captcha_output">
-            </label>
-            <label class="official-mini-field">
-              <span>pass_token</span>
-              <input id="gtPassToken" type="text" spellcheck="false" placeholder="pass_token">
-            </label>
-            <label class="official-mini-field">
-              <span>gen_time</span>
-              <input id="gtGenTime" type="text" spellcheck="false" placeholder="gen_time">
-            </label>
-          </details>
-          <details id="importDetails" class="official-advanced official-import">
-            <summary>导入已有登录信息</summary>
-            <p class="official-advanced-hint">支持 CLI 的 session.json，或包含 <code>token</code>/<code>access_token</code>、<code>cuid</code>/<code>userId</code>、<code>sdk_openid</code>/<code>openid</code>/<code>id</code> 的 JSON。本机已保存的会话会自动识别。</p>
-            <textarea id="importText" class="official-import-text" rows="4" spellcheck="false" placeholder='{"sdkLogin":{"token":"...","cuid":"..."}}'></textarea>
-            <div class="official-import-actions">
-              <button id="btnImportJson" class="official-small-btn" type="button">导入粘贴的 JSON</button>
-              <button id="btnImportFile" class="official-small-btn official-small-btn-ghost" type="button">从文件导入...</button>
+        <div class="login-hero" aria-hidden="true">
+          <img class="login-hero-logo" src="assets/logo-pc-light.svg" alt="" width="252" height="80">
+          <p class="login-hero-tagline">无需下载，一键启动</p>
+          <p class="login-hero-sub">登录账号后即可在独立窗口中游玩云·鸣潮</p>
+          <ul class="login-hero-chips">
+            <li>720P – 4K 分辨率</li>
+            <li>30 / 60 帧</li>
+            <li>键鼠 · 手柄</li>
+          </ul>
+        </div>
+        <div class="login-card-column">
+          <form id="phoneLoginForm" class="official-login-card" autocomplete="off">
+            <img class="official-logo" src="assets/logo-pc.svg" alt="云·鸣潮" width="170" height="54">
+            <div class="official-input-wrap">
+              <svg class="official-field-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span class="official-prefix">+86</span>
+              <span class="official-wall" aria-hidden="true"></span>
+              <input id="phoneInput" type="tel" inputmode="numeric" maxlength="11" placeholder="请输入手机号" aria-label="手机号">
             </div>
-          </details>
-        </form>
-        <p class="privacy-note">登录信息只保存在本机 data 目录；个人学习/实验原型，与库洛游戏无关，未经官方授权。请只用自己的账号并遵守云·鸣潮用户协议；没有验证码绕过、外挂、注入或风控绕过逻辑。</p>
+            <div class="official-input-wrap official-code-row">
+              <svg class="official-field-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <input id="codeInput" type="text" inputmode="numeric" maxlength="6" placeholder="请输入验证码" aria-label="短信验证码">
+              <button id="btnSendCode" class="official-code-btn" type="button">获取验证码</button>
+            </div>
+            <p id="sendCodeStatus" class="official-inline-status" hidden></p>
+            <label class="official-agreement">
+              <input id="agreeCheckbox" type="checkbox">
+              <span>我已阅读并同意 <span class="official-link">《用户协议》</span> 与 <span class="official-link">《隐私政策》</span></span>
+            </label>
+            <button id="btnVerify" class="official-login-btn" type="button">登录</button>
+            <details id="geetestDetails" class="official-advanced">
+              <summary>验证码参数（GeeTest v4，出现 code=41000 时）</summary>
+              <p class="official-advanced-hint">本工具不自动破解验证码。提示需要 GeeTest 验证码时，请先在官方云·鸣潮页面完成验证，再把返回参数填到这里。</p>
+              <label class="official-mini-field">
+                <span>lot_number</span>
+                <input id="gtLot" type="text" spellcheck="false" placeholder="lot_number">
+              </label>
+              <label class="official-mini-field">
+                <span>captcha_output</span>
+                <input id="gtCaptchaOutput" type="text" spellcheck="false" placeholder="captcha_output">
+              </label>
+              <label class="official-mini-field">
+                <span>pass_token</span>
+                <input id="gtPassToken" type="text" spellcheck="false" placeholder="pass_token">
+              </label>
+              <label class="official-mini-field">
+                <span>gen_time</span>
+                <input id="gtGenTime" type="text" spellcheck="false" placeholder="gen_time">
+              </label>
+            </details>
+            <details id="importDetails" class="official-advanced official-import">
+              <summary>导入已有登录信息</summary>
+              <p class="official-advanced-hint">支持 CLI 的 session.json，或包含 <code>token</code>/<code>access_token</code>、<code>cuid</code>/<code>userId</code>、<code>sdk_openid</code>/<code>openid</code>/<code>id</code> 的 JSON。本机已保存的会话会自动识别。</p>
+              <textarea id="importText" class="official-import-text" rows="4" spellcheck="false" placeholder='{"sdkLogin":{"token":"...","cuid":"..."}}'></textarea>
+              <div class="official-import-actions">
+                <button id="btnImportJson" class="official-small-btn" type="button">导入粘贴的 JSON</button>
+                <button id="btnImportFile" class="official-small-btn official-small-btn-ghost" type="button">从文件导入...</button>
+              </div>
+            </details>
+          </form>
+          <p class="privacy-note">登录信息只保存在本机 data 目录；个人学习/实验原型，与库洛游戏无关，未经官方授权。请只用自己的账号并遵守云·鸣潮用户协议；没有验证码绕过、外挂、注入或风控绕过逻辑。</p>
+        </div>
       </section>
 
       <section id="launcherPanel" class="panel" hidden>

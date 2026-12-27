@@ -555,6 +555,7 @@ function updateStartButton() {
 function renderPanels() {
   const loggedIn = Boolean(state.session?.found);
   const idle = state.gamePhase === "idle";
+  const showLogin = !isGameRole && idle && !loggedIn && !state.gameRunning && !state.gameStopping;
   if (ui.booting) ui.booting.hidden = true;
   if (isGameRole) {
     if (ui.loginPanel) ui.loginPanel.hidden = true;
@@ -562,11 +563,12 @@ function renderPanels() {
     if (ui.stagePanel) ui.stagePanel.hidden = false;
   } else {
     if (ui.stagePanel) ui.stagePanel.hidden = true;
-    if (ui.loginPanel) {
-      ui.loginPanel.hidden = !(idle && !loggedIn && !state.gameRunning && !state.gameStopping);
-    }
+    if (ui.loginPanel) ui.loginPanel.hidden = !showLogin;
     if (ui.launcherPanel) ui.launcherPanel.hidden = !loggedIn;
   }
+  // The login view swaps the launcher shell for the full-window official CG
+  // backdrop and two-column card layout; all other views keep the dark shell.
+  if (document.body) document.body.classList.toggle("login-view", showLogin);
   updateFullscreenUi();
   updateStartButton();
 }
