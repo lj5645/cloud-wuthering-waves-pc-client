@@ -15,10 +15,9 @@
     "test": "node --test --test-timeout=30000",
     "dist:win": "electron-builder --win zip --x64 --publish never"
   },
-  "dependencies": {
-    "werift": "0.29.4"
-  },
+  "dependencies": {},
   "devDependencies": {
+    "werift": "0.29.4",
     "electron": "45.8.2",
     "electron-builder": "26.18.0"
   },
@@ -26,6 +25,11 @@
     "appId": "com.lj5645.cloud-wuthering-waves-pc-client",
     "productName": "CloudWutheringWavesPCClient",
     "artifactName": "cloud-wuthering-waves-pc-client-${version}-win-${arch}.${ext}",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "compression": "maximum",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -34,7 +38,10 @@
       "gui/**/*",
       "src/**/*",
       "build/icon.ico",
-      "package.json"
+      "package.json",
+      "!src/playback.mjs",
+      "!src/relay.mjs",
+      "!node_modules/**/*"
     ],
     "asar": true,
     "extraResources": [

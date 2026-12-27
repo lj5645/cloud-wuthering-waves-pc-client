@@ -114,6 +114,34 @@ jobs:
           if (-not ($entries | Where-Object { $_ -eq 'resources/native/CloudWutheringWavesMouseLock.exe' -or $_ -like '*/resources/native/CloudWutheringWavesMouseLock.exe' })) {
             throw "resources/native/CloudWutheringWavesMouseLock.exe not found in GUI zip"
           }
+          $localeDir = Join-Path $unpacked 'locales'
+          $locales = @(Get-ChildItem -Path $localeDir -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+          if ($locales.Count -ne 2 -or -not ($locales -contains 'en-US.pak') -or -not ($locales -contains 'zh-CN.pak')) {
+            throw "Unexpected Electron locales: $($locales -join ', ')"
+          }
+          Write-Host "app.asar: $((Get-Item $asar).Length) bytes; locales: $($locales -join ',')"
+          $asarCheck = @(
+            'const fs = require("fs");'
+            'const buf = fs.readFileSync("dist/win-unpacked/resources/app.asar");'
+            'const jsonSize = buf.readUInt32LE(12);'
+            'const header = JSON.parse(buf.toString("utf8", 16, 16 + jsonSize));'
+            'const entries = [];'
+            '(function walk(node, prefix) {'
+            '  for (const [name, child] of Object.entries(node.files || {})) {'
+            '    const p = prefix + "/" + name;'
+            '    entries.push(p);'
+            '    if (child.files) walk(child, p);'
+            '  }'
+            '})(header, "");'
+            'const unwanted = entries.filter((f) => /(^|\/)node_modules(\/|$)/.test(f));'
+            'if (unwanted.length) {'
+            '  console.error("Unwanted node_modules in app.asar:\n" + unwanted.slice(0, 20).join("\n"));'
+            '  process.exit(1);'
+            '}'
+            'console.log(`app.asar entries: ${entries.length}`);'
+          ) -join "`n"
+          $asarCheck | node --input-type=commonjs -
+          if ($LASTEXITCODE -ne 0) { throw "GUI app.asar contains unexpected files" }
           Write-Host "GUI zip: $zipPath ($((Get-Item $zipPath).Length) bytes)"
           "GUI_ZIP=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "STREAM_VER=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -167,7 +195,15 @@ jobs:
           $cliDeps = Join-Path $env:RUNNER_TEMP 'direct-stream-cli-deps'
           if (Test-Path $cliDeps) { Remove-Item $cliDeps -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $cliDeps | Out-Null
-          Copy-Item (Join-Path $root 'package.json') (Join-Path $cliDeps 'package.json')
+          # werift is a devDependency so the GUI package stays dependency-free;
+          # the CLI installs it explicitly as its only runtime dependency.
+          $weriftVersion = (Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).devDependencies.werift
+          if (-not $weriftVersion) { throw "werift version missing from devDependencies" }
+          @{
+            name = 'cloud-wuthering-waves-pc-client-cli-deps'
+            private = $true
+            dependencies = @{ werift = $weriftVersion }
+          } | ConvertTo-Json | Set-Content (Join-Path $cliDeps 'package.json') -Encoding utf8
           Push-Location $cliDeps
           try {
             npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock
@@ -176,6 +212,16 @@ jobs:
             Pop-Location
           }
           Copy-Item (Join-Path $cliDeps 'node_modules') (Join-Path $stage 'node_modules') -Recurse
+          # Strip type declarations and source maps that Node never loads at runtime.
+          $cliNodeModules = Join-Path $stage 'node_modules'
+          if (Test-Path $cliNodeModules) {
+            Get-ChildItem -Path $cliNodeModules -Recurse -File -ErrorAction SilentlyContinue |
+              Where-Object {
+                $_.Name -like '*.map' -or $_.Name -like '*.d.ts' -or
+                $_.Name -like '*.d.mts' -or $_.Name -like '*.d.cts'
+              } |
+              Remove-Item -Force -ErrorAction SilentlyContinue
+          }
 
           # Bundle FFmpeg (Gyan.dev release essentials, GPL v3) so playback does not depend on PATH.
           $ffmpegUrl = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
@@ -247,14 +293,31 @@ jobs:
           if ($metaObj.media.player -ne $expectedPlayer) { throw "conf media.player mismatch: $($metaObj.media.player) != $expectedPlayer" }
           if ($metaObj.media.recorder -ne $expectedRecorder) { throw "conf media.recorder mismatch: $($metaObj.media.recorder) != $expectedRecorder" }
 
+          foreach ($junk in @('data', 'smoke_result.txt')) {
+            $junkPath = Join-Path $stage $junk
+            if (Test-Path $junkPath) { Remove-Item $junkPath -Recurse -Force }
+          }
           $dist = Join-Path $root 'dist'
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           $zipName = "$folderName.zip"
           $zip = Join-Path $dist $zipName
           if (Test-Path $zip) { Remove-Item $zip -Force }
-          Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          if (Test-Path $sevenZip) {
+            Push-Location $stageRoot
+            try {
+              & $sevenZip a -tzip -mx=9 -mm=Deflate -bso0 -bsp0 $zip $folderName
+              if ($LASTEXITCODE -ne 0) { throw "7z zip failed: exit=$LASTEXITCODE" }
+            } finally {
+              Pop-Location
+            }
+          } else {
+            Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+          }
 
-          Write-Host "CLI zip: $zip ($((Get-Item $zip).Length) bytes)"
+          $nmBytes = (Get-ChildItem (Join-Path $stage 'node_modules') -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+          $ffBytes = (Get-ChildItem (Join-Path $stage 'ffmpeg') -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+          Write-Host "CLI zip: $zip ($((Get-Item $zip).Length) bytes; node_modules=$nmBytes bytes; ffmpeg=$ffBytes bytes)"
           "CLI_ZIP=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Write checksums and upload Windows artifacts

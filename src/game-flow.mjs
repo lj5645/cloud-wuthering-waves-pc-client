@@ -22,7 +22,7 @@ import {
 } from "./cloud.mjs";
 import { buildBizData, buildLaunchParams } from "./protocol.mjs";
 import { measureSpeed, toRegionDelayBody } from "./speed.mjs";
-import { parseDispatchMsg, resolveGsIp, resolveGsPort } from "./welink-client.mjs";
+import { parseDispatchMsg, resolveGsIp, resolveGsPort } from "./welink-dispatch.mjs";
 import { sanitizeGsIpList } from "./reconnect-policy.mjs";
 import { formatServerLabel } from "./server-label.mjs";
 import { createAbortError, isAbortError, uuidV7 } from "./util.mjs";

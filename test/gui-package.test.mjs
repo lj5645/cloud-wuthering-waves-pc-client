@@ -39,6 +39,21 @@ test("package.json version and electron-builder settings match the GUI app", () 
   ]);
   assert.ok(pkg.build.files.includes("gui/**/*"));
   assert.ok(pkg.build.files.includes("src/**/*"));
+  assert.ok(pkg.build.files.includes("!node_modules/**/*"));
+  assert.ok(pkg.build.files.includes("!src/playback.mjs"));
+  assert.ok(pkg.build.files.includes("!src/relay.mjs"));
+  assert.deepEqual(pkg.build.electronLanguages, ["zh-CN", "en-US"]);
+  assert.equal(pkg.build.compression, "maximum");
+});
+
+test("GUI main process does not pull the CLI-only werift stack", () => {
+  const main = read("gui/main.mjs");
+  const gameFlow = read("src/game-flow.mjs");
+  const renderer = read("gui/renderer.mjs");
+  assert.match(gameFlow, /from "\.\/welink-dispatch\.mjs"/);
+  assert.doesNotMatch(gameFlow, /welink-client\.mjs/);
+  assert.doesNotMatch(main, /\bwerift\b|welink-client\.mjs/);
+  assert.doesNotMatch(renderer, /\bwerift\b/);
 });
 
 test("GUI files, icons and imports are present", () => {
@@ -54,6 +69,7 @@ test("GUI files, icons and imports are present", () => {
     "src/browser-protocol.mjs",
     "src/browser-input.mjs",
     "src/game-flow.mjs",
+    "src/welink-dispatch.mjs",
     "src/storage.mjs",
     "src/diagnostics.mjs",
     "src/log-sanitize.mjs",
