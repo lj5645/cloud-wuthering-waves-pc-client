@@ -1305,7 +1305,7 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
   assert.match(qualityPanel, /id="btnSuperRes"[^>]*aria-pressed="false"[^>]*disabled>/);
   assert.match(qualityPanel, /id="superResLabel"/);
   assert.match(qualityPanel, /id="superResDetail"/);
-  assert.match(qualityPanel, /本地 WebGL2 实时锐化，增强游戏画面清晰度；需显卡硬件加速 WebGL2，性能不足或失败会自动回退原画。/);
+  assert.match(qualityPanel, /本地 WebGL2 实时锐化，增强画面清晰度；需显卡硬件加速 WebGL2，性能不足或失败会自动回退原画。/);
   assert.doesNotMatch(qualityPanel, /qualityEnhancement/);
   assert.match(qualityPanel, /自动回退原画/);
 
