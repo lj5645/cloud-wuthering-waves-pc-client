@@ -4,8 +4,7 @@
 
 ## 下载与启动
 
-从 GitHub Releases 下载最新版本：  
-https://github.com/lj5645/cloud-wuthering-waves-pc-client/releases/tag/direct-stream-latest
+从 [GitHub Releases](https://github.com/lj5645/cloud-wuthering-waves-pc-client/releases/tag/direct-stream-latest) 下载最新版本。
 
 - 桌面版（推荐）：`cloud-wuthering-waves-pc-client-<版本>-win-x64.zip`
 - 命令行诊断版（可选）：`cloud-wuthering-waves-pc-client-cli-<版本>-win-x64.zip`
