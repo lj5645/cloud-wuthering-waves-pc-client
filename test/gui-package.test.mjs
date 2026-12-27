@@ -836,21 +836,24 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   const preload = read("gui/preload.cjs");
   const cli = read("cli.mjs");
 
-  // Launcher exposes only resolution + quality; FPS is fixed at 60 and pay /
-  // region policy follows official automatic logic (no user selectors).
-  assert.match(
-    html,
-    /<div class="fixed-setting">\s*<span class="fixed-setting-label">帧率<\/span>\s*<span class="fixed-setting-value">60 FPS <small>固定<\/small><\/span>\s*<\/div>/,
-  );
-  assert.match(html, /帧率固定 60 FPS，扣费与区服策略按官方逻辑自动选择/);
+  // Launcher exposes only resolution + quality on one row; FPS stays fixed at
+  // 60 internally and is not displayed; pay / region policy follows official
+  // automatic logic (no user selectors).
+  assert.doesNotMatch(html, /fixed-setting|60 ?FPS|帧率/);
+  assert.match(html, /扣费与区服策略按官方逻辑自动选择/);
   assert.match(html, /扣费方式与区服选择策略由官方账号逻辑自动处理，无需手动选择。/);
   assert.doesNotMatch(html, /id="optFps"|id="stageFps"|id="btnFpsToggle"|id="btnFps30"|id="btnFps60"/);
   assert.doesNotMatch(html, /id="optPayType"|id="optRegionModel"|id="optSyncRegionModel"/);
   assert.doesNotMatch(html, /30 ?帧|帧率选择/);
   assert.match(
     html,
-    /<select id="optBitrateGear"[^>]*>[\s\S]*?<option value="1" selected>超清（官方 SD 档 · 约 40MB\/分钟）<\/option>[\s\S]*?<option value="2">均衡（官方 HD 档 · 约 24MB\/分钟）<\/option>[\s\S]*?<\/select>/,
+    /<div class="settings-grid">\s*<label class="field">\s*<span>分辨率<\/span>\s*<select id="optResolution">[\s\S]*?<\/label>\s*<label class="field">\s*<span>画质<\/span>\s*<select id="optBitrateGear"[^>]*>[\s\S]*?<option value="1" selected>超清 · 约 40MB\/分钟<\/option>[\s\S]*?<option value="2">均衡 · 约 24MB\/分钟<\/option>[\s\S]*?<\/select>\s*<\/label>\s*<\/div>/,
   );
+  assert.match(
+    css,
+    /#launcherPanel \.settings-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[\s\S]*?gap:\s*0 12px;/,
+  );
+  assert.doesNotMatch(css, /\.fixed-setting|#launcherPanel \.field-full/);
   assert.match(
     cli,
     /--bitrate-gear 1\|2[\s\S]*?画质档位（1=超清 10000\/5000，2=均衡 8000\/2000；默认 1）/,

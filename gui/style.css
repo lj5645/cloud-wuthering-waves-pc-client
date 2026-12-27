@@ -1731,8 +1731,8 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
 }
 
 #launcherPanel .settings-grid {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
 }
 
 #launcherPanel .wallet-card {
@@ -1743,44 +1743,15 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
   margin-bottom: 10px;
 }
 
-#launcherPanel .field-full {
-  grid-column: 1 / -1;
-}
-
 #launcherPanel .field select {
   height: 36px;
   padding: 0 10px;
 }
 
-.fixed-setting {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 10px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.fixed-setting-value {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 36px;
-  padding: 0 10px;
-  border: 1px solid rgba(217, 180, 106, 0.28);
-  border-radius: 8px;
-  background: linear-gradient(180deg, rgba(217, 180, 106, 0.12), rgba(217, 180, 106, 0.05));
-  color: #f3e2bc;
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.fixed-setting-value small {
-  color: rgba(243, 226, 188, 0.62);
-  font-size: 10.5px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
+@media (max-width: 620px) {
+  #launcherPanel .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .policy-note {

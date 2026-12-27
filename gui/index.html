@@ -99,7 +99,6 @@
             <p class="launcher-hero-sub">欢迎回来，漂泊者。云端索拉里斯已就绪，随时可以启程。</p>
           </div>
           <div class="launcher-hero-chips" aria-hidden="true">
-            <span class="hero-chip">60 FPS</span>
             <span class="hero-chip">超清 / 均衡</span>
             <span class="hero-chip">官方自动策略</span>
           </div>
@@ -169,12 +168,12 @@
                 </span>
                 <div>
                   <h3>启动设置</h3>
-                  <p class="card-subtitle">帧率固定 60 FPS，扣费与区服策略按官方逻辑自动选择</p>
+                  <p class="card-subtitle">扣费与区服策略按官方逻辑自动选择</p>
                 </div>
               </div>
             </div>
             <div class="settings-grid">
-              <label class="field field-full">
+              <label class="field">
                 <span>分辨率</span>
                 <select id="optResolution">
                   <option value="1280x720">1280 × 720 (720P)</option>
@@ -188,15 +187,11 @@
               </label>
               <label class="field">
                 <span>画质</span>
-                <select id="optBitrateGear" title="进入游戏后也可在下方工具栏的「画质」按钮实时切换（官方 超清/均衡）">
-                  <option value="1" selected>超清（官方 SD 档 · 约 40MB/分钟）</option>
-                  <option value="2">均衡（官方 HD 档 · 约 24MB/分钟）</option>
+                <select id="optBitrateGear" title="超清（官方 SD 档，约 40MB/分钟）/ 均衡（官方 HD 档，约 24MB/分钟）；进入游戏后也可在下方工具栏的「画质」按钮实时切换">
+                  <option value="1" selected>超清 · 约 40MB/分钟</option>
+                  <option value="2">均衡 · 约 24MB/分钟</option>
                 </select>
               </label>
-              <div class="fixed-setting">
-                <span class="fixed-setting-label">帧率</span>
-                <span class="fixed-setting-value">60 FPS <small>固定</small></span>
-              </div>
             </div>
             <div class="policy-note">
               <span class="policy-dot" aria-hidden="true"></span>
