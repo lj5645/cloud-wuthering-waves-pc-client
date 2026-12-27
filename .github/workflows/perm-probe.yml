@@ -17,5 +17,5 @@ jobs:
           set -x
           gh api -i -X POST repos/lj5645/cloud-wuthering-waves-pc-client/git/refs \
             -f ref=refs/tags/perm-probe-tag \
-            -f sha=e9c7362fae4afa604317183538b328c0dcacb10f || true
+            -f sha="${{ github.sha }}" || true
           gh api -X DELETE repos/lj5645/cloud-wuthering-waves-pc-client/git/refs/tags/perm-probe-tag || true
