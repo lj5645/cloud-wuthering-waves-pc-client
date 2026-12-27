@@ -855,8 +855,8 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
     cli,
     /--bitrate-gear 1\|2[\s\S]*?画质档位（1=超清 10000\/5000，2=均衡 8000\/2000；默认 1）/,
   );
-  assert.match(cli, /--region-model 0\|1\|2 区服选择策略（默认跟随账号，未设置时同步官方默认 1 低延迟）/);
-  assert.match(cli, /--no-set-region-model 不自动同步区服选择策略到云端/);
+  assert.match(cli, /--region-model 0\|1\|2\s+区服选择策略（默认跟随账号，未设置时同步官方默认 1 低延迟）/);
+  assert.match(cli, /--no-set-region-model\s+不自动同步区服选择策略到云端/);
 
   // Topbar status text sits on the right side, next to the account badge.
   assert.match(
@@ -1322,7 +1322,7 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
   assert.match(saveSettings, /superResolution: normalizeSuperResolutionEnabled\(ui\.optSuperResolution\.checked\)/);
   assert.match(readSettings, /superResolution: normalizeSuperResolutionEnabled\(ui\.optSuperResolution\.checked\)/);
   assert.match(renderer, /if \(typeof raw\.superResolution === "boolean"\)\s*\{\s*ui\.optSuperResolution\.checked = normalizeSuperResolutionEnabled\(raw\.superResolution\);\s*\}/);
-  assert.match(renderer, /ui\.optResolution,\s*ui\.optBitrateGear,\s*ui\.optSuperResolution,\s*\]\.filter\(Boolean\)/);
+  assert.match(renderer, /ui\.optResolution,\s*ui\.optBitrateGear,\s*ui\.optSuperResolution\]\.filter\(Boolean\)/);
 
   // Support detection is local WebGL2 only and logs just booleans.
   assert.match(renderer, /function detectWebGl2Support\(\)/);
