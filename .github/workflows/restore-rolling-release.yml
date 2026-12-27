@@ -62,6 +62,7 @@ jobs:
           - 详细使用说明见仓库 `README.md`。
           EOF
           gh release create direct-stream-latest \
+            --repo lj5645/cloud-wuthering-waves-pc-client \
             "dist/$gui_zip" "dist/$cli_zip" dist/MD5SUMS.txt \
             --latest \
             --target e9c7362fae4afa604317183538b328c0dcacb10f \
