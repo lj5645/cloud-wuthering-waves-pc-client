@@ -284,12 +284,14 @@ export class WelinkClient extends EventEmitter {
     } catch (err) {
       this.lastError = err;
       this.stats.errors += 1;
-      if (!this.closed) {
+      const closedExternally = this.closed;
+      if (!closedExternally) {
         await this.close({ sendExit: false, graceMs: 0 }).catch(() => {});
-      } else if (this.closing) {
-        await this.closing.catch(() => {});
+        this.state = "failed";
+      } else {
+        if (this.closing) await this.closing.catch(() => {});
+        this.state = "closed";
       }
-      this.state = "failed";
       throw err;
     }
   }
@@ -574,13 +576,15 @@ export class WelinkClient extends EventEmitter {
   #flushPendingCommands() {
     if (!this.dc || this.dc.readyState !== "open" || this.pendingCommands.length === 0) return;
     const queued = this.pendingCommands.splice(0);
-    for (const item of queued) {
+    for (let index = 0; index < queued.length; index += 1) {
+      const item = queued[index];
       try {
         this.dc.send(item.payload);
         if (item.statKey && Object.hasOwn(this.stats, item.statKey)) this.stats[item.statKey] += 1;
       } catch (err) {
         this.stats.errors += 1;
-        this.pendingCommands.unshift(item);
+        // Keep the failed command and every command behind it in the original order.
+        this.pendingCommands.unshift(...queued.slice(index));
         this.log(`[welink] flush queued ${item.statKey || "data"} failed: ${err?.message || err}`);
         this.emit("send_error", { label: item.statKey || "data", message: err?.message || String(err) });
         break;
@@ -613,6 +617,10 @@ export class WelinkClient extends EventEmitter {
       this.stats.timeouts += 1;
       this.log(`[welink] connection timeout after ${this.connectTimeoutMs}ms`);
       this.emit("timeout", { stage: "connect" });
+      const rejectPending = this.pendingHandshakeReject;
+      if (typeof rejectPending === "function") {
+        rejectPending(new Error(`connection timeout after ${this.connectTimeoutMs}ms`));
+      }
     }, this.connectTimeoutMs);
   }
 
@@ -662,6 +670,7 @@ export class WelinkClient extends EventEmitter {
         if (settled) return;
         settled = true;
         clearHandshakeTimer();
+        this.pendingHandshakeReject = null;
         reject(err);
       };
 

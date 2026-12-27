@@ -112,6 +112,7 @@ export function pingLine(wsFactory, line, options = {}) {
     let pongCount = 0;
     let totalPongCostMs = 0;
     let done = false;
+    let opened = false;
     const times = [];
 
     const finish = () => {
@@ -157,14 +158,22 @@ export function pingLine(wsFactory, line, options = {}) {
 
     const handlePong = (index) => {
       if (done) return;
+      if (
+        !Number.isInteger(index) ||
+        index < 0 ||
+        index >= pingCount ||
+        times[index] === undefined
+      ) {
+        return;
+      }
+      const sentAt = times[index];
+      times[index] = undefined;
       if (timer) {
         clearTimeout(timer);
         timer = null;
       }
-      if (times[index] !== undefined) {
-        totalPongCostMs += now() - times[index];
-        pongCount += 1;
-      }
+      totalPongCostMs += now() - sentAt;
+      pongCount += 1;
       if (pongCount >= pingCount) finish();
       else sendNext();
     };
@@ -179,8 +188,12 @@ export function pingLine(wsFactory, line, options = {}) {
       resolve(null);
       return;
     }
+    // Bound the WebSocket opening/handshake phase too: a socket that never
+    // opens or closes must not leave the whole speed test pending forever.
+    timer = setTimeout(() => finish(), timeoutMs);
     socket.onopen = () => {
-      if (done) return;
+      if (done || opened) return;
+      opened = true;
       pingIndex = 0;
       pongCount = 0;
       totalPongCostMs = 0;
@@ -195,12 +208,21 @@ export function pingLine(wsFactory, line, options = {}) {
       } catch {
         return;
       }
-      if (data && data.type === "pong") handlePong(Number(data.index));
+      if (!data || data.type !== "pong") return;
+      const rawIndex = data.index;
+      if (
+        rawIndex === null ||
+        rawIndex === undefined ||
+        rawIndex === "" ||
+        (typeof rawIndex !== "number" && typeof rawIndex !== "string")
+      ) {
+        return;
+      }
+      const index = Number(rawIndex);
+      if (Number.isInteger(index)) handlePong(index);
     };
     socket.onerror = () => finish();
-    socket.onclose = () => {
-      // Official code only logs close; the timeout chain still bounds resolution.
-    };
+    socket.onclose = () => finish();
   });
 }
 

@@ -704,5 +704,83 @@ test("WelinkClient connect rejects when closed during the handshake", async () =
   const err = await pending;
   assert.match(err.message, /WelinkClient closed during handshake/);
   assert.equal(client.closed, true);
+  assert.equal(client.state, "closed");
   assert.equal(pc.closed, true);
+});
+
+test("WelinkClient connect timeout rejects a pending handshake and cleans up", async () => {
+  FakeWebSocket.instances = [];
+  const pc = makeFakePc();
+  const client = new WelinkClient({
+    sdkData: SDK_DATA,
+    logger: () => {},
+    fetchImpl: noFetch(),
+    WebSocketImpl: FakeWebSocket,
+    createPeerImpl: () => pc,
+    handshakeTimeoutMs: 5000,
+    connectTimeoutMs: 25,
+  });
+  const timeouts = [];
+  client.on("timeout", (info) => timeouts.push(info));
+  const pending = client.connect().catch((e) => e);
+  await waitFor(() => FakeWebSocket.instances.length === 1);
+  const ws = FakeWebSocket.instances[0];
+  ws.open();
+  const err = await pending;
+  assert.ok(err instanceof Error);
+  assert.match(err.message, /connection timeout after 25ms/);
+  assert.deepEqual(timeouts, [{ stage: "connect" }]);
+  assert.equal(client.stats.timeouts, 1);
+  assert.equal(client.state, "failed");
+  assert.equal(ws.closed, true);
+  assert.equal(pc.closed, true);
+});
+
+test("WelinkClient keeps unsent queued commands in order when a flush send fails", async () => {
+  FakeWebSocket.instances = [];
+  const pc = makeFakePc();
+  const client = new WelinkClient({
+    sdkData: SDK_DATA,
+    logger: () => {},
+    fetchImpl: noFetch(),
+    WebSocketImpl: FakeWebSocket,
+    createPeerImpl: () => pc,
+    readyIntervalMs: 60000,
+    heartbeatIntervalMs: 60000,
+    handshakeTimeoutMs: 2000,
+    connectTimeoutMs: 2000,
+  });
+  const sendErrors = [];
+  client.on("send_error", (info) => sendErrors.push(info));
+  const connectPromise = client.connect();
+  await waitFor(() => FakeWebSocket.instances.length === 1);
+  const ws = FakeWebSocket.instances[0];
+  ws.open();
+  ws.message({ code: 0, message: "connected to gs" });
+  ws.message({ code: 0, answer: { type: "answer", sdp: FAKE_ANSWER_SDP } });
+  await connectPromise;
+
+  pc.dc.onMessage.execute(encodeSimpleCmd({ cmd: "来自游戏的数据", arg: "biz-a" }));
+  pc.dc.onMessage.execute(encodeSimpleCmd({ cmd: "来自游戏的数据", arg: "biz-b" }));
+  pc.dc.onMessage.execute(encodeSimpleCmd({ cmd: "来自游戏的数据", arg: "biz-c" }));
+  assert.equal(client.pendingCommands.length, 3);
+
+  let sendCalls = 0;
+  pc.dc.send = function send(data) {
+    if (this.readyState !== "open") throw new Error("DataChannel is not open");
+    sendCalls += 1;
+    if (sendCalls === 2) throw new Error("simulated send failure");
+    this.sent.push(Buffer.from(data));
+  };
+  pc.dc.open();
+
+  assert.equal(sendCalls, 2);
+  assert.equal(client.stats.businessConfirmSent, 1);
+  assert.equal(client.stats.errors, 1);
+  assert.deepEqual(sendErrors.map((e) => e.message), ["simulated send failure"]);
+  assert.deepEqual(
+    client.pendingCommands.map((item) => decodeSimpleCmd(Buffer.from(item.payload)).arg),
+    ["biz-b", "biz-c"],
+  );
+  await client.close({ sendExit: false, graceMs: 0 });
 });

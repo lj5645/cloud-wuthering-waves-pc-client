@@ -822,16 +822,22 @@ async function handleLogout() {
 
 async function toggleFullscreen() {
   if (!isGameRole || !api) return;
-  const target = !state.fullscreen;
+  const previous = Boolean(state.fullscreen);
+  const target = !previous;
   state.fullscreen = target;
   updateFullscreenUi();
   try {
     const res = await api.setFullscreen(target);
     if (res?.ok) {
       state.fullscreen = Boolean(res.fullscreen);
-      updateFullscreenUi();
+    } else {
+      state.fullscreen = previous;
+      logLine(`切换全屏失败：${errorText(res?.error)}`);
     }
+    updateFullscreenUi();
   } catch (err) {
+    state.fullscreen = previous;
+    updateFullscreenUi();
     logLine(`切换全屏失败：${err?.message || err}`);
   }
 }
@@ -1626,6 +1632,7 @@ function createRuntime(options, sdkData, target, serverLabel = "", serverRegionL
     remoteSet: false,
     packedDataSent: false,
     protoVersionPending: false,
+    repeatedProtoVersionLogged: false,
     localImSent: false,
     channelTypeSent: false,
     interceptAppSent: false,
@@ -2261,8 +2268,10 @@ function teardownConnection(rt, { sendExit = false } = {}) {
   rt.interceptAppSent = false;
   rt.authHandshakeSent = false;
   rt.firstFrameSettingsSent = false;
+  rt.firstFrameSettingsLogged = false;
   rt.firstFrameSetupAttempts = 0;
   rt.firstFramePendingLogged = false;
+  rt.repeatedProtoVersionLogged = false;
   rt.readyLogged = false;
   rt.resolutionRepeatSent = false;
   rt.playingStatsLogged = false;
@@ -5488,6 +5497,7 @@ async function handleStartGame() {
 
 async function handleCancelStart() {
   if (!api || isGameRole || state.gamePhase !== "starting") return;
+  const attempt = startAttempt;
   if (ui.btnCancelStart) ui.btnCancelStart.disabled = true;
   logLine("[启动] 正在取消启动...");
   updateLauncherProgress("正在取消启动", "正在通知云端取消排队/启动...");
@@ -5497,7 +5507,9 @@ async function handleCancelStart() {
     // main promise will also resolve; ignore invoke error
   }
   setTimeout(() => {
-    if (state.gamePhase === "starting") {
+    // Only fall back for the same start attempt; never abort a newer start
+    // that began after the cancelled one already returned to idle.
+    if (attempt === startAttempt && state.gamePhase === "starting") {
       startAttempt += 1;
       returnToLauncherIdle("启动已取消");
     }

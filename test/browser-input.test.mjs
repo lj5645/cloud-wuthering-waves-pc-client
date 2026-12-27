@@ -290,6 +290,9 @@ test("resolveKeyCode prefers keyCode and falls back to event.code", () => {
   assert.equal(resolveKeyCode(null), 0);
   assert.equal(resolveKeyCode({ key: "Escape", code: "Escape", keyCode: 27 }), 27);
   assert.equal(resolveKeyCode({ keyCode: 0, code: "Escape" }), 27);
+  assert.equal(resolveKeyCode({ keyCode: 0, code: "Semicolon" }), 186);
+  assert.equal(resolveKeyCode({ keyCode: 0, code: "Comma" }), 188);
+  assert.equal(resolveKeyCode({ keyCode: 0, code: "toString" }), 0);
   assert.equal(normalizeModifierKeyCode(resolveKeyCode({ key: "Alt", code: "AltLeft", keyCode: 18 }), "AltLeft"), 164);
   assert.equal(normalizeModifierKeyCode(resolveKeyCode({ key: "Alt", code: "AltRight", keyCode: 18 }), "AltRight"), 165);
 });
@@ -358,6 +361,8 @@ test("normalizeWheelValue collapses every gesture to +/-120", () => {
 test("clamp helpers bound movement and cursor values", () => {
   assert.deepEqual(clampMovementDelta(500, -500), { dx: 127, dy: -127 });
   assert.deepEqual(clampMovementDelta(-0.9, 0.9), { dx: -0.9, dy: 0.9 });
+  assert.deepEqual(clampMovementDelta(Number.NaN, Number.POSITIVE_INFINITY), { dx: 0, dy: 0 });
+  assert.deepEqual(clampMovementDelta("abc", undefined), { dx: 0, dy: 0 });
   assert.equal(clampNumber(200, 0, 127), 127);
   assert.equal(clampNumber(-5, 0, 127), 0);
   assert.equal(clampNumber("abc", 10, 20), 10);
@@ -616,6 +621,36 @@ test("updateLockedMouseState scales clamped steps by the rendered video rect", (
   assert.equal(fresh.cursorY, 200);
   assert.equal(fresh.mouseX, 10);
   assert.equal(fresh.mouseY, 20);
+
+  const nonFinite = updateLockedMouseState(state, {
+    gameWidth: 1000,
+    gameHeight: 500,
+    dx: Number.NaN,
+    dy: Number.POSITIVE_INFINITY,
+  });
+  assert.equal(nonFinite, state);
+});
+
+test("updateMouseState ignores non-finite movement and repairs non-finite accumulators", () => {
+  const normal = updateMouseState(createMouseState(1000, 500), {
+    movementX: Number.NaN,
+    movementY: Number.POSITIVE_INFINITY,
+  });
+  assert.equal(normal.dx, 0);
+  assert.equal(normal.dy, 0);
+  assert.equal(normal.mouseX, 0);
+  assert.equal(normal.mouseY, 0);
+  assert.equal(normal.cursorX, 500);
+  assert.equal(normal.cursorY, 250);
+
+  const corrupted = {
+    ...createMouseState(1000, 500),
+    mouseX: Number.POSITIVE_INFINITY,
+    mouseY: Number.NaN,
+  };
+  const repaired = updateMouseState(corrupted, { movementX: 5, movementY: -7 });
+  assert.equal(repaired.mouseX, 5);
+  assert.equal(repaired.mouseY, -7);
 });
 
 test("click-seeded unlocked mapping carries into pointer-locked movement", () => {

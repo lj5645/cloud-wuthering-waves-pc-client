@@ -414,7 +414,8 @@ function normalizeGameOptions(input) {
 
 function gameBusy() {
   return Boolean(
-    (gameWindow && !gameWindow.isDestroyed()) ||
+    activeStart ||
+      (gameWindow && !gameWindow.isDestroyed()) ||
       activeGameSession ||
       gameLaunchGranted,
   );
@@ -1212,6 +1213,9 @@ function registerIpc() {
         filters: [{ name: "JSON", extensions: ["json"] }],
       });
       if (picked.canceled || !picked.filePaths?.length) return { ok: true, canceled: true };
+      if (gameBusy()) {
+        return { ok: false, error: { kind: "busy", message: "游戏正在启动或运行中，请先停止游戏再导入登录信息" } };
+      }
       const imported = importSessionFile(picked.filePaths[0]);
       saveLoginSession(imported.sdkLogin);
       gameLaunchGranted = false;
@@ -1251,6 +1255,9 @@ function registerIpc() {
         code,
         ...(geetest ? { geetest } : {}),
       });
+      if (gameBusy()) {
+        return { ok: false, error: { kind: "busy", message: "游戏正在启动或运行中，请先停止游戏再登录" } };
+      }
       const session = saveLoginSession(login.sdkLogin);
       gameLaunchGranted = false;
       activeGameSession = null;

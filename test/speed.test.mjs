@@ -235,6 +235,86 @@ test("pingLine times out and resolves null when no pong arrives", async () => {
   assert.equal(socket.sent[1].index, 1);
 });
 
+test("pingLine ignores duplicate and malformed pong indexes without advancing the ping sequence", async () => {
+  let socket;
+  let clock = 0;
+  const p = pingLine(
+    () => {
+      socket = {
+        sent: [],
+        send(data) {
+          this.sent.push(JSON.parse(data));
+        },
+        close() {},
+      };
+      return socket;
+    },
+    { lineH5Addr: "a", nodeId: "n" },
+    { pingCount: 2, timeoutMs: 5000, now: () => clock },
+  );
+  socket.onopen();
+  assert.equal(socket.sent.length, 1);
+  clock = 10;
+  socket.onmessage({ data: JSON.stringify({ type: "pong", index: 0 }) });
+  assert.equal(socket.sent.length, 2);
+  assert.equal(socket.sent[1].index, 1);
+  clock = 20;
+  // Duplicate pong for an already-consumed index and null/out-of-range
+  // indexes must not finish early, add RTT or send an extra ping.
+  socket.onmessage({ data: JSON.stringify({ type: "pong", index: 0 }) });
+  socket.onmessage({ data: JSON.stringify({ type: "pong", index: null }) });
+  socket.onmessage({ data: JSON.stringify({ type: "pong", index: 99 }) });
+  assert.equal(socket.sent.length, 2);
+  clock = 30;
+  socket.onmessage({ data: JSON.stringify({ type: "pong", index: 1 }) });
+  const result = await p;
+  assert.equal(result.pingResult, 15);
+});
+
+test("pingLine resolves null when the socket never opens or closes before opening", async () => {
+  let neverOpened;
+  const timedOut = await pingLine(
+    () => {
+      neverOpened = {
+        sent: [],
+        closed: false,
+        send(data) {
+          this.sent.push(data);
+        },
+        close() {
+          this.closed = true;
+        },
+      };
+      return neverOpened;
+    },
+    { lineH5Addr: "a", nodeId: "n" },
+    { pingCount: 2, timeoutMs: 20 },
+  );
+  assert.equal(timedOut, null);
+  assert.equal(neverOpened.closed, true);
+  assert.equal(neverOpened.sent.length, 0);
+
+  let socket;
+  const p = pingLine(
+    () => {
+      socket = {
+        sent: [],
+        send(data) {
+          this.sent.push(JSON.parse(data));
+        },
+        close() {},
+      };
+      return socket;
+    },
+    { lineH5Addr: "a", nodeId: "n" },
+    { pingCount: 2, timeoutMs: 5000 },
+  );
+  socket.onopen();
+  assert.equal(socket.sent.length, 1);
+  socket.onclose();
+  assert.equal(await p, null);
+});
+
 test("pingLine resolves null on socket error and factory failures", async () => {
   let socket;
   const errored = pingLine(

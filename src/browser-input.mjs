@@ -137,7 +137,7 @@ export const KEYCODE_BY_CODE = Object.freeze({
   Minus: 189,
   Period: 190,
   Quote: 222,
-  Semicolon: 188,
+  Semicolon: 186,
   Slash: 191,
   Space: 32,
   AltLeft: 18,
@@ -474,7 +474,12 @@ export function resolveKeyCode(event) {
   if (!event) return 0;
   const keyCode = Number(event.keyCode);
   if (Number.isFinite(keyCode) && keyCode !== 0) return keyCode;
-  return KEYCODE_BY_CODE[event.code] || Number(event.newKeyCode) || 0;
+  const byCode =
+    typeof event.code === "string" && Object.hasOwn(KEYCODE_BY_CODE, event.code)
+      ? KEYCODE_BY_CODE[event.code]
+      : 0;
+  const newKeyCode = Number(event.newKeyCode);
+  return byCode || (Number.isFinite(newKeyCode) ? newKeyCode : 0) || 0;
 }
 
 // Official V(): split generic Ctrl/Shift/Alt into left/right key codes.
@@ -523,10 +528,15 @@ export function clampNumber(value, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
+function finiteNumber(value, fallback = 0) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 export function clampMovementDelta(dx, dy) {
   return {
-    dx: clampNumber(dx, -127, 127),
-    dy: clampNumber(dy, -127, 127),
+    dx: clampNumber(finiteNumber(dx, 0), -127, 127),
+    dy: clampNumber(finiteNumber(dy, 0), -127, 127),
   };
 }
 
@@ -570,12 +580,12 @@ export function computeVideoContentRect(input = {}) {
 // locked, relative movementX/Y moves the virtual cursor from its last
 // unlocked/click position (official pointer-lock branch).
 export function updateMouseState(state, input = {}) {
-  const gameWidth = Math.max(1, Number(input.gameWidth ?? state?.gameWidth ?? 1920));
-  const gameHeight = Math.max(1, Number(input.gameHeight ?? state?.gameHeight ?? 1080));
+  const gameWidth = Math.max(1, finiteNumber(input.gameWidth ?? state?.gameWidth, 1920));
+  const gameHeight = Math.max(1, finiteNumber(input.gameHeight ?? state?.gameHeight, 1080));
   const prev = state || createMouseState(gameWidth, gameHeight);
   const { dx, dy } = clampMovementDelta(input.movementX ?? 0, input.movementY ?? 0);
-  const mouseX = Number(prev.mouseX || 0) + dx;
-  const mouseY = Number(prev.mouseY || 0) + dy;
+  const mouseX = finiteNumber(prev.mouseX, 0) + dx;
+  const mouseY = finiteNumber(prev.mouseY, 0) + dy;
   let cursorX = Number.isFinite(Number(prev.cursorX)) ? Number(prev.cursorX) : Math.trunc(gameWidth / 2);
   let cursorY = Number.isFinite(Number(prev.cursorY)) ? Number(prev.cursorY) : Math.trunc(gameHeight / 2);
 
@@ -619,13 +629,15 @@ export function updateMouseState(state, input = {}) {
 // unbounded mouseX/mouseY accumulation (used for camera look) never loses fast
 // movement while the clamped virtual cursor still mirrors official behavior.
 export function updateLockedMouseState(state, input = {}) {
-  const gameWidth = Math.max(1, Number(input.gameWidth ?? state?.gameWidth ?? 1920));
-  const gameHeight = Math.max(1, Number(input.gameHeight ?? state?.gameHeight ?? 1080));
+  const gameWidth = Math.max(1, finiteNumber(input.gameWidth ?? state?.gameWidth, 1920));
+  const gameHeight = Math.max(1, finiteNumber(input.gameHeight ?? state?.gameHeight, 1080));
   const rectWidth = Number(input.rectWidth) > 0 ? Number(input.rectWidth) : gameWidth;
   const rectHeight = Number(input.rectHeight) > 0 ? Number(input.rectHeight) : gameHeight;
   const maxBatchDelta = 1000000;
-  let remainingX = Math.trunc(clampNumber(input.dx ?? 0, -maxBatchDelta, maxBatchDelta));
-  let remainingY = Math.trunc(clampNumber(input.dy ?? 0, -maxBatchDelta, maxBatchDelta));
+  const batchDelta = (value) =>
+    Math.trunc(clampNumber(finiteNumber(value, 0), -maxBatchDelta, maxBatchDelta));
+  let remainingX = batchDelta(input.dx ?? 0);
+  let remainingY = batchDelta(input.dy ?? 0);
   let current = state || createMouseState(gameWidth, gameHeight);
   if (remainingX === 0 && remainingY === 0) return current;
   let guard = 0;
