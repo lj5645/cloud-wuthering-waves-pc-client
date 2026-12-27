@@ -1,24 +1,10 @@
 name: direct-stream-build-windows
 
-# 主分支（master）的 Windows 构建：
+# Windows 构建（仅在 Actions 页面手动触发 Run workflow，不随 push 自动构建）：
 # 主产物是 Electron 桌面 GUI 版 cloud-wuthering-waves-pc-client-<version>-win-x64.zip（自带运行时，双击运行）；
 # 另保留 CLI 诊断版 cloud-wuthering-waves-pc-client-cli-<version>-win-x64.zip（自带 node/werift/ffmpeg/ffplay）。
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-    paths:
-      - 'gui/**'
-      - 'src/**'
-      - 'test/**'
-      - 'build/**'
-      - 'native/**'
-      - 'launcher/**'
-      - 'cli.mjs'
-      - 'package.json'
-      - 'README.md'
-      - '.github/workflows/direct-stream-build.yml'
 
 permissions:
   contents: write
