@@ -341,11 +341,7 @@ jobs:
             '- 本机数据和日志保存在 exe 同目录的 `data` 文件夹；日志位于 `data\logs\app.log`。',
             '- 遇到问题请提供脱敏后的 `data\logs\app.log`；**请勿发送** `session.json`、token、手机号、验证码或剪贴板内容。',
             '- 本项目为非官方客户端；CI 仅运行离线单元测试和离线 UI 冒烟测试，真实账号、串流和输入需实机验证。',
-            '- 详细使用说明见仓库 `README.md`。',
-            "",
-            "---",
-            "- 版本：v$ver",
-            "- 构建：build #${{ github.run_number }}，commit ${{ github.sha }}，[workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+            '- 详细使用说明见仓库 `README.md`。'
           ) -join "`n"
           $prevEap = $ErrorActionPreference
           $ErrorActionPreference = 'Continue'
