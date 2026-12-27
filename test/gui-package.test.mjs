@@ -711,9 +711,14 @@ test("login view uses official CG backdrop, hero and refined local card", () => 
   assert.match(main, /"\.webp":\s*"image\/webp"/);
 
   assert.match(html, /<section id="loginPanel" class="panel login-panel" hidden>/);
-  assert.match(html, /<div class="login-hero" aria-hidden="true">/);
+  assert.match(html, /<div class="login-hero">/);
   assert.match(html, /<img class="login-hero-logo" src="assets\/logo-pc-light\.svg"/);
-  assert.match(html, /<ul class="login-hero-chips">/);
+  assert.match(
+    html,
+    /<p class="login-hero-tagline">无需下载，一键启动<\/p>\s*<p class="login-hero-disclaimer">登录信息只保存在本地，登录不会上传登录信息。本项目与库洛游戏、鸣潮无关。请只用自己的账号并遵守云·鸣潮用户协议；没有验证码绕过、外挂、注入或风控绕过逻辑。<\/p>/,
+  );
+  assert.doesNotMatch(html, /aria-hidden="true">\s*<img class="login-hero-logo"/);
+  assert.doesNotMatch(html, /login-hero-chips|login-hero-sub|登录账号后即可在独立窗口中游玩云·鸣潮/);
   assert.match(html, /<div class="login-card-column">/);
   assert.match(html, /<svg class="official-field-icon"/);
   assert.match(html, /<form id="phoneLoginForm" class="official-login-card"/);
@@ -728,7 +733,7 @@ test("login view uses official CG backdrop, hero and refined local card", () => 
   assert.match(html, /id="btnVerify" class="official-login-btn" type="button">登录<\/button>/);
   assert.match(html, /id="geetestDetails"/);
   assert.match(html, /id="importDetails"/);
-  assert.match(html, /从不记录|不记录|只保存在本机/);
+  assert.doesNotMatch(html, /class="privacy-note"/);
   assert.doesNotMatch(html, /(?:src|href)=["']https?:\/\//i);
   assert.doesNotMatch(html, /<iframe|<object|<embed/i);
 
@@ -740,7 +745,7 @@ test("login view uses official CG backdrop, hero and refined local card", () => 
   assert.match(css, /body\.login-view \.topbar\s*\{/);
   assert.match(css, /body\.login-view #errorBanner\s*\{[\s\S]*?position:\s*fixed;/);
   assert.match(css, /\.login-panel\s*\{[\s\S]*?display:\s*grid;[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)\s*minmax\(0,\s*376px\);/);
-  assert.match(css, /@media \(max-width: 920px\)\s*\{[\s\S]*?\.login-hero\s*\{\s*display:\s*none;[\s\S]*?\}/);
+  assert.match(css, /@media \(max-width: 920px\)\s*\{[\s\S]*?\.login-hero\s*\{[\s\S]*?align-items:\s*center;[\s\S]*?\.login-hero-logo\s*\{\s*display:\s*none;[\s\S]*?\}/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?body\.login-view::before/);
   assert.match(css, /\.official-login-card\s*\{[\s\S]*?width:\s*min\(376px,\s*100%\);[\s\S]*?background:\s*#fff;[\s\S]*?border-radius:\s*12px;/);
   assert.match(css, /\.official-logo\s*\{[\s\S]*?width:\s*170px;/);
@@ -753,7 +758,8 @@ test("login view uses official CG backdrop, hero and refined local card", () => 
   assert.match(css, /\.official-login-btn\s*\{[\s\S]*?height:\s*48px;[\s\S]*?background:\s*linear-gradient\(180deg, #2e2e2e, #1b1b1b\);[\s\S]*?color:\s*#faeed7;/);
   assert.match(css, /\.official-small-btn\s*\{[\s\S]*?border-radius:\s*999px;[\s\S]*?background:\s*#242424;[\s\S]*?color:\s*#f7e8c8;/);
   assert.match(css, /\.official-small-btn-ghost\s*\{[\s\S]*?background:\s*#f4f1ea;[\s\S]*?color:\s*#7e766a;/);
-  assert.match(css, /\.login-panel \.privacy-note\s*\{[\s\S]*?background:\s*rgba\(6, 10, 16, 0\.42\);/);
+  assert.match(css, /\.login-hero-disclaimer\s*\{[\s\S]*?border-left:\s*3px solid rgba\(216, 178, 106, 0\.8\);[\s\S]*?background:\s*rgba\(6, 10, 16, 0\.52\);/);
+  assert.doesNotMatch(css, /\.login-hero-chips\b|\.login-hero-sub\b|\.privacy-note\b/);
 
   assert.match(renderer, /const showLogin = !isGameRole && idle && !loggedIn && !state\.gameRunning && !state\.gameStopping;/);
   assert.match(renderer, /if \(document\.body\) document\.body\.classList\.toggle\("login-view", showLogin\);/);
