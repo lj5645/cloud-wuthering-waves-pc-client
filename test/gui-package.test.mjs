@@ -66,6 +66,7 @@ test("GUI files, icons and imports are present", () => {
     "gui/assets/logo-pc.svg",
     "gui/assets/logo-pc-light.svg",
     "gui/assets/login-bg.webp",
+    "gui/assets/game-icon.png",
     "build/icon.ico",
     "build/icon.png",
     "src/browser-protocol.mjs",
@@ -96,9 +97,13 @@ test("GUI files, icons and imports are present", () => {
   assert.match(main, /GAME_STAGE_TOOLBAR_HEIGHT/);
   assert.match(main, /from "\.\.\/src\/server-label\.mjs"/);
   assert.match(main, /CloudWutheringWavesMouseLock\.exe/);
-  assert.match(main, /const APP_TITLE = "Cloud Wuthering Waves PC Client";/);
-  assert.match(read("gui/index.html"), /<title>Cloud Wuthering Waves PC Client<\/title>/);
-  assert.match(read("gui/index.html"), /<h1>Cloud Wuthering Waves PC Client<\/h1>/);
+  assert.match(main, /const APP_TITLE = "云•鸣潮PC客户端";/);
+  assert.match(read("gui/index.html"), /<title>云•鸣潮PC客户端<\/title>/);
+  assert.match(read("gui/index.html"), /<h1>云•鸣潮PC客户端<\/h1>/);
+  assert.match(
+    read("gui/index.html"),
+    /<img class="brand-dot" src="assets\/game-icon\.png" alt="" width="34" height="34">/,
+  );
 });
 
 test("data directory is stored beside the main program, not under the user profile", () => {
@@ -697,12 +702,17 @@ test("login view uses official CG backdrop, hero and refined local card", () => 
   const logo = read("gui/assets/logo-pc.svg");
   const lightLogo = read("gui/assets/logo-pc-light.svg");
   const loginBg = fs.readFileSync(path.join(ROOT, "gui/assets/login-bg.webp"));
+  const gameIcon = fs.readFileSync(path.join(ROOT, "gui/assets/game-icon.png"));
 
-  // Official login CG (pv/cg/login.webp) and the light logo variant are bundled
-  // locally; nothing is fetched from the network.
+  // Official login CG (pv/cg/login.webp), the light logo variant and the game
+  // icon are bundled locally; nothing is fetched from the network.
   assert.equal(loginBg.subarray(0, 4).toString("ascii"), "RIFF");
   assert.equal(loginBg.subarray(8, 12).toString("ascii"), "WEBP");
   assert.ok(loginBg.length > 100000 && loginBg.length < 2500000);
+  assert.equal(gameIcon.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  assert.equal(gameIcon.readUInt32BE(16), 128);
+  assert.equal(gameIcon.readUInt32BE(20), 128);
+  assert.ok(gameIcon.length > 5000 && gameIcon.length < 200000);
   assert.match(lightLogo, /<svg\b/);
   assert.ok(lightLogo.length > 1000 && lightLogo.length < 20000);
   assert.match(lightLogo, /fill="#f5efe0"/);
@@ -713,6 +723,7 @@ test("login view uses official CG backdrop, hero and refined local card", () => 
   assert.match(html, /<section id="loginPanel" class="panel login-panel" hidden>/);
   assert.match(html, /<div class="login-hero">/);
   assert.match(html, /<img class="login-hero-logo" src="assets\/logo-pc-light\.svg"/);
+  assert.match(html, /<h2 class="login-hero-title">云•鸣潮<\/h2>\s*<p class="login-hero-tagline">无需下载，一键启动<\/p>/);
   assert.match(
     html,
     /<p class="login-hero-tagline">无需下载，一键启动<\/p>\s*<p class="login-hero-disclaimer">登录信息只保存在本地，登录不会上传登录信息。本项目与库洛游戏、鸣潮无关。请只用自己的账号并遵守云·鸣潮用户协议；没有验证码绕过、外挂、注入或风控绕过逻辑。<\/p>/,
@@ -758,6 +769,11 @@ test("login view uses official CG backdrop, hero and refined local card", () => 
   assert.match(css, /\.official-login-btn\s*\{[\s\S]*?height:\s*48px;[\s\S]*?background:\s*linear-gradient\(180deg, #2e2e2e, #1b1b1b\);[\s\S]*?color:\s*#faeed7;/);
   assert.match(css, /\.official-small-btn\s*\{[\s\S]*?border-radius:\s*999px;[\s\S]*?background:\s*#242424;[\s\S]*?color:\s*#f7e8c8;/);
   assert.match(css, /\.official-small-btn-ghost\s*\{[\s\S]*?background:\s*#f4f1ea;[\s\S]*?color:\s*#7e766a;/);
+  assert.match(css, /\.brand-dot\s*\{[\s\S]*?object-fit:\s*cover;[\s\S]*?flex:\s*none;/);
+  assert.match(
+    css,
+    /\.login-hero-title\s*\{[\s\S]*?font-size:\s*46px;[\s\S]*?background-clip:\s*text;[\s\S]*?filter:\s*drop-shadow/,
+  );
   assert.match(css, /\.login-hero-disclaimer\s*\{[\s\S]*?border-left:\s*3px solid rgba\(216, 178, 106, 0\.8\);[\s\S]*?background:\s*rgba\(6, 10, 16, 0\.52\);/);
   assert.doesNotMatch(css, /\.login-hero-chips\b|\.login-hero-sub\b|\.privacy-note\b/);
 

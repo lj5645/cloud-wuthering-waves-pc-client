@@ -80,10 +80,11 @@ code {
 }
 
 .brand-dot {
+  display: block;
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #5aa7ff, #8b5cf6);
+  object-fit: cover;
   box-shadow: 0 0 18px rgba(90, 167, 255, 0.45);
   flex: none;
 }
@@ -820,7 +821,6 @@ body.login-view .topbar {
 }
 
 body.login-view .brand-dot {
-  background: linear-gradient(135deg, #f1d79d, #c79a45);
   box-shadow: 0 0 18px rgba(241, 215, 157, 0.35);
 }
 
@@ -902,6 +902,20 @@ body.login-view #errorBanner {
   height: auto;
   margin-bottom: 6px;
   filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.5));
+}
+
+.login-hero-title {
+  margin: 2px 0 0;
+  font-size: 46px;
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: 0.14em;
+  color: #f3e7cf;
+  background: linear-gradient(180deg, #fff6e0 0%, #ecd08f 46%, #c9994a 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.55));
 }
 
 .login-hero-tagline {
@@ -1302,6 +1316,10 @@ body.login-view #errorBanner {
 
   .login-hero-logo {
     display: none;
+  }
+
+  .login-hero-title {
+    font-size: 38px;
   }
 
   .login-hero-tagline {

@@ -60,7 +60,7 @@ import { GAME_STAGE_TOOLBAR_HEIGHT, computeGameWindowLayout } from "../src/windo
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, "..");
-const APP_TITLE = "Cloud Wuthering Waves PC Client";
+const APP_TITLE = "云•鸣潮PC客户端";
 const APP_ID = "com.lj5645.cloud-wuthering-waves-pc-client";
 
 // Keep session, localStorage/settings and Chromium profile data in <app>/data
@@ -1782,7 +1782,7 @@ async function runSmokeTest(win, file) {
       protocol: info.protocol === "wuwa:",
       ready: info.ready === true,
       uiReady: Boolean(info.smokeState && info.smokeState.uiReady === true),
-      title: String(info.title || "").includes("Cloud Wuthering Waves PC Client"),
+      title: String(info.title || "").includes(APP_TITLE),
       preloadApi: missingApi.length === 0,
       noNodeGlobals: info.hasRequire === "undefined" && info.hasProcess === "undefined",
       state: Boolean(info.state && info.state.ok),
