@@ -136,6 +136,17 @@ test("renderer DOM ids all exist in index.html", () => {
   assert.doesNotMatch(html, /unsafe-eval/);
 });
 
+test("header shows the unofficial client label instead of the experiment version tag", () => {
+  const html = read("gui/index.html");
+  const renderer = read("gui/renderer.mjs");
+  assert.match(html, /<span class="tag">云•鸣潮非官方客户端<\/span>/);
+  assert.match(html, /<span id="appVersion" hidden>-<\/span>/);
+  assert.doesNotMatch(html, /Windows 桌面实验版/);
+  // The hidden #appVersion element is still updated by the renderer on boot.
+  assert.match(renderer, /appVersion: \$\("appVersion"\)/);
+  assert.match(renderer, /ui\.appVersion\.textContent = state\.appVersion \|\| "-"/);
+});
+
 test("preload invoke/event channels are handled by the main process", () => {
   const preload = read("gui/preload.cjs");
   const main = read("gui/main.mjs");
