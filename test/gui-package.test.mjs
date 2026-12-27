@@ -338,7 +338,7 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   assert.ok(netSpeedIndex > toolbarStart, "bandwidth display must live in the bottom toolbar");
   assert.match(
     html,
-    /<span id="stageStatus" class="stage-status"><\/span>\s*<span id="stageNetSpeed" class="stage-net-speed" hidden>带宽：-- MB\/s<\/span>/,
+    /<span id="stageStatus" class="stage-status"><\/span>\s*<span id="stageNetSpeed" class="stage-net-speed" hidden>带宽：-- MB\/s · -- Mbps<\/span>/,
   );
   assert.doesNotMatch(html, /id="inputHint"|input-hint/);
   assert.doesNotMatch(renderer, /inputHint|input-hint/);
@@ -1295,7 +1295,7 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
   // in-game toggle lives in the quality panel with a beta label/hint.
   assert.match(html, /<input id="optSuperResolution" type="checkbox">/);
   assert.match(html, /画质增强 Beta/);
-  assert.match(html, /本地 WebGL2 实时锐化，增强游戏画面清晰度；需显卡支持 WebGL2，失败自动回退原画。/);
+  assert.match(html, /本地 WebGL2 实时锐化，增强游戏画面清晰度；需显卡硬件加速 WebGL2，性能不足或失败会自动回退原画。/);
   assert.doesNotMatch(html, /qualityEnhancement/);
   const qualityPanel = html.slice(
     html.indexOf('id="stageQualityPanel"'),
@@ -1305,7 +1305,7 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
   assert.match(qualityPanel, /id="btnSuperRes"[^>]*aria-pressed="false"[^>]*disabled>/);
   assert.match(qualityPanel, /id="superResLabel"/);
   assert.match(qualityPanel, /id="superResDetail"/);
-  assert.match(qualityPanel, /本地 WebGL2 实时锐化，增强画面清晰度；需显卡支持 WebGL2，失败会自动回退原画。/);
+  assert.match(qualityPanel, /本地 WebGL2 实时锐化，增强游戏画面清晰度；需显卡硬件加速 WebGL2，性能不足或失败会自动回退原画。/);
   assert.doesNotMatch(qualityPanel, /qualityEnhancement/);
   assert.match(qualityPanel, /自动回退原画/);
 
@@ -1315,7 +1315,9 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
     "FrameEnhancer",
     "SUPER_RESOLUTION_LABEL",
     "getSuperResolutionSupport",
+    "isSoftwareWebGlRenderer",
     "normalizeSuperResolutionEnabled",
+    "readWebGlRenderer",
   ]) {
     assert.match(rendererImports, new RegExp(`\\b${name}\\b`), `renderer missing ${name}`);
   }
@@ -1332,11 +1334,19 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
   assert.match(renderer, /getContext\("webgl2"\)/);
   assert.match(renderer, /gl instanceof WebGL2RenderingContext/);
   assert.match(renderer, /WEBGL_lose_context/);
-  assert.match(renderer, /getSuperResolutionSupport\(\{\s*webgl2: detectWebGl2Support\(\),\s*\}\)/);
+  assert.match(renderer, /function getWebGl2SupportInfo\(\)/);
+  assert.match(renderer, /softwareRenderer: webgl2 && isSoftwareWebGlRenderer\(renderer\)/);
+  assert.match(
+    renderer,
+    /getSuperResolutionSupport\(\{\s*webgl2: detectWebGl2Support\(\),\s*softwareRenderer: webglInfo\.softwareRenderer,\s*\}\)/,
+  );
   assert.match(renderer, /superResolutionEligible: superResolutionSupport\.eligible/);
   assert.match(renderer, /superResolutionWebgl2: superResolutionSupport\.webgl2/);
   assert.match(renderer, /superResolutionSupported: superResolutionSupport\.supported/);
+  assert.match(renderer, /webglRenderer: webglInfo\.renderer/);
+  assert.match(renderer, /webglSoftwareRenderer: webglInfo\.softwareRenderer/);
   assert.match(renderer, /画质增强 Beta 检测：WebGL2=/);
+  assert.match(renderer, /软件渲染，已禁用/);
   assert.doesNotMatch(renderer, /qualityEnhancement/);
   assert.doesNotMatch(renderer, /画质增强 Beta 检测[\s\S]{0,200}(?:sdkData|token|cuid)/);
 
@@ -1377,6 +1387,12 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
   assert.match(enableFn, /handleSuperResolutionRuntimeFailure\(rt, enhancer\.lastError \|\| "WebGL2 初始化失败"\)/);
   assert.match(enableFn, /logLine\([\s\S]*?SuperResolutionLabel|logLine\([\s\S]*?SUPER_RESOLUTION_LABEL/);
   assert.match(enableFn, /reportGameSuperResolution\(true\);/);
+  assert.match(enableFn, /startSuperResolutionPerfWatch\(rt\);/);
+  assert.match(renderer, /function startSuperResolutionPerfWatch\(rt\)/);
+  assert.match(renderer, /function stopSuperResolutionPerfWatch\(\)/);
+  assert.match(renderer, /SUPER_RESOLUTION_PERF_SAMPLE_MS\s*=\s*2500/);
+  assert.match(renderer, /性能不足/);
+  assert.match(renderer, /handleSuperResolutionRuntimeFailure\(\s*rt,\s*`性能不足/);
   const disableFn = renderer.slice(
     renderer.indexOf("function disableSuperResolution"),
     renderer.indexOf("function applySuperResolutionOnPlaying"),
@@ -1465,7 +1481,7 @@ test("bottom-right status is region-only and live bandwidth comes from WebRTC in
   assert.match(renderer, /from "\.\.\/src\/network-speed\.mjs";/);
   assert.match(
     renderer,
-    /NETWORK_SPEED_POLL_INTERVAL_MS,\s*createNetworkSpeedMeter,\s*extractInboundVideoBytes,\s*formatNetworkSpeed,\s*sampleNetworkSpeed,/,
+    /NETWORK_SPEED_POLL_INTERVAL_MS,\s*createNetworkSpeedMeter,\s*extractNetworkMeterBytes,\s*formatNetworkSpeed,\s*formatNetworkSpeedMbps,\s*sampleNetworkSpeed,/,
   );
   const refresh = renderer.slice(
     renderer.indexOf("function refreshStageStatus"),
@@ -1483,9 +1499,13 @@ test("bottom-right status is region-only and live bandwidth comes from WebRTC in
     renderer.indexOf("function stopNetworkSpeedMonitor"),
   );
   assert.match(monitor, /request = pc\.getStats\(\);/);
-  assert.match(monitor, /extractInboundVideoBytes\(report\)/);
-  assert.match(monitor, /sampleNetworkSpeed\(meter, totalBytes, Date\.now\(\)\)/);
+  assert.match(monitor, /extractNetworkMeterBytes\(report\)/);
+  assert.match(monitor, /const now = Date\.now\(\);/);
+  assert.match(monitor, /sampleNetworkSpeed\(meter, totalBytes, now\)/);
+  assert.match(monitor, /logNetworkHealthFromReport\(rt, report, now\)/);
   assert.match(monitor, /setInterval\(sample, NETWORK_SPEED_POLL_INTERVAL_MS\)/);
+  assert.match(renderer, /function logNetworkHealthFromReport\(rt, report, at\)/);
+  assert.match(renderer, /\[网络\] 接收/);
   assert.match(monitor, /rt\.netSpeedMeter !== meter/);
   assert.match(monitor, /rt\.connId === connId && rt\.pc === pc/);
 
@@ -1493,7 +1513,8 @@ test("bottom-right status is region-only and live bandwidth comes from WebRTC in
     renderer.indexOf("function updateNetworkSpeedUi"),
     renderer.indexOf("function startNetworkSpeedMonitor"),
   );
-  assert.match(uiFn, /带宽：\$\{formatNetworkSpeed\(rt\.netSpeedBytesPerSecond\)\}/);
+  assert.match(uiFn, /带宽：\$\{formatNetworkSpeed\(rt\.netSpeedBytesPerSecond\)\} · /);
+  assert.match(uiFn, /formatNetworkSpeedMbps\(rt\.netSpeedBytesPerSecond\)/);
 
   assert.match(renderer, /const serverRegion =\s*startResult\.serverRegion \|\| startResult\.primaryRegion \|\| "";/);
   assert.match(renderer, /const serverRegionLabel = formatServerRegion\(\{ region: serverRegion \}\);/);
@@ -1509,6 +1530,6 @@ test("bottom-right status is region-only and live bandwidth comes from WebRTC in
 
   assert.match(main, /const serverRegion = activeGameSession\.summary\?\.primaryRegion \|\| "";/);
   assert.match(main, /serverLabel,\s*serverRegion,/);
-  assert.match(html, /id="stageNetSpeed"[^>]*>带宽：-- MB\/s</);
+  assert.match(html, /id="stageNetSpeed"[^>]*>带宽：-- MB\/s · -- Mbps</);
   assert.match(css, /\.stage-net-speed\s*\{[\s\S]*?font-variant-numeric:\s*tabular-nums;[\s\S]*?white-space:\s*nowrap;/);
 });

@@ -22,17 +22,55 @@ export function normalizeSuperResolutionEnabled(value) {
   return value === true;
 }
 
+const SOFTWARE_WEBGL_RENDERER_PATTERN =
+  /swiftshader|llvmpipe|softpipe|\bsoftware\b|microsoft basic render|basic render driver|\bwarp\b|swangle/i;
+
+// Read the hardware renderer string for diagnostics and software-renderer
+// detection. Some environments hide WEBGL_debug_renderer_info; fall back to
+// the standard RENDERER parameter and treat unknown as hardware (the frame
+// watchdog still guards performance at runtime).
+export function readWebGlRenderer(gl) {
+  if (
+    !gl ||
+    typeof gl.getExtension !== "function" ||
+    typeof gl.getParameter !== "function"
+  ) {
+    return "";
+  }
+  try {
+    const extension = gl.getExtension("WEBGL_debug_renderer_info");
+    if (extension) {
+      const value = gl.getParameter(extension.UNMASKED_RENDERER_WEBGL);
+      if (typeof value === "string" && value.trim()) return value.trim().slice(0, 160);
+    }
+  } catch {
+    // fall through to the standard RENDERER parameter
+  }
+  try {
+    const value = gl.getParameter(gl.RENDERER);
+    if (typeof value === "string" && value.trim()) return value.trim().slice(0, 160);
+  } catch {
+    // renderer string is optional
+  }
+  return "";
+}
+
+export function isSoftwareWebGlRenderer(renderer) {
+  return typeof renderer === "string" && SOFTWARE_WEBGL_RENDERER_PATTERN.test(renderer);
+}
+
 export function isSuperResolutionEligible(capabilities = {}) {
-  return capabilities?.webgl2 === true;
+  return capabilities?.webgl2 === true && capabilities?.softwareRenderer !== true;
 }
 
 export function getSuperResolutionSupport(capabilities = {}) {
   const webgl2 = capabilities?.webgl2 === true;
+  const supported = webgl2 && capabilities?.softwareRenderer !== true;
   return {
     level: SUPER_RESOLUTION_LEVEL,
-    eligible: webgl2,
+    eligible: supported,
     webgl2,
-    supported: webgl2,
+    supported,
   };
 }
 
@@ -160,6 +198,8 @@ export class FrameEnhancer {
     this.texture = null;
     this.positionLocation = -1;
     this.locations = null;
+    this.renderer = "";
+    this.frameCount = 0;
     this._running = false;
     this._visible = false;
     this._failed = false;
@@ -290,15 +330,23 @@ export class FrameEnhancer {
         premultipliedAlpha: false,
         preserveDrawingBuffer: false,
         powerPreference: "high-performance",
+        desynchronized: true,
+        failIfMajorPerformanceCaveat: true,
       });
     } catch (err) {
       this.lastError = `WebGL2 初始化失败：${String(err?.message || err).slice(0, 120)}`;
       return false;
     }
     if (!gl) {
-      this.lastError = "WebGL2 不可用";
+      this.lastError = "WebGL2 不可用（硬件加速不可用）";
       return false;
     }
+    const renderer = readWebGlRenderer(gl);
+    if (isSoftwareWebGlRenderer(renderer)) {
+      this.lastError = `WebGL2 使用软件渲染，已禁用画质增强：${renderer}`;
+      return false;
+    }
+    this.renderer = renderer;
     let vertexShader = null;
     let fragmentShader = null;
     let program = null;
@@ -441,6 +489,7 @@ export class FrameEnhancer {
       gl.uniform1f(this.locations.sharpen, this.sharpenFactor);
       gl.uniform1f(this.locations.threshold, this.threshold);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      this.frameCount += 1;
       if (!this._visible) {
         this._visible = true;
         this.canvas.hidden = false;

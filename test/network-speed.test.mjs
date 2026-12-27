@@ -4,9 +4,14 @@ import assert from "node:assert/strict";
 import {
   NETWORK_SPEED_POLL_INTERVAL_MS,
   NETWORK_SPEED_UNAVAILABLE,
+  NETWORK_SPEED_UNAVAILABLE_MBPS,
   createNetworkSpeedMeter,
+  extractCandidatePairBytes,
+  extractInboundFecBytes,
   extractInboundVideoBytes,
+  extractNetworkMeterBytes,
   formatNetworkSpeed,
+  formatNetworkSpeedMbps,
   sampleNetworkSpeed,
 } from "../src/network-speed.mjs";
 
@@ -35,6 +40,51 @@ test("extractInboundVideoBytes returns null until a usable video counter exists"
     null,
   );
   assert.equal(NETWORK_SPEED_POLL_INTERVAL_MS, 1000);
+});
+
+test("extractNetworkMeterBytes uses candidate-pair bytes minus FEC like the official SDK", () => {
+  const stats = report([
+    { id: "cp1", type: "candidate-pair", bytesReceived: 10000 },
+    { id: "cp2", type: "candidate-pair", bytesReceived: 5000 },
+    { id: "cp0", type: "candidate-pair", bytesReceived: 0 },
+    { id: "v1", type: "inbound-rtp", kind: "video", bytesReceived: 14000, fecBytesReceived: 1200 },
+    { id: "a1", type: "inbound-rtp", kind: "audio", bytesReceived: 2000, fecBytesReceived: 9999 },
+  ]);
+  assert.equal(extractCandidatePairBytes(stats), 15000);
+  assert.equal(extractInboundFecBytes(stats), 1200);
+  assert.equal(extractNetworkMeterBytes(stats), 13800);
+  assert.equal(
+    extractNetworkMeterBytes(
+      report([
+        { type: "candidate-pair", bytesReceived: 500 },
+        { type: "inbound-rtp", kind: "video", bytesReceived: 1200, fecBytesReceived: 900 },
+      ]),
+    ),
+    0,
+  );
+});
+
+test("extractNetworkMeterBytes falls back to inbound video when candidate pairs lack bytes", () => {
+  const stats = report([
+    { type: "candidate-pair", bytesReceived: 0 },
+    { type: "inbound-rtp", kind: "video", bytesReceived: 2048 },
+  ]);
+  assert.equal(extractCandidatePairBytes(stats), null);
+  assert.equal(extractInboundFecBytes(stats), null);
+  assert.equal(extractNetworkMeterBytes(stats), 2048);
+  assert.equal(extractNetworkMeterBytes(null), null);
+  assert.equal(extractNetworkMeterBytes([]), null);
+});
+
+test("formatNetworkSpeedMbps converts bytes per second to decimal Mbps", () => {
+  assert.equal(NETWORK_SPEED_UNAVAILABLE_MBPS, "-- Mbps");
+  assert.equal(formatNetworkSpeedMbps(null), "-- Mbps");
+  assert.equal(formatNetworkSpeedMbps(Number.NaN), "-- Mbps");
+  assert.equal(formatNetworkSpeedMbps(-1), "-- Mbps");
+  assert.equal(formatNetworkSpeedMbps(0), "0.0 Mbps");
+  assert.equal(formatNetworkSpeedMbps(500_000), "4.0 Mbps");
+  assert.equal(formatNetworkSpeedMbps(1_000_000), "8.0 Mbps");
+  assert.equal(formatNetworkSpeedMbps(1024 * 1024), "8.4 Mbps");
 });
 
 test("sampleNetworkSpeed reports actual bytes per second from counter deltas", () => {

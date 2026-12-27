@@ -202,7 +202,7 @@
               <span class="toggle-switch" aria-hidden="true"></span>
               <span class="toggle-copy">
                 <span class="toggle-title">画质增强 Beta</span>
-                <span class="toggle-desc">本地 WebGL2 实时锐化，增强游戏画面清晰度；需显卡支持 WebGL2，失败自动回退原画。</span>
+                <span class="toggle-desc">本地 WebGL2 实时锐化，增强游戏画面清晰度；需显卡硬件加速 WebGL2，性能不足或失败会自动回退原画。</span>
               </span>
             </label>
             <button id="btnStart" class="btn btn-primary btn-large btn-block" type="button">开始游戏</button>
@@ -264,12 +264,12 @@
                   <span id="superResLabel" class="stage-quality-option-label">画质增强 Beta：关闭</span>
                   <span id="superResDetail" class="stage-quality-option-detail">本地 WebGL2 锐化 · 不改变云端码率</span>
                 </button>
-                <p class="stage-quality-hint">本地 WebGL2 实时锐化，增强画面清晰度；需显卡支持 WebGL2，失败会自动回退原画。按 Win+Shift 释放鼠标后点击切换。</p>
+                <p class="stage-quality-hint">本地 WebGL2 实时锐化，增强画面清晰度；需显卡硬件加速 WebGL2，性能不足或失败会自动回退原画。按 Win+Shift 释放鼠标后点击切换。</p>
               </div>
             </div>
           </div>
           <span id="stageStatus" class="stage-status"></span>
-          <span id="stageNetSpeed" class="stage-net-speed" hidden>带宽：-- MB/s</span>
+          <span id="stageNetSpeed" class="stage-net-speed" hidden>带宽：-- MB/s · -- Mbps</span>
         </div>
       </section>
     </main>

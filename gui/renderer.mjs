@@ -16,7 +16,9 @@ import {
   SUPER_RESOLUTION_LABEL,
   FrameEnhancer,
   getSuperResolutionSupport,
+  isSoftwareWebGlRenderer,
   normalizeSuperResolutionEnabled,
+  readWebGlRenderer,
 } from "../src/super-resolution.mjs";
 import {
   buildAuthCmdBytes,
@@ -115,8 +117,9 @@ import {
 import {
   NETWORK_SPEED_POLL_INTERVAL_MS,
   createNetworkSpeedMeter,
-  extractInboundVideoBytes,
+  extractNetworkMeterBytes,
   formatNetworkSpeed,
+  formatNetworkSpeedMbps,
   sampleNetworkSpeed,
 } from "../src/network-speed.mjs";
 import {
@@ -1070,6 +1073,57 @@ function refreshStageStatus(rt) {
   updateQualityUi(rt);
 }
 
+const NETWORK_HEALTH_LOG_INTERVAL_MS = 15000;
+
+function logNetworkHealthFromReport(rt, report, at) {
+  let summary;
+  try {
+    summary = summarizeStats(report);
+  } catch {
+    return;
+  }
+  rt.lastStats = summary;
+  rt.lastStatsAt = at;
+  const video = summary.inbound?.video;
+  if (!video) return;
+  const current = {
+    at,
+    packetsReceived: Number(video.packetsReceived) || 0,
+    packetsLost: Number(video.packetsLost) || 0,
+    framesDecoded: Number(video.framesDecoded) || 0,
+    framesDropped: Number(video.framesDropped) || 0,
+  };
+  const previous = rt.netHealthPrev;
+  if (!previous) {
+    rt.netHealthPrev = current;
+    return;
+  }
+  const elapsedMs = at - previous.at;
+  if (elapsedMs < NETWORK_HEALTH_LOG_INTERVAL_MS) return;
+  rt.netHealthPrev = current;
+  const elapsedSec = elapsedMs / 1000;
+  const received = Math.max(0, current.packetsReceived - previous.packetsReceived);
+  const lost = Math.max(0, current.packetsLost - previous.packetsLost);
+  const totalPackets = received + lost;
+  const lossPercent = totalPackets > 0 ? (lost / totalPackets) * 100 : 0;
+  const decoded = Math.max(0, current.framesDecoded - previous.framesDecoded);
+  const dropped = Math.max(0, current.framesDropped - previous.framesDropped);
+  const fps = elapsedSec > 0 ? decoded / elapsedSec : 0;
+  const rttSeconds = summary.candidatePairs?.selected?.currentRoundTripTime;
+  const rttText =
+    typeof rttSeconds === "number" && Number.isFinite(rttSeconds) && rttSeconds > 0
+      ? `${Math.round(rttSeconds * 1000)}ms`
+      : "--";
+  const serverBitrate = Number.isFinite(rt.lastServerBitrate)
+    ? `${rt.lastServerBitrate} kbps`
+    : "--";
+  logLine(
+    `[网络] 接收 ${formatNetworkSpeedMbps(rt.netSpeedBytesPerSecond)}（${formatNetworkSpeed(rt.netSpeedBytesPerSecond)}），` +
+      `云端码率 ${serverBitrate}，画面 ${fps.toFixed(0)} fps，视频丢包 ${lossPercent.toFixed(1)}%（${lost}/${totalPackets}），` +
+      `丢帧 ${dropped}，RTT ${rttText}`,
+  );
+}
+
 function updateNetworkSpeedUi(rt) {
   if (!ui.stageNetSpeed) return;
   if (!rt || rt.closed) {
@@ -1078,18 +1132,22 @@ function updateNetworkSpeedUi(rt) {
     return;
   }
   ui.stageNetSpeed.hidden = false;
-  ui.stageNetSpeed.textContent = `带宽：${formatNetworkSpeed(rt.netSpeedBytesPerSecond)}`;
+  ui.stageNetSpeed.title = "实际接收带宽（含音频与协议开销，扣除 FEC 冗余）";
+  ui.stageNetSpeed.textContent =
+    `带宽：${formatNetworkSpeed(rt.netSpeedBytesPerSecond)} · ` +
+    `${formatNetworkSpeedMbps(rt.netSpeedBytesPerSecond)}`;
 }
 
-// Poll the live inbound video RTP byte counter once per second, matching the
-// official SDK's WebrtcStat sampling. Values come from received bytes only,
-// never from configured quality tiers or server bitrate targets.
+// Poll live received bytes once per second, matching the official SDK's
+// WebrtcStat sampling. Values come from received bytes only, never from
+// configured quality tiers or server bitrate targets.
 function startNetworkSpeedMonitor(rt, pc) {
   if (!rt || !pc) return;
   stopNetworkSpeedMonitor(rt);
   const connId = rt.connId;
   const meter = createNetworkSpeedMeter();
   rt.netSpeedMeter = meter;
+  rt.netHealthPrev = null;
   let inFlight = false;
   const isCurrent = () =>
     isRuntimeActive(rt) && !rt.closed && rt.connId === connId && rt.pc === pc;
@@ -1105,12 +1163,14 @@ function startNetworkSpeedMonitor(rt, pc) {
     Promise.resolve(request)
       .then((report) => {
         if (!isCurrent() || rt.netSpeedMeter !== meter) return;
-        const totalBytes = extractInboundVideoBytes(report);
+        const totalBytes = extractNetworkMeterBytes(report);
         if (totalBytes === null) return;
-        const bytesPerSecond = sampleNetworkSpeed(meter, totalBytes, Date.now());
+        const now = Date.now();
+        const bytesPerSecond = sampleNetworkSpeed(meter, totalBytes, now);
         if (bytesPerSecond === null || !isCurrent() || rt.netSpeedMeter !== meter) return;
         rt.netSpeedBytesPerSecond = bytesPerSecond;
         updateNetworkSpeedUi(rt);
+        logNetworkHealthFromReport(rt, report, now);
       })
       .catch(() => {
         // Live bandwidth display is best-effort; diagnostics logging handles errors.
@@ -1131,6 +1191,7 @@ function stopNetworkSpeedMonitor(rt) {
   }
   rt.netSpeedMeter = null;
   rt.netSpeedBytesPerSecond = null;
+  rt.netHealthPrev = null;
 }
 
 function blurStageUiFocus() {
@@ -1154,17 +1215,32 @@ function closeQualityPanel() {
 
 let superResolutionEnhancer = null;
 let webgl2SupportCache = null;
+let superResolutionPerfTimer = null;
+let superResolutionPerfBaseline = null;
+
+const SUPER_RESOLUTION_PERF_SAMPLE_MS = 2500;
+const SUPER_RESOLUTION_MIN_SOURCE_FPS = 40;
+const SUPER_RESOLUTION_MAX_SOURCE_FPS = 120;
+const SUPER_RESOLUTION_MIN_RENDER_RATIO = 0.7;
+const SUPER_RESOLUTION_SLOW_SAMPLE_LIMIT = 2;
 
 function detectWebGl2Support() {
-  if (webgl2SupportCache !== null) return webgl2SupportCache;
-  let supported = false;
+  if (webgl2SupportCache !== null) return webgl2SupportCache.webgl2;
+  let info = { webgl2: false, renderer: "", softwareRenderer: false };
   try {
     const probe = document.createElement("canvas");
     const gl = probe.getContext("webgl2");
-    supported =
+    const webgl2 =
       Boolean(gl) &&
       typeof WebGL2RenderingContext !== "undefined" &&
       gl instanceof WebGL2RenderingContext;
+    let renderer = "";
+    if (webgl2) renderer = readWebGlRenderer(gl);
+    info = {
+      webgl2,
+      renderer,
+      softwareRenderer: webgl2 && isSoftwareWebGlRenderer(renderer),
+    };
     if (gl && typeof gl.getExtension === "function") {
       const loseContext = gl.getExtension("WEBGL_lose_context");
       if (loseContext && typeof loseContext.loseContext === "function") {
@@ -1172,10 +1248,15 @@ function detectWebGl2Support() {
       }
     }
   } catch {
-    supported = false;
+    info = { webgl2: false, renderer: "", softwareRenderer: false };
   }
-  webgl2SupportCache = supported;
-  return supported;
+  webgl2SupportCache = info;
+  return info.webgl2;
+}
+
+function getWebGl2SupportInfo() {
+  detectWebGl2Support();
+  return webgl2SupportCache || { webgl2: false, renderer: "", softwareRenderer: false };
 }
 
 function getSuperResolutionEnhancer() {
@@ -1196,7 +1277,83 @@ function getSuperResolutionEnhancer() {
   return superResolutionEnhancer;
 }
 
+function stopSuperResolutionPerfWatch() {
+  if (superResolutionPerfTimer) {
+    clearInterval(superResolutionPerfTimer);
+    superResolutionPerfTimer = null;
+  }
+  superResolutionPerfBaseline = null;
+}
+
+function captureSuperResolutionPerfBaseline(enhancer, at) {
+  return {
+    at,
+    drawn: Number(enhancer.frameCount) || 0,
+    decoded: getVideoDecodedFrames(),
+    slowSamples: 0,
+  };
+}
+
+// Auto-disable the local enhancement if it cannot keep up with a high-frame
+// stream for two consecutive samples (~5s), so the raw video stays smooth.
+function startSuperResolutionPerfWatch(rt) {
+  if (!isGameRole || !rt || rt.closed || !rt.superResolutionEnabled) return;
+  if (superResolutionPerfTimer) return;
+  const enhancer = superResolutionEnhancer;
+  if (!enhancer) return;
+  superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(enhancer, Date.now());
+  superResolutionPerfTimer = setInterval(() => {
+    const current = runtime;
+    if (!current || current !== rt || current.closed || !isRuntimeActive(rt)) {
+      stopSuperResolutionPerfWatch();
+      return;
+    }
+    if (!rt.superResolutionEnabled) return;
+    const activeEnhancer = superResolutionEnhancer;
+    if (!activeEnhancer) return;
+    const now = Date.now();
+    if (!rt.videoPlaying) {
+      superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(activeEnhancer, now);
+      return;
+    }
+    if (typeof document !== "undefined" && document.hidden) {
+      superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(activeEnhancer, now);
+      return;
+    }
+    const baseline = superResolutionPerfBaseline;
+    if (!baseline) {
+      superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(activeEnhancer, now);
+      return;
+    }
+    const elapsedMs = now - baseline.at;
+    if (elapsedMs < SUPER_RESOLUTION_PERF_SAMPLE_MS) return;
+    const drawn = Number(activeEnhancer.frameCount) || 0;
+    const decoded = getVideoDecodedFrames();
+    const renderFps = (Math.max(0, drawn - baseline.drawn) * 1000) / elapsedMs;
+    const sourceFps = (Math.max(0, decoded - baseline.decoded) * 1000) / elapsedMs;
+    let slowSamples = baseline.slowSamples;
+    if (
+      sourceFps >= SUPER_RESOLUTION_MIN_SOURCE_FPS &&
+      sourceFps <= SUPER_RESOLUTION_MAX_SOURCE_FPS &&
+      renderFps < sourceFps * SUPER_RESOLUTION_MIN_RENDER_RATIO
+    ) {
+      slowSamples += 1;
+      if (slowSamples >= SUPER_RESOLUTION_SLOW_SAMPLE_LIMIT) {
+        handleSuperResolutionRuntimeFailure(
+          rt,
+          `性能不足（增强 ${renderFps.toFixed(0)}fps / 画面 ${sourceFps.toFixed(0)}fps）`,
+        );
+        return;
+      }
+    } else {
+      slowSamples = 0;
+    }
+    superResolutionPerfBaseline = { at: now, drawn, decoded, slowSamples };
+  }, 1000);
+}
+
 function stopSuperResolutionRenderer() {
+  stopSuperResolutionPerfWatch();
   try {
     if (superResolutionEnhancer) superResolutionEnhancer.stop();
   } catch {
@@ -1282,6 +1439,7 @@ function enableSuperResolution(rt, { persist = true } = {}) {
     reportGameSuperResolution(true);
   }
   updateSuperResolutionUi(rt);
+  startSuperResolutionPerfWatch(rt);
   return true;
 }
 
@@ -1320,6 +1478,9 @@ function applySuperResolutionOnPlaying(rt) {
           enhancer?.lastError || "WebGL2 恢复失败",
         );
       }
+    }
+    if (rt.superResolutionSupported && rt.superResolutionEnabled) {
+      startSuperResolutionPerfWatch(rt);
     }
     updateSuperResolutionUi(rt);
     return;
@@ -1520,8 +1681,10 @@ function formatGsInfo(info) {
 }
 
 function createRuntime(options, sdkData, target, serverLabel = "", serverRegionLabel = "") {
+  const webglInfo = getWebGl2SupportInfo();
   const superResolutionSupport = getSuperResolutionSupport({
     webgl2: detectWebGl2Support(),
+    softwareRenderer: webglInfo.softwareRenderer,
   });
   return {
     options,
@@ -1533,6 +1696,8 @@ function createRuntime(options, sdkData, target, serverLabel = "", serverRegionL
     superResolutionEligible: superResolutionSupport.eligible,
     superResolutionWebgl2: superResolutionSupport.webgl2,
     superResolutionSupported: superResolutionSupport.supported,
+    webglRenderer: webglInfo.renderer,
+    webglSoftwareRenderer: webglInfo.softwareRenderer,
     superResolutionEnabled: false,
     superResolutionAutoTried: false,
     connId: 0,
@@ -4944,8 +5109,13 @@ async function connectBrowserStream(startResult, options) {
   );
   reportGameStatus("connecting", `正在连接游戏服务器（${serverLabel}）`);
   refreshStageStatus(rt);
+  const webglRendererText = rt.webglSoftwareRenderer
+    ? "（软件渲染，已禁用）"
+    : rt.webglRenderer
+      ? `（渲染器：${rt.webglRenderer}）`
+      : "";
   logLine(
-    `画质增强 Beta 检测：WebGL2=${rt.superResolutionWebgl2 ? "可用" : "不可用"}，` +
+    `画质增强 Beta 检测：WebGL2=${rt.superResolutionWebgl2 ? "可用" : "不可用"}${webglRendererText}，` +
       `本地超分=${rt.superResolutionSupported ? "可用" : "不可用"}`,
   );
   logLine(

@@ -10,8 +10,10 @@ import {
   SUPER_RESOLUTION_VERTEX_SHADER,
   computeBlurKernel,
   getSuperResolutionSupport,
+  isSoftwareWebGlRenderer,
   isSuperResolutionEligible,
   normalizeSuperResolutionEnabled,
+  readWebGlRenderer,
 } from "../src/super-resolution.mjs";
 
 test("画质增强 Beta gates on local WebGL2 support only", () => {
@@ -22,6 +24,7 @@ test("画质增强 Beta gates on local WebGL2 support only", () => {
   assert.equal(isSuperResolutionEligible({ webgl2: "true" }), false);
   assert.equal(isSuperResolutionEligible({ webgl2: 1 }), false);
   assert.equal(isSuperResolutionEligible({ qualityEnhancement: 1 }), false);
+  assert.equal(isSuperResolutionEligible({ webgl2: true, softwareRenderer: true }), false);
   assert.equal(isSuperResolutionEligible({}), false);
   assert.equal(isSuperResolutionEligible(null), false);
   assert.equal(isSuperResolutionEligible("webgl2"), false);
@@ -54,6 +57,12 @@ test("画质增强 Beta gates on local WebGL2 support only", () => {
     level: 2,
     eligible: false,
     webgl2: false,
+    supported: false,
+  });
+  assert.deepEqual(getSuperResolutionSupport({ webgl2: true, softwareRenderer: true }), {
+    level: 2,
+    eligible: false,
+    webgl2: true,
     supported: false,
   });
 
@@ -119,6 +128,40 @@ test("WebGL2 shaders stay self-contained and use the expected uniforms", () => {
   assert.doesNotMatch(SUPER_RESOLUTION_FRAGMENT_SHADER, /https?:\/\//);
 });
 
+test("WebGL renderer detection distinguishes hardware and software renderers", () => {
+  const hardware = "ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 Direct3D11 vs_5_0 ps_5_0, D3D11)";
+  assert.equal(isSoftwareWebGlRenderer(hardware), false);
+  assert.equal(
+    isSoftwareWebGlRenderer(
+      "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver-5.0.0)",
+    ),
+    true,
+  );
+  assert.equal(isSoftwareWebGlRenderer("Microsoft Basic Render Driver"), true);
+  assert.equal(isSoftwareWebGlRenderer("llvmpipe (LLVM 15.0.7, 256 bits)"), true);
+  assert.equal(isSoftwareWebGlRenderer(""), false);
+  assert.equal(isSoftwareWebGlRenderer(null), false);
+
+  assert.equal(readWebGlRenderer(null), "");
+  assert.equal(readWebGlRenderer({}), "");
+  assert.equal(
+    readWebGlRenderer({
+      getExtension: (name) =>
+        name === "WEBGL_debug_renderer_info" ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null,
+      getParameter: (parameter) => (parameter === 0x9246 ? hardware : "WebKit WebGL"),
+    }),
+    hardware,
+  );
+  assert.equal(
+    readWebGlRenderer({
+      RENDERER: 0x1f01,
+      getExtension: () => null,
+      getParameter: (parameter) => (parameter === 0x1f01 ? "Fallback Renderer" : ""),
+    }),
+    "Fallback Renderer",
+  );
+});
+
 function createClassList() {
   const values = new Set();
   return {
@@ -130,7 +173,7 @@ function createClassList() {
 
 function createFakeEnhancerEnv() {
   const listeners = new Map();
-  const calls = { drawArrays: 0, texImage2D: 0, deleted: 0, kernel: null, kernelCalls: 0 };
+  const calls = { drawArrays: 0, texImage2D: 0, deleted: 0, kernel: null, kernelCalls: 0, contextOptions: null };
   const gl = {
     VERTEX_SHADER: 0x8b31,
     FRAGMENT_SHADER: 0x8b30,
@@ -227,7 +270,8 @@ function createFakeEnhancerEnv() {
     removeEventListener(type) {
       listeners.delete(type);
     },
-    getContext(kind) {
+    getContext(kind, options) {
+      calls.contextOptions = options || null;
       return kind === "webgl2" ? gl : null;
     },
   };
@@ -238,6 +282,9 @@ test("FrameEnhancer draws video frames, reveals the canvas, and cleans up on sto
   const { video, canvas, calls } = createFakeEnhancerEnv();
   const enhancer = new FrameEnhancer({ video, canvas });
   assert.equal(enhancer.start(), true);
+  assert.equal(calls.contextOptions.failIfMajorPerformanceCaveat, true);
+  assert.equal(calls.contextOptions.desynchronized, true);
+  assert.equal(enhancer.frameCount, 1);
   assert.equal(canvas.width, 1920);
   assert.equal(canvas.height, 1080);
   assert.equal(canvas.hidden, false);
@@ -253,6 +300,7 @@ test("FrameEnhancer draws video frames, reveals the canvas, and cleans up on sto
 
   video.frameCallback();
   assert.equal(calls.drawArrays, 2);
+  assert.equal(enhancer.frameCount, 2);
   assert.equal(typeof video.frameCallback, "function");
 
   enhancer.stop();
@@ -309,6 +357,21 @@ test("FrameEnhancer returns false with a safe error when WebGL2 is unavailable",
   const enhancer = new FrameEnhancer({ video, canvas });
   assert.equal(enhancer.start(), false);
   assert.match(enhancer.lastError, /WebGL2 不可用/);
+  assert.equal(enhancer.running, false);
+  assert.equal(canvas.hidden, true);
+});
+
+test("FrameEnhancer refuses software WebGL renderers", () => {
+  const { gl, video, canvas } = createFakeEnhancerEnv();
+  gl.getExtension = (name) =>
+    name === "WEBGL_debug_renderer_info" ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null;
+  gl.getParameter = (parameter) =>
+    parameter === 0x9246
+      ? "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)"
+      : "WebKit WebGL";
+  const enhancer = new FrameEnhancer({ video, canvas });
+  assert.equal(enhancer.start(), false);
+  assert.match(enhancer.lastError, /软件渲染/);
   assert.equal(enhancer.running, false);
   assert.equal(canvas.hidden, true);
 });
