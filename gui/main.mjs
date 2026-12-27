@@ -21,9 +21,7 @@ import {
 import { EXPERIMENT_VERSION, H5, WELINK } from "../src/constants.mjs";
 import {
   getBitrateGearInfo,
-  getFpsInfo,
   isKnownBitrateGear,
-  isKnownFps,
   normalizeBitrateGear,
   normalizeFps,
 } from "../src/quality.mjs";
@@ -398,8 +396,23 @@ function normalizeGameOptions(input) {
   const dpi = Math.max(1, Math.min(1000, Math.round(Number(source.dpi) || WELINK.launch.dpi)));
   const bitrateGear = normalizeBitrateGear(source.bitrateGear);
   const payType = String(source.payType ?? "auto").slice(0, 24) || "auto";
-  const regionModelRaw = Number(source.regionModel);
-  const regionModel = Number.isFinite(regionModelRaw) ? regionModelRaw : 1;
+  const regionModelRaw = source.regionModel;
+  let regionModel = null;
+  if (
+    regionModelRaw !== undefined &&
+    regionModelRaw !== null &&
+    regionModelRaw !== "" &&
+    String(regionModelRaw).toLowerCase() !== "auto"
+  ) {
+    const parsedRegionModel = Number(regionModelRaw);
+    if (
+      Number.isInteger(parsedRegionModel) &&
+      parsedRegionModel >= 0 &&
+      parsedRegionModel <= 2
+    ) {
+      regionModel = parsedRegionModel;
+    }
+  }
   return {
     width,
     height,
@@ -1037,26 +1050,6 @@ function registerIpc() {
     }
   });
 
-  // In-game FPS selector (official 30帧/60帧) reports back the same way.
-  ipcMain.handle("game:report-fps", (event, payload) => {
-    try {
-      if (!isGameAppFrame(event)) return forbiddenError();
-      if (!isKnownFps(payload?.fps)) {
-        return { ok: false, error: { kind: "invalid_fps", message: "无效的帧率档位" } };
-      }
-      const fps = normalizeFps(payload.fps);
-      if (activeGameSession?.options) activeGameSession.options.fps = fps;
-      const info = getFpsInfo(fps);
-      if (launcherWindow && !launcherWindow.isDestroyed()) {
-        sendWindowEvent(launcherWindow, "window:event", { type: "game-fps", fps });
-      }
-      appendAppLog("game", `游戏窗口报告帧率已切换为 ${info.label}`);
-      return { ok: true, fps };
-    } catch (err) {
-      return { ok: false, error: serializeError(err) };
-    }
-  });
-
   // In-game 画质增强 Beta toggle reports back so the launcher checkbox and
   // saved settings follow it; runtime failures also report false (fallback).
   ipcMain.handle("game:report-super-resolution", (event, payload) => {
@@ -1306,7 +1299,7 @@ function registerIpc() {
       const options = normalizeGameOptions(payload?.options);
       appendAppLog(
         "main",
-        `请求启动：${options.width}x${options.height}@${options.fps}fps bitrateGear=${options.bitrateGear} payType=${options.payType} regionModel=${options.regionModel} superResolution=${options.superResolution ? 1 : 0}`,
+        `请求启动：${options.width}x${options.height}@${options.fps}fps bitrateGear=${options.bitrateGear} payType=${options.payType} regionModel=${options.regionModel ?? "auto"} superResolution=${options.superResolution ? 1 : 0}`,
       );
       const session = requireSession();
       const prepared = await prepareGame({
@@ -1741,7 +1734,6 @@ async function runSmokeTest(win, file) {
       "getGameBootstrap",
       "reportGameStatus",
       "reportGameQuality",
-      "reportGameFps",
       "reportGameSuperResolution",
       "writeClipboardText",
       "notifyGameClosed",

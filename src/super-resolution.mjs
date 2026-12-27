@@ -1,53 +1,47 @@
-// Local WebGL2 super-resolution / sharpening for the game <video> element.
-// Official 画质增强 Beta enables only when sdkData.qualityEnhancement === 1
-// and WebGL2 is available. The official site then downloads an encrypted
-// srsrender-config shader (currently unavailable / proprietary) and renders
-// through a MediaStreamTrackProcessor + OffscreenCanvas worker. This module
-// keeps the same support gate and UI semantics, but implements a local WebGL2
-// unsharp-mask pass over the existing video element so the input/audio/WebRTC
-// pipeline is untouched and failures can fall back to the raw video.
+// Local WebGL2 enhancement for the game <video> element.
+// The official page enables 画质增强 Beta from host SDK messages (6449/6545)
+// and renders with a cloud-configured proprietary shader. This direct client
+// does not have the official SDK, and current official bundles no longer send
+// a qualityEnhancement field in launch data. Instead this module applies a
+// local 3x3 Gaussian unsharp-mask pass over the existing video whenever
+// WebGL2 is available, so the input/audio/WebRTC pipeline is untouched and
+// failures can fall back to the raw video immediately.
 
 export const SUPER_RESOLUTION_LEVEL = 2;
 export const SUPER_RESOLUTION_LABEL = "画质增强 Beta";
 
 export const SUPER_RESOLUTION_DEFAULTS = Object.freeze({
-  blurKernelSize: 5,
+  blurKernelSize: 3,
   sigma: 1.2,
-  sharpenFactor: 0.75,
+  sharpenFactor: 1.0,
   stride: 1,
-  threshold: 2 / 255,
+  threshold: 1 / 255,
 });
 
 export function normalizeSuperResolutionEnabled(value) {
   return value === true;
 }
 
-export function isSuperResolutionEligible(sdkData) {
-  return Boolean(
-    sdkData &&
-      typeof sdkData === "object" &&
-      sdkData.qualityEnhancement === 1,
-  );
+export function isSuperResolutionEligible(capabilities = {}) {
+  return capabilities?.webgl2 === true;
 }
 
-export function getSuperResolutionSupport(sdkData, capabilities = {}) {
-  const eligible = isSuperResolutionEligible(sdkData);
+export function getSuperResolutionSupport(capabilities = {}) {
   const webgl2 = capabilities?.webgl2 === true;
   return {
     level: SUPER_RESOLUTION_LEVEL,
-    eligible,
+    eligible: webgl2,
     webgl2,
-    supported: eligible && webgl2,
+    supported: webgl2,
   };
 }
 
-// Normalized symmetric 1D Gaussian taps matching the official default
-// (5 taps, sigma 1.2, exp(-d^2 / (2*sigma^2))). The fragment shader combines
-// one center sample, four distance-1 axial samples and four distance-2 axial
-// samples, whose weights sum to 1.
+// Normalized symmetric 1D Gaussian taps (exp(-d^2 / (2*sigma^2))). The
+// FrameEnhancer uses the default 3-tap kernel to build separable 3x3 Gaussian
+// weights (center, axial, diagonal) for the unsharp-mask pass.
 export function computeBlurKernel(size = SUPER_RESOLUTION_DEFAULTS.blurKernelSize, sigma = SUPER_RESOLUTION_DEFAULTS.sigma) {
   let taps = Math.round(Number(size));
-  if (!Number.isFinite(taps) || taps < 3) taps = 5;
+  if (!Number.isFinite(taps) || taps < 3) taps = SUPER_RESOLUTION_DEFAULTS.blurKernelSize;
   if (taps > 9) taps = 9;
   if (taps % 2 === 0) taps += 1;
   let s = Number(sigma);
@@ -89,7 +83,7 @@ out vec4 outColor;
 uniform sampler2D uTexture;
 uniform vec2 uTexel;
 uniform float uStride;
-uniform float uKernel[5];
+uniform vec3 uKernel;
 uniform float uSharpen;
 uniform float uThreshold;
 
@@ -99,20 +93,20 @@ float luma(vec3 color) {
 
 void main() {
   vec2 stepUv = uTexel * max(1.0, uStride);
+  vec2 tx = vec2(stepUv.x, 0.0);
+  vec2 ty = vec2(0.0, stepUv.y);
   vec3 center = texture(uTexture, vUv).rgb;
-  vec3 nearSum =
-    texture(uTexture, vUv + vec2(stepUv.x, 0.0)).rgb +
-    texture(uTexture, vUv - vec2(stepUv.x, 0.0)).rgb +
-    texture(uTexture, vUv + vec2(0.0, stepUv.y)).rgb +
-    texture(uTexture, vUv - vec2(0.0, stepUv.y)).rgb;
-  vec2 farUv = clamp(vUv + vec2(stepUv.x * 2.0, 0.0), 0.0, 1.0);
-  vec3 farSum =
-    texture(uTexture, farUv).rgb +
-    texture(uTexture, clamp(vUv - vec2(stepUv.x * 2.0, 0.0), 0.0, 1.0)).rgb +
-    texture(uTexture, clamp(vUv + vec2(0.0, stepUv.y * 2.0), 0.0, 1.0)).rgb +
-    texture(uTexture, clamp(vUv - vec2(0.0, stepUv.y * 2.0), 0.0, 1.0)).rgb;
-  float weightSum = max(0.0001, uKernel[2] + 4.0 * (uKernel[1] + uKernel[0]));
-  vec3 blurred = (center * uKernel[2] + nearSum * uKernel[1] + farSum * uKernel[0]) / weightSum;
+  vec3 axial =
+    texture(uTexture, vUv + tx).rgb +
+    texture(uTexture, vUv - tx).rgb +
+    texture(uTexture, vUv + ty).rgb +
+    texture(uTexture, vUv - ty).rgb;
+  vec3 diagonal =
+    texture(uTexture, vUv + tx + ty).rgb +
+    texture(uTexture, vUv + tx - ty).rgb +
+    texture(uTexture, vUv - tx + ty).rgb +
+    texture(uTexture, vUv - tx - ty).rgb;
+  vec3 blurred = center * uKernel.x + axial * uKernel.y + diagonal * uKernel.z;
   vec3 detail = center - blurred;
   float edge = max(uThreshold, 0.0001);
   float gate = smoothstep(edge, edge * 2.0, abs(luma(detail)));
@@ -153,7 +147,12 @@ export class FrameEnhancer {
       Number.isFinite(parsedThreshold) && parsedThreshold >= 0
         ? parsedThreshold
         : defaults.threshold;
-    this.kernel = computeBlurKernel(defaults.blurKernelSize, this.sigma);
+    // 3x3 Gaussian blur derived from the normalized 3-tap Gaussian:
+    // center = g2^2, axial = g2*g1, diagonal = g1^2 (sums to (g2+2*g1)^2 = 1).
+    const taps = computeBlurKernel(3, this.sigma);
+    const side = taps[0];
+    const middle = taps[1];
+    this.kernel = new Float32Array([middle * middle, middle * side, side * side]);
 
     this.gl = null;
     this.program = null;
@@ -340,9 +339,7 @@ export class FrameEnhancer {
         texture: gl.getUniformLocation(program, "uTexture"),
         texel: gl.getUniformLocation(program, "uTexel"),
         stride: gl.getUniformLocation(program, "uStride"),
-        kernel:
-          gl.getUniformLocation(program, "uKernel[0]") ||
-          gl.getUniformLocation(program, "uKernel"),
+        kernel: gl.getUniformLocation(program, "uKernel"),
         sharpen: gl.getUniformLocation(program, "uSharpen"),
         threshold: gl.getUniformLocation(program, "uThreshold"),
       };
@@ -440,7 +437,7 @@ export class FrameEnhancer {
       gl.uniform1i(this.locations.texture, 0);
       gl.uniform2f(this.locations.texel, 1 / width, 1 / height);
       gl.uniform1f(this.locations.stride, this.stride);
-      gl.uniform1fv(this.locations.kernel, this.kernel);
+      gl.uniform3f(this.locations.kernel, this.kernel[0], this.kernel[1], this.kernel[2]);
       gl.uniform1f(this.locations.sharpen, this.sharpenFactor);
       gl.uniform1f(this.locations.threshold, this.threshold);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);

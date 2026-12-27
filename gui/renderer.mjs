@@ -7,9 +7,7 @@ import {
   SETTINGS_SCHEMA_VERSION,
   buildQualitySwitchPackets,
   getBitrateGearInfo,
-  getFpsInfo,
   isKnownBitrateGear,
-  isKnownFps,
   migrateLegacyBitrateGear,
   normalizeBitrateGear,
   normalizeFps,
@@ -169,6 +167,7 @@ const ui = {
   walletFreeDetail: $("walletFreeDetail"),
   walletPay: $("walletPay"),
   walletPayDetail: $("walletPayDetail"),
+  walletCardLine: $("walletCardLine"),
   walletCard: $("walletCard"),
   walletAutoPay: $("walletAutoPay"),
   walletAutoError: $("walletAutoError"),
@@ -176,11 +175,7 @@ const ui = {
   accountDetail: $("accountDetail"),
   btnLogout: $("btnLogout"),
   optResolution: $("optResolution"),
-  optFps: $("optFps"),
   optBitrateGear: $("optBitrateGear"),
-  optPayType: $("optPayType"),
-  optRegionModel: $("optRegionModel"),
-  optSyncRegionModel: $("optSyncRegionModel"),
   optSuperResolution: $("optSuperResolution"),
   btnStart: $("btnStart"),
   launcherStartProgress: $("launcherStartProgress"),
@@ -215,11 +210,6 @@ const ui = {
   btnSuperRes: $("btnSuperRes"),
   superResLabel: $("superResLabel"),
   superResDetail: $("superResDetail"),
-  stageFps: $("stageFps"),
-  btnFpsToggle: $("btnFpsToggle"),
-  stageFpsPanel: $("stageFpsPanel"),
-  btnFps30: $("btnFps30"),
-  btnFps60: $("btnFps60"),
 };
 
 const state = {
@@ -343,7 +333,7 @@ function payLabel(value) {
 }
 
 function describeCard(card) {
-  if (!card) return "无可用卡片";
+  if (!card) return "";
   if (card.name === "体验卡") {
     return `体验卡（剩余 ${card.day} 天 ${card.hour} 小时）`;
   }
@@ -374,29 +364,11 @@ function loadSettings() {
       const exists = Array.from(ui.optResolution.options).some((o) => o.value === raw.resolution);
       if (exists) ui.optResolution.value = raw.resolution;
     }
-    if (raw.fps !== undefined) {
-      const value = String(raw.fps);
-      if (Array.from(ui.optFps.options).some((o) => o.value === value)) ui.optFps.value = value;
-    }
     if (raw.bitrateGear !== undefined) {
       const value = String(raw.bitrateGear);
       if (Array.from(ui.optBitrateGear.options).some((o) => o.value === value)) {
         ui.optBitrateGear.value = value;
       }
-    }
-    if (typeof raw.payType === "string") {
-      if (Array.from(ui.optPayType.options).some((o) => o.value === raw.payType)) {
-        ui.optPayType.value = raw.payType;
-      }
-    }
-    if (raw.regionModel !== undefined) {
-      const value = String(raw.regionModel);
-      if (Array.from(ui.optRegionModel.options).some((o) => o.value === value)) {
-        ui.optRegionModel.value = value;
-      }
-    }
-    if (typeof raw.syncRegionModel === "boolean") {
-      ui.optSyncRegionModel.checked = raw.syncRegionModel;
     }
     if (typeof raw.superResolution === "boolean") {
       ui.optSuperResolution.checked = normalizeSuperResolutionEnabled(raw.superResolution);
@@ -420,11 +392,8 @@ function saveSettings() {
       JSON.stringify({
         settingsSchemaVersion: SETTINGS_SCHEMA_VERSION,
         resolution: ui.optResolution.value,
-        fps: normalizeFps(ui.optFps.value),
+        fps: WELINK.launch.fps,
         bitrateGear: normalizeBitrateGear(ui.optBitrateGear.value),
-        payType: ui.optPayType.value,
-        regionModel: Number(ui.optRegionModel.value),
-        syncRegionModel: ui.optSyncRegionModel.checked,
         superResolution: normalizeSuperResolutionEnabled(ui.optSuperResolution.checked),
       }),
     );
@@ -441,11 +410,9 @@ function readSettings() {
   return {
     width,
     height,
-    fps: normalizeFps(ui.optFps.value),
+    fps: WELINK.launch.fps,
     bitrateGear: normalizeBitrateGear(ui.optBitrateGear.value),
-    payType: ui.optPayType.value,
-    regionModel: Number(ui.optRegionModel.value),
-    syncRegionModel: Boolean(ui.optSyncRegionModel.checked),
+    payType: "auto",
     superResolution: normalizeSuperResolutionEnabled(ui.optSuperResolution.checked),
   };
 }
@@ -508,15 +475,7 @@ function updateFullscreenUi() {
 }
 
 function settingsControls() {
-  return [
-    ui.optResolution,
-    ui.optFps,
-    ui.optBitrateGear,
-    ui.optPayType,
-    ui.optRegionModel,
-    ui.optSyncRegionModel,
-    ui.optSuperResolution,
-  ].filter(Boolean);
+  return [ui.optResolution, ui.optBitrateGear, ui.optSuperResolution].filter(Boolean);
 }
 
 function updateStartButton() {
@@ -592,7 +551,9 @@ function renderWallet() {
   ui.walletFreeDetail.textContent = formatDurationDetail(free);
   ui.walletPay.textContent = formatDuration(pay);
   ui.walletPayDetail.textContent = formatDurationDetail(pay);
-  ui.walletCard.textContent = describeCard(wallet.card);
+  const cardText = describeCard(wallet.card);
+  if (ui.walletCardLine) ui.walletCardLine.hidden = !cardText;
+  if (ui.walletCard) ui.walletCard.textContent = cardText;
   if (wallet.autoError) {
     ui.walletAutoPay.textContent = "自动选择不可用";
     ui.walletAutoError.textContent = `自动扣费选择失败：${wallet.autoError}`;
@@ -640,7 +601,7 @@ async function refreshWallet() {
       updateAccountUi();
     }
     logLine(
-      `[时长] 免费 ${formatDuration(res.wallet.freeSeconds)}，付费 ${formatDuration(res.wallet.paySeconds)}，卡片：${describeCard(res.wallet.card)}`,
+      `[时长] 免费 ${formatDuration(res.wallet.freeSeconds)}，付费 ${formatDuration(res.wallet.paySeconds)}，卡片：${describeCard(res.wallet.card) || "无"}`,
     );
     setStatus("就绪", "ok");
   } catch (err) {
@@ -869,10 +830,6 @@ function handleWindowEvent(payload) {
     applyLauncherGameQuality(payload.bitrateGear);
     return;
   }
-  if (payload.type === "game-fps") {
-    applyLauncherGameFps(payload.fps);
-    return;
-  }
   if (payload.type === "game-super-resolution") {
     applyLauncherGameSuperResolution(payload.enabled);
     return;
@@ -892,14 +849,6 @@ function applyLauncherGameQuality(gear) {
   ui.optBitrateGear.value = String(info.gear);
   saveSettings();
   logLine(`[游戏窗口] 画质已同步为「${info.label}」（已保存到启动器设置）`);
-}
-
-function applyLauncherGameFps(fps) {
-  if (!isKnownFps(fps) || !ui.optFps) return;
-  const info = getFpsInfo(fps);
-  ui.optFps.value = String(info.fps);
-  saveSettings();
-  logLine(`[游戏窗口] 帧率已同步为 ${info.label}（已保存到启动器设置）`);
 }
 
 function applyLauncherGameSuperResolution(enabled) {
@@ -1119,7 +1068,6 @@ function refreshStageStatus(rt) {
   ui.stageStatus.textContent = parts.join(" · ");
   updateNetworkSpeedUi(rt);
   updateQualityUi(rt);
-  updateFpsUi(rt);
 }
 
 function updateNetworkSpeedUi(rt) {
@@ -1198,11 +1146,6 @@ function blurStageUiFocus() {
 function closeQualityPanel() {
   if (ui.stageQualityPanel) ui.stageQualityPanel.hidden = true;
   if (ui.btnQualityToggle) ui.btnQualityToggle.setAttribute("aria-expanded", "false");
-}
-
-function closeFpsPanel() {
-  if (ui.stageFpsPanel) ui.stageFpsPanel.hidden = true;
-  if (ui.btnFpsToggle) ui.btnFpsToggle.setAttribute("aria-expanded", "false");
 }
 
 // ---------------------------------------------------------------------------
@@ -1308,7 +1251,7 @@ function updateSuperResolutionUi(rt) {
 function enableSuperResolution(rt, { persist = true } = {}) {
   if (!isGameRole || !rt || rt.closed) return false;
   if (!rt.superResolutionSupported) {
-    logLine(`${SUPER_RESOLUTION_LABEL}不可用：云端未允许 qualityEnhancement=1 或环境不支持 WebGL2`);
+    logLine(`${SUPER_RESOLUTION_LABEL}不可用：当前环境不支持 WebGL2`);
     updateSuperResolutionUi(rt);
     return false;
   }
@@ -1334,7 +1277,7 @@ function enableSuperResolution(rt, { persist = true } = {}) {
   }
   if (!wasEnabled) {
     logLine(
-      `已开启${SUPER_RESOLUTION_LABEL}：本地 WebGL2 锐化（云端 qualityEnhancement=1，不改变码率/帧率）`,
+      `已开启${SUPER_RESOLUTION_LABEL}：本地 WebGL2 锐化（不改变码率/帧率）`,
     );
     reportGameSuperResolution(true);
   }
@@ -1468,34 +1411,6 @@ function updateQualityUi(rt, { closePanel = false } = {}) {
   }
 }
 
-function updateFpsUi(rt, { closePanel = false } = {}) {
-  if (!isGameRole || !ui.stageFps) return;
-  if (!isLiveControlAvailable(rt)) {
-    ui.stageFps.hidden = true;
-    closeFpsPanel();
-    return;
-  }
-  const info = getFpsInfo(rt.options?.fps ?? state.currentOptions?.fps);
-  const locked = isRelativeMouseMode(rt);
-  ui.stageFps.hidden = false;
-  ui.stageFps.classList.toggle("mouse-locked", locked);
-  if (ui.btnFpsToggle) {
-    ui.btnFpsToggle.textContent = `帧率：${info.label} ▾`;
-    ui.btnFpsToggle.title = `当前帧率：${info.label}。按 Win+Shift 释放鼠标后可切换`;
-  }
-  for (const option of ui.stageFps.querySelectorAll("[data-fps]")) {
-    const active = Number(option.dataset.fps) === info.fps;
-    option.classList.toggle("active", active);
-    option.setAttribute("aria-pressed", active ? "true" : "false");
-    option.disabled = locked;
-  }
-  if (locked || closePanel) {
-    closeFpsPanel();
-  } else if (ui.btnFpsToggle && ui.stageFpsPanel) {
-    ui.btnFpsToggle.setAttribute("aria-expanded", String(!ui.stageFpsPanel.hidden));
-  }
-}
-
 function cleanupStageUi() {
   resetMouseLockChord();
   stopSuperResolutionRenderer();
@@ -1527,12 +1442,7 @@ function cleanupStageUi() {
     ui.stageQuality.hidden = true;
     ui.stageQuality.classList.remove("mouse-locked");
   }
-  if (ui.stageFps) {
-    ui.stageFps.hidden = true;
-    ui.stageFps.classList.remove("mouse-locked");
-  }
   closeQualityPanel();
-  closeFpsPanel();
   clearMouseLockRectSync();
   lastMouseLockRectSent = "";
   hideStageOverlay();
@@ -1610,7 +1520,7 @@ function formatGsInfo(info) {
 }
 
 function createRuntime(options, sdkData, target, serverLabel = "", serverRegionLabel = "") {
-  const superResolutionSupport = getSuperResolutionSupport(sdkData, {
+  const superResolutionSupport = getSuperResolutionSupport({
     webgl2: detectWebGl2Support(),
   });
   return {
@@ -2429,16 +2339,6 @@ function reportGameQuality(gear) {
     if (pending && typeof pending.catch === "function") pending.catch(() => {});
   } catch {
     // quality reporting must never break gameplay
-  }
-}
-
-function reportGameFps(fps) {
-  if (!isGameRole || !api || typeof api.reportGameFps !== "function") return;
-  try {
-    const pending = api.reportGameFps({ fps: normalizeFps(fps) });
-    if (pending && typeof pending.catch === "function") pending.catch(() => {});
-  } catch {
-    // fps reporting must never break gameplay
   }
 }
 
@@ -3681,7 +3581,6 @@ function applyFirstFrameSettings(rt) {
     );
   }
   updateQualityUi(rt);
-  updateFpsUi(rt);
   const timer = setTimeout(() => {
     rt.diagTimers = (rt.diagTimers || []).filter((t) => t !== timer);
     if (!isRuntimeActive(rt) || rt.closed) return;
@@ -3751,68 +3650,14 @@ function applyQualityGear(rt, gear) {
   return true;
 }
 
-// Official in-game FPS selector calls helper.setFps(d) -> sdk.setFps(d) ->
-// SimpleCmd SetFps with String arg on the open local DataChannel.
-function applyFps(rt, fps) {
-  if (!rt || rt.closed) return false;
-  if (!isKnownFps(fps)) {
-    logLine(`切换帧率失败：未知帧率 ${String(fps ?? "").slice(0, 16)}`);
-    return false;
-  }
-  if (!rt.dc || rt.dc.readyState !== "open") {
-    logLine("切换帧率失败：数据通道尚未就绪");
-    return false;
-  }
-  if (!rt.videoPlaying || !rt.firstFrameSettingsSent) {
-    logLine("切换帧率失败：游戏画面或首帧设置尚未就绪");
-    return false;
-  }
-  const next = getFpsInfo(fps);
-  const previous = getFpsInfo(rt.options?.fps ?? state.currentOptions?.fps);
-  let bytes;
-  try {
-    bytes = buildSetFpsCmdBytes(next.fps);
-  } catch (err) {
-    logLine(`切换帧率失败：${String(err?.message || err).slice(0, 120)}`);
-    return false;
-  }
-  if (!sendDcBytes(rt, bytes)) {
-    logLine(`切换帧率为「${next.label}」失败：SetFps 发送失败`);
-    return false;
-  }
-  if (rt.options) rt.options.fps = next.fps;
-  if (state.currentOptions) state.currentOptions.fps = next.fps;
-  if (next.fps === previous.fps) {
-    logLine(`已按官方流程重新下发当前帧率「${next.label}」（SetFps ${next.fps}）`);
-  } else {
-    logLine(`已实时切换帧率：「${previous.label}」→「${next.label}」（SetFps ${next.fps}，无需重连）`);
-  }
-  reportGameFps(next.fps);
-  updateFpsUi(rt, { closePanel: true });
-  refreshStageStatus(rt);
-  return true;
-}
-
 function toggleQualityPanel() {
   const rt = runtime;
   if (!rt || rt.closed || !ui.stageQuality || ui.stageQuality.hidden) return;
   if (isRelativeMouseMode(rt) || !ui.btnQualityToggle || !ui.stageQualityPanel) return;
   blurStageUiFocus();
-  closeFpsPanel();
   const open = ui.stageQualityPanel.hidden;
   ui.stageQualityPanel.hidden = !open;
   ui.btnQualityToggle.setAttribute("aria-expanded", String(open));
-}
-
-function toggleFpsPanel() {
-  const rt = runtime;
-  if (!rt || rt.closed || !ui.stageFps || ui.stageFps.hidden) return;
-  if (isRelativeMouseMode(rt) || !ui.btnFpsToggle || !ui.stageFpsPanel) return;
-  blurStageUiFocus();
-  closeQualityPanel();
-  const open = ui.stageFpsPanel.hidden;
-  ui.stageFpsPanel.hidden = !open;
-  ui.btnFpsToggle.setAttribute("aria-expanded", String(open));
 }
 
 function selectQualityGear(gear) {
@@ -3821,14 +3666,6 @@ function selectQualityGear(gear) {
   if (isRelativeMouseMode(rt)) return;
   blurStageUiFocus();
   if (!applyQualityGear(rt, gear)) updateQualityUi(rt);
-}
-
-function selectFps(fps) {
-  const rt = runtime;
-  if (!rt || rt.closed) return;
-  if (isRelativeMouseMode(rt)) return;
-  blurStageUiFocus();
-  if (!applyFps(rt, fps)) updateFpsUi(rt);
 }
 
 function nextGameDataIndex(rt) {
@@ -5108,8 +4945,7 @@ async function connectBrowserStream(startResult, options) {
   reportGameStatus("connecting", `正在连接游戏服务器（${serverLabel}）`);
   refreshStageStatus(rt);
   logLine(
-    `画质增强 Beta 检测：云端 qualityEnhancement=${rt.superResolutionEligible ? "1（允许）" : "未允许"}，` +
-      `WebGL2=${rt.superResolutionWebgl2 ? "可用" : "不可用"}，` +
+    `画质增强 Beta 检测：WebGL2=${rt.superResolutionWebgl2 ? "可用" : "不可用"}，` +
       `本地超分=${rt.superResolutionSupported ? "可用" : "不可用"}`,
   );
   logLine(
@@ -5447,7 +5283,7 @@ async function handleStartGame() {
   updateLauncherProgress("正在启动云游戏", "正在登录云端并申请启动...");
   setStatus("正在启动云游戏...", "busy");
   logLine(
-    `[启动] 开始启动：${options.width}×${options.height} @${options.fps}FPS，码率档位 ${options.bitrateGear}，扣费方式 ${options.payType}，区服策略 ${options.regionModel}`,
+    `[启动] 开始启动：${options.width}×${options.height} @${options.fps}FPS，码率档位 ${options.bitrateGear}，扣费方式自动（官方逻辑），区服策略自动（跟随账号）`,
   );
 
   let res;
@@ -5603,7 +5439,7 @@ function isStageUiEventTarget(target) {
   if (target === ui.gameVideo) return false;
   return Boolean(
     target.closest(
-      "button, a, input, textarea, select, [contenteditable='true'], .stage-overlay, .stage-toolbar, .stage-quality, .stage-fps",
+      "button, a, input, textarea, select, [contenteditable='true'], .stage-overlay, .stage-toolbar, .stage-quality",
     ),
   );
 }
@@ -5908,9 +5744,6 @@ function bindUiEvents() {
   ui.btnQualityGear1.addEventListener("click", () => selectQualityGear(1));
   ui.btnQualityGear2.addEventListener("click", () => selectQualityGear(2));
   if (ui.btnSuperRes) ui.btnSuperRes.addEventListener("click", toggleSuperResolution);
-  if (ui.btnFpsToggle) ui.btnFpsToggle.addEventListener("click", toggleFpsPanel);
-  if (ui.btnFps30) ui.btnFps30.addEventListener("click", () => selectFps(30));
-  if (ui.btnFps60) ui.btnFps60.addEventListener("click", () => selectFps(60));
   for (const el of settingsControls()) el.addEventListener("change", saveSettings);
 
   if (isGameRole) {
@@ -6066,7 +5899,6 @@ function bindUiEvents() {
   ui.gameVideo.addEventListener("mousedown", onMouseDown);
   ui.gameVideo.addEventListener("mousedown", () => {
     closeQualityPanel();
-    closeFpsPanel();
   });
   ui.gameVideo.addEventListener("contextmenu", (event) => event.preventDefault());
   ui.gameVideo.addEventListener("dragstart", (event) => event.preventDefault());
@@ -6273,12 +6105,7 @@ function finishBoot(webrtcProbe = null) {
         ui.superResLabel &&
         ui.superResDetail &&
         ui.gameCanvas &&
-        ui.optSuperResolution &&
-        ui.stageFps &&
-        ui.btnFpsToggle &&
-        ui.stageFpsPanel &&
-        ui.btnFps30 &&
-        ui.btnFps60,
+        ui.optSuperResolution,
     ),
     role: windowRole,
     smoke: isSmoke,

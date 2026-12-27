@@ -68,12 +68,20 @@ export function normalizeGameOptions(input = {}) {
   if (!PAY_TYPE_OVERRIDES.includes(payType)) {
     throw new Error(`unknown payType: ${raw.payType} (expected ${PAY_TYPE_OVERRIDES.join("|")})`);
   }
-  const regionModel = toIntOption(
-    raw.regionModel,
-    "regionModel",
-    REGION_SELECT_MODEL.LowDelay,
-    { min: 0, max: 2 },
-  );
+  // Official behavior follows the account's stored regionSelectModel from
+  // login; only explicit CLI/diagnostic callers override it.
+  let regionModel = null;
+  if (
+    raw.regionModel !== undefined &&
+    raw.regionModel !== null &&
+    raw.regionModel !== "" &&
+    String(raw.regionModel).toLowerCase() !== "auto"
+  ) {
+    regionModel = toIntOption(raw.regionModel, "regionModel", REGION_SELECT_MODEL.LowDelay, {
+      min: 0,
+      max: 2,
+    });
+  }
   const syncRegionModel = raw.setRegionModel !== false && raw.syncRegionModel !== false;
   const queuePollMs = toIntOption(raw.queuePollMs, "queuePollMs", CLOUD.queuePollMs, {
     min: 100,
@@ -91,6 +99,66 @@ export function normalizeGameOptions(input = {}) {
     regionModel,
     syncRegionModel,
     queuePollMs,
+  };
+}
+
+const REGION_MODEL_LABELS = {
+  [REGION_SELECT_MODEL.Default]: "默认",
+  [REGION_SELECT_MODEL.LowDelay]: "游戏体验优先（低延迟）",
+  [REGION_SELECT_MODEL.FastEnter]: "排队速度优先（快速进入）",
+};
+
+export function regionSelectModelLabel(model) {
+  return REGION_MODEL_LABELS[model] || String(model);
+}
+
+// Official region logic: reuse the account's stored regionSelectModel from
+// the login response when it is a valid preference (LowDelay/FastEnter) and
+// only call CommonQueueSetRegionSelectModel when the account has no valid
+// preference yet or an explicit override differs. Without a stored value the
+// official UI prompts the user; this client applies the default LowDelay and
+// stores it once so later starts match the account preference.
+export async function resolveRegionSelectModel(
+  cloud,
+  { regionModel = null, syncRegionModel = true } = {},
+) {
+  const storedRaw = cloud?.appLoginInfo?.regionSelectModel;
+  const stored =
+    storedRaw === REGION_SELECT_MODEL.LowDelay || storedRaw === REGION_SELECT_MODEL.FastEnter
+      ? storedRaw
+      : null;
+  let override = null;
+  if (regionModel !== null && regionModel !== undefined && regionModel !== "") {
+    override = Number(regionModel);
+    if (!Number.isInteger(override) || override < 0 || override > 2) {
+      throw new Error(`invalid regionModel: ${regionModel}`);
+    }
+  }
+  let desired;
+  let source;
+  if (override !== null) {
+    desired = override;
+    source = "override";
+  } else if (stored !== null) {
+    desired = stored;
+    source = "account";
+  } else {
+    desired = REGION_SELECT_MODEL.LowDelay;
+    source = "default";
+  }
+  let synced = false;
+  if (syncRegionModel && !(stored !== null && stored === desired)) {
+    await cloud.setRegionSelectModel(desired);
+    synced = true;
+    if (cloud && cloud.appLoginInfo && typeof cloud.appLoginInfo === "object") {
+      cloud.appLoginInfo.regionSelectModel = desired;
+    }
+  }
+  return {
+    regionModel: desired,
+    source,
+    stored,
+    synced,
   };
 }
 
@@ -185,8 +253,9 @@ function throwIfAborted(signal, stage) {
   if (signal?.aborted) throw createAbortError(`${stage} aborted`);
 }
 
-// Login, read wallet, choose pay type, sync region model, measure speed and
-// fetch region scores. Returns a prepared object consumed by startAndWait().
+// Login, read wallet, choose pay type automatically, resolve the account's
+// official region selection preference, measure speed and fetch region scores.
+// Returns a prepared object consumed by startAndWait().
 export async function prepareGame(options = {}) {
   const {
     session,
@@ -226,13 +295,20 @@ export async function prepareGame(options = {}) {
   });
   throwIfAborted(signal, "prepare");
 
-  if (gameOptions.syncRegionModel) {
-    emit("region", `正在设置区域选择模型: ${gameOptions.regionModel}`, {
-      regionModel: gameOptions.regionModel,
-    });
-    await cloud.setRegionSelectModel(gameOptions.regionModel);
-    throwIfAborted(signal, "prepare");
-  }
+  const regionSelection = await resolveRegionSelectModel(cloud, {
+    regionModel: gameOptions.regionModel,
+    syncRegionModel: gameOptions.syncRegionModel,
+  });
+  emit(
+    "region",
+    `${regionSelection.synced ? "已同步区服选择策略" : "区服选择策略"}：${regionSelectModelLabel(regionSelection.regionModel)}（${regionSelection.regionModel}）`,
+    {
+      regionModel: regionSelection.regionModel,
+      regionSource: regionSelection.source,
+      regionSynced: regionSelection.synced,
+    },
+  );
+  throwIfAborted(signal, "prepare");
 
   emit("ping", "正在测试 Welink 节点延迟...");
   const speed = await measureSpeedImpl({
@@ -283,6 +359,8 @@ export async function prepareGame(options = {}) {
     walletSummary,
     payType: chosenPayType,
     payTypeLabel: PAY_TYPE_LABELS[chosenPayType] || String(chosenPayType),
+    regionModel: regionSelection.regionModel,
+    regionSource: regionSelection.source,
     regions,
     regionSummary,
     nodeList,
@@ -413,7 +491,7 @@ export function publicStartSummary(prepared, started) {
       resolution: prepared.launchParams.resolution,
       payType: prepared.payType,
       payTypeLabel: prepared.payTypeLabel,
-      regionModel: prepared.options.regionModel,
+      regionModel: prepared.regionModel ?? prepared.options.regionModel,
     },
     wallet: prepared.walletSummary,
     regions: prepared.regionSummary,

@@ -91,51 +91,90 @@
         </div>
       </section>
 
-      <section id="launcherPanel" class="panel" hidden>
+      <section id="launcherPanel" class="panel launcher-panel" hidden>
+        <div class="launcher-hero">
+          <div class="launcher-hero-main">
+            <span class="launcher-eyebrow">CLOUD WUTHERING WAVES</span>
+            <h2>云•鸣潮</h2>
+            <p class="launcher-hero-sub">欢迎回来，漂泊者。云端索拉里斯已就绪，随时可以启程。</p>
+          </div>
+          <div class="launcher-hero-chips" aria-hidden="true">
+            <span class="hero-chip">60 FPS</span>
+            <span class="hero-chip">超清 / 均衡</span>
+            <span class="hero-chip">官方自动策略</span>
+          </div>
+        </div>
+
         <div class="launcher-grid">
           <div class="card wallet-card">
             <div class="card-head">
-              <h3>可用游戏时长</h3>
-              <button id="btnRefreshWallet" class="btn btn-small" type="button">刷新</button>
+              <div class="card-title">
+                <span class="card-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                </span>
+                <div>
+                  <h3>可用游戏时长</h3>
+                  <p class="card-subtitle">自动读取账号的免费、付费与卡片时长</p>
+                </div>
+              </div>
+              <button id="btnRefreshWallet" class="btn btn-small btn-refresh" type="button">刷新时长</button>
             </div>
-            <div id="walletLoading" class="hint">正在查询时长...</div>
+            <div id="walletLoading" class="hint wallet-loading">正在查询时长...</div>
             <div id="walletContent" hidden>
               <div class="stat-grid">
-                <div class="stat">
+                <div class="stat stat-free">
                   <span class="stat-label">免费时长</span>
                   <strong id="walletFree">--:--:--</strong>
                   <span id="walletFreeDetail" class="stat-detail"></span>
                 </div>
-                <div class="stat">
+                <div class="stat stat-pay">
                   <span class="stat-label">付费时长</span>
                   <strong id="walletPay">--:--:--</strong>
                   <span id="walletPayDetail" class="stat-detail"></span>
                 </div>
               </div>
-              <div class="wallet-line">
-                <span class="wallet-key">卡片</span>
-                <span id="walletCard">无可用卡片</span>
+              <div class="wallet-meta">
+                <div id="walletCardLine" class="wallet-line" hidden>
+                  <span class="wallet-key">卡片</span>
+                  <span id="walletCard" class="wallet-value">-</span>
+                </div>
+                <div class="wallet-line wallet-pay-row">
+                  <span class="wallet-key">扣费方式</span>
+                  <span id="walletAutoPay" class="wallet-pill">-</span>
+                </div>
+                <p class="wallet-note">按官方逻辑自动选择扣费类型，无需手动设置。</p>
+                <div id="walletAutoError" class="warn-line" hidden></div>
               </div>
-              <div class="wallet-line">
-                <span class="wallet-key">自动扣费方式</span>
-                <span id="walletAutoPay">-</span>
-              </div>
-              <div id="walletAutoError" class="warn-line" hidden></div>
             </div>
             <div id="walletError" class="warn-line" hidden></div>
             <div class="account-line">
-              <div>
-                <span class="wallet-key">当前账号</span>
-                <span id="accountDetail">-</span>
+              <div class="account-identity">
+                <span class="account-avatar" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="8" r="4"/></svg>
+                </span>
+                <div class="account-copy">
+                  <span class="wallet-key">当前账号</span>
+                  <span id="accountDetail" class="account-detail">-</span>
+                </div>
               </div>
               <button id="btnLogout" class="btn btn-small btn-danger-ghost" type="button">退出登录</button>
             </div>
           </div>
 
           <div class="card settings-card">
-            <h3>启动设置</h3>
+            <div class="card-head">
+              <div class="card-title">
+                <span class="card-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h7M15 18h5"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="13" cy="18" r="2"/></svg>
+                </span>
+                <div>
+                  <h3>启动设置</h3>
+                  <p class="card-subtitle">帧率固定 60 FPS，扣费与区服策略按官方逻辑自动选择</p>
+                </div>
+              </div>
+            </div>
             <div class="settings-grid">
-              <label class="field">
+              <label class="field field-full">
                 <span>分辨率</span>
                 <select id="optResolution">
                   <option value="1280x720">1280 × 720 (720P)</option>
@@ -148,46 +187,29 @@
                 </select>
               </label>
               <label class="field">
-                <span>帧率</span>
-                <select id="optFps" title="进入游戏后也可在下方工具栏的「帧率」按钮实时切换（官方 30帧/60帧）">
-                  <option value="30">30 帧（官方 30帧）</option>
-                  <option value="60" selected>60 帧（官方 60帧）</option>
-                </select>
-              </label>
-              <label class="field">
                 <span>画质</span>
                 <select id="optBitrateGear" title="进入游戏后也可在下方工具栏的「画质」按钮实时切换（官方 超清/均衡）">
                   <option value="1" selected>超清（官方 SD 档 · 约 40MB/分钟）</option>
                   <option value="2">均衡（官方 HD 档 · 约 24MB/分钟）</option>
                 </select>
               </label>
-              <label class="field">
-                <span>扣费方式</span>
-                <select id="optPayType">
-                  <option value="auto" selected>自动选择</option>
-                  <option value="free">免费时长</option>
-                  <option value="pay">付费时长</option>
-                  <option value="card">畅玩卡</option>
-                  <option value="experience">体验卡</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>区服选择策略</span>
-                <select id="optRegionModel">
-                  <option value="0">默认 (0)</option>
-                  <option value="1" selected>低延迟 (1)</option>
-                  <option value="2">快速进入 (2)</option>
-                </select>
-              </label>
-              <label class="checkbox-field">
-                <input id="optSyncRegionModel" type="checkbox" checked>
-                <span>启动时同步区服选择策略到云端</span>
-              </label>
-              <label class="checkbox-field">
-                <input id="optSuperResolution" type="checkbox">
-                <span>画质增强 Beta（本地 WebGL2 超分，需云端下发 qualityEnhancement=1 且显卡支持 WebGL2）</span>
-              </label>
+              <div class="fixed-setting">
+                <span class="fixed-setting-label">帧率</span>
+                <span class="fixed-setting-value">60 FPS <small>固定</small></span>
+              </div>
             </div>
+            <div class="policy-note">
+              <span class="policy-dot" aria-hidden="true"></span>
+              <span>扣费方式与区服选择策略由官方账号逻辑自动处理，无需手动选择。</span>
+            </div>
+            <label class="toggle-card">
+              <input id="optSuperResolution" type="checkbox">
+              <span class="toggle-switch" aria-hidden="true"></span>
+              <span class="toggle-copy">
+                <span class="toggle-title">画质增强 Beta</span>
+                <span class="toggle-desc">本地 WebGL2 实时锐化，增强游戏画面清晰度；需显卡支持 WebGL2，失败自动回退原画。</span>
+              </span>
+            </label>
             <button id="btnStart" class="btn btn-primary btn-large btn-block" type="button">开始游戏</button>
             <div id="launcherStartProgress" class="launcher-progress" hidden>
               <div class="launcher-progress-head">
@@ -247,23 +269,8 @@
                   <span id="superResLabel" class="stage-quality-option-label">画质增强 Beta：关闭</span>
                   <span id="superResDetail" class="stage-quality-option-detail">本地 WebGL2 锐化 · 不改变云端码率</span>
                 </button>
-                <p class="stage-quality-hint">需云端下发 qualityEnhancement=1 且显卡支持 WebGL2；失败会自动回退原画。按 Win+Shift 释放鼠标后点击切换。</p>
+                <p class="stage-quality-hint">本地 WebGL2 实时锐化，增强画面清晰度；需显卡支持 WebGL2，失败会自动回退原画。按 Win+Shift 释放鼠标后点击切换。</p>
               </div>
-            </div>
-          </div>
-          <div id="stageFps" class="stage-fps" hidden>
-            <button id="btnFpsToggle" class="stage-quality-toggle" type="button" aria-haspopup="true" aria-expanded="false" title="切换帧率（按 Win+Shift 释放鼠标后可点击）">帧率：-</button>
-            <div id="stageFpsPanel" class="stage-quality-panel stage-fps-panel" role="group" aria-label="帧率选择" hidden>
-              <div class="stage-quality-title">帧率选择（官方 30帧 / 60帧）</div>
-              <button id="btnFps30" class="stage-quality-option" type="button" data-fps="30" aria-pressed="false">
-                <span class="stage-quality-option-label">30帧</span>
-                <span class="stage-quality-option-detail">SetFps 30 · 较低码率</span>
-              </button>
-              <button id="btnFps60" class="stage-quality-option" type="button" data-fps="60" aria-pressed="false">
-                <span class="stage-quality-option-label">60帧</span>
-                <span class="stage-quality-option-detail">SetFps 60 · 流畅画面</span>
-              </button>
-              <p class="stage-quality-hint">实时切换云端帧率，不重连游戏。按 Win+Shift 释放鼠标后点击选择。</p>
             </div>
           </div>
           <span id="stageStatus" class="stage-status"></span>

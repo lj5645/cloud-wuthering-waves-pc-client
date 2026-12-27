@@ -16,6 +16,8 @@ import {
   prepareGame,
   publicStartSummary,
   regionScoreList,
+  regionSelectModelLabel,
+  resolveRegionSelectModel,
   startAndWait,
   summarizeWallet,
 } from "../src/game-flow.mjs";
@@ -71,7 +73,7 @@ function makeSpeedResult() {
   };
 }
 
-function makeFakeCloud({ wallet = WALLET_FREE, startImpl, waitImpl } = {}) {
+function makeFakeCloud({ wallet = WALLET_FREE, startImpl, waitImpl, appLoginInfo } = {}) {
   const calls = {
     login: [],
     walletInfo: 0,
@@ -82,6 +84,7 @@ function makeFakeCloud({ wallet = WALLET_FREE, startImpl, waitImpl } = {}) {
     cancelQueue: 0,
   };
   const cloud = {
+    ...(appLoginInfo !== undefined ? { appLoginInfo: { ...appLoginInfo } } : {}),
     async login(sdkLogin) {
       calls.login.push(sdkLogin);
     },
@@ -151,7 +154,7 @@ test("normalizeGameOptions applies defaults and validates ranges", () => {
     codecType: CODEC_TYPE.H264,
     bitrateGear: WELINK.launch.defaultBitRateGear,
     payType: "auto",
-    regionModel: 1,
+    regionModel: null,
     syncRegionModel: true,
     queuePollMs: CLOUD.queuePollMs,
   });
@@ -181,6 +184,9 @@ test("normalizeGameOptions applies defaults and validates ranges", () => {
   assert.equal(parsed.syncRegionModel, false);
   assert.equal(parsed.queuePollMs, 500);
   assert.equal(normalizeGameOptions({ setRegionModel: false }).syncRegionModel, false);
+  assert.equal(normalizeGameOptions({ regionModel: "auto" }).regionModel, null);
+  assert.equal(normalizeGameOptions({ regionModel: "" }).regionModel, null);
+  assert.equal(normalizeGameOptions({ regionModel: null }).regionModel, null);
   assert.equal(normalizeGameOptions({ bitrate: "" }).bitrate, undefined);
 
   const invalid = [
@@ -206,7 +212,108 @@ test("normalizeGameOptions applies defaults and validates ranges", () => {
     assert.throws(() => normalizeGameOptions(input), pattern, JSON.stringify(input));
   }
   assert.deepEqual(PAY_TYPE_OVERRIDES, ["auto", "free", "pay", "card", "experience"]);
+  assert.equal(regionSelectModelLabel(0), "默认");
+  assert.equal(regionSelectModelLabel(1), "游戏体验优先（低延迟）");
+  assert.equal(regionSelectModelLabel(2), "排队速度优先（快速进入）");
   assert.deepEqual(normalizeGameOptions(null), normalizeGameOptions());
+});
+
+test("resolveRegionSelectModel follows the official account preference", async () => {
+  const posts = [];
+  const cloud = {
+    appLoginInfo: { regionSelectModel: 2 },
+    async setRegionSelectModel(model) {
+      posts.push(model);
+    },
+  };
+
+  assert.deepEqual(await resolveRegionSelectModel(cloud), {
+    regionModel: 2,
+    source: "account",
+    stored: 2,
+    synced: false,
+  });
+  assert.deepEqual(posts, []);
+
+  assert.deepEqual(await resolveRegionSelectModel(cloud, { regionModel: 1 }), {
+    regionModel: 1,
+    source: "override",
+    stored: 2,
+    synced: true,
+  });
+  assert.deepEqual(posts, [1]);
+  assert.equal(cloud.appLoginInfo.regionSelectModel, 1);
+  assert.deepEqual(await resolveRegionSelectModel(cloud, { regionModel: 1 }), {
+    regionModel: 1,
+    source: "override",
+    stored: 1,
+    synced: false,
+  });
+  assert.deepEqual(posts, [1]);
+
+  const freshPosts = [];
+  const fresh = {
+    appLoginInfo: {},
+    async setRegionSelectModel(model) {
+      freshPosts.push(model);
+    },
+  };
+  assert.deepEqual(await resolveRegionSelectModel(fresh), {
+    regionModel: 1,
+    source: "default",
+    stored: null,
+    synced: true,
+  });
+  assert.deepEqual(freshPosts, [1]);
+  assert.equal(fresh.appLoginInfo.regionSelectModel, 1);
+  assert.deepEqual(await resolveRegionSelectModel(fresh), {
+    regionModel: 1,
+    source: "account",
+    stored: 1,
+    synced: false,
+  });
+  assert.deepEqual(freshPosts, [1]);
+
+  const invalidStored = { appLoginInfo: { regionSelectModel: 0 }, async setRegionSelectModel() {} };
+  assert.deepEqual(await resolveRegionSelectModel(invalidStored), {
+    regionModel: 1,
+    source: "default",
+    stored: null,
+    synced: true,
+  });
+
+  let offlinePosts = 0;
+  const offline = {
+    appLoginInfo: {},
+    async setRegionSelectModel() {
+      offlinePosts += 1;
+    },
+  };
+  assert.deepEqual(await resolveRegionSelectModel(offline, { syncRegionModel: false }), {
+    regionModel: 1,
+    source: "default",
+    stored: null,
+    synced: false,
+  });
+  assert.equal(offlinePosts, 0);
+  await assert.rejects(() => resolveRegionSelectModel(offline, { regionModel: 3 }), /invalid regionModel/);
+});
+
+test("prepareGame reuses the account's stored region preference without posting", async () => {
+  const fake = makeFakeCloud({ appLoginInfo: { regionSelectModel: 2 } });
+  const prepared = await prepareGame({
+    session: { deviceId: "d1", sdkLogin: { token: "tok", cuid: "cuid" } },
+    options: {},
+    log: () => {},
+    createCloudClientImpl: async () => fake.cloud,
+    measureSpeedImpl: async () => makeSpeedResult(),
+    ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120",
+  });
+  assert.deepEqual(fake.calls.setRegionSelectModel, []);
+  assert.equal(prepared.regionModel, 2);
+  assert.equal(prepared.regionSource, "account");
+  assert.equal(prepared.options.regionModel, null);
+  assert.equal(publicStartSummary(prepared, { queued: false, startCode: 0, sdkData: SDK_DATA, gs: {} }).settings.regionModel, 2);
 });
 
 test("summarizeWallet reports time, cards, auto pay type and auto errors", () => {
@@ -401,6 +508,8 @@ test("prepareGame runs wallet, region sync, speed and score steps", async () => 
   assert.equal(prepared.options.fps, 30);
   assert.equal(prepared.options.bitrateGear, 1);
   assert.equal(prepared.options.regionModel, 2);
+  assert.equal(prepared.regionModel, 2);
+  assert.equal(prepared.regionSource, "override");
   assert.equal(prepared.options.queuePollMs, 500);
   assert.equal(prepared.payType, PAY_TYPE.Free);
   assert.equal(prepared.payTypeLabel, PAY_TYPE_LABELS[PAY_TYPE.Free]);
@@ -444,6 +553,8 @@ test("prepareGame respects syncRegionModel=false and explicit payType", async ()
   assert.equal(fake.calls.setRegionSelectModel.length, 0);
   assert.equal(prepared.payType, PAY_TYPE.Pay);
   assert.equal(prepared.options.syncRegionModel, false);
+  assert.equal(prepared.regionModel, 1);
+  assert.equal(prepared.regionSource, "default");
 });
 
 test("prepareGame rejects empty wallet and pre-aborted signals before network", async () => {

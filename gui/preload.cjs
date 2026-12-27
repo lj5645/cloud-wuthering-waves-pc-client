@@ -16,7 +16,6 @@ contextBridge.exposeInMainWorld("wuwaDirect", {
   getGameBootstrap: () => invoke("game:get-bootstrap"),
   reportGameStatus: (payload) => invoke("game:report-status", payload),
   reportGameQuality: (payload) => invoke("game:report-quality", payload),
-  reportGameFps: (payload) => invoke("game:report-fps", payload),
   reportGameSuperResolution: (payload) => invoke("game:report-super-resolution", payload),
   writeClipboardText: (text) => invoke("game:write-clipboard", { text }),
   notifyGameClosed: (payload) => ipcRenderer.send("game:notify-closed", payload),

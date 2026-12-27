@@ -11,7 +11,6 @@ import {
   PAY_TYPE,
   PAY_TYPE_LABELS,
   PROVIDER_TYPE,
-  REGION_SELECT_MODEL,
   WELINK,
   defaultUserAgent,
 } from "./src/constants.mjs";
@@ -62,6 +61,7 @@ import { formatServerLabel, sanitizeServerAddressText } from "./src/server-label
 import { WelinkClient, parseDispatchMsg } from "./src/welink-client.mjs";
 import { isAbortError, maskSecret, uuidV7 } from "./src/util.mjs";
 import { getDataDir } from "./src/storage.mjs";
+import { regionSelectModelLabel, resolveRegionSelectModel } from "./src/game-flow.mjs";
 
 const HELP_TEXT = `cloud-wuthering-waves-pc-client ${EXPERIMENT_VERSION} — 无浏览器直连云·鸣潮游戏流实验原型
 
@@ -87,8 +87,8 @@ start 选项:
   --bitrate-gear 1|2 --bitrate N             画质档位（1=超清 10000/5000，2=均衡 8000/2000；默认 1）
   --codec 18                                 仅支持 H264 (18)
   --pay-type auto|free|pay|card|experience   时长类型（默认 auto）
-  --region-model 0|1|2                       区域选择模型（默认 1 低延迟）
-  --no-set-region-model                      不同步区域选择模型
+  --region-model 0|1|2                       区服选择策略（默认跟随账号，未设置时同步官方默认 1 低延迟）
+  --no-set-region-model                      不自动同步区服选择策略到云端
   --ping-results FILE                        使用已有节点测速结果，跳过在线测速
   --dry-run                                  只打印将要提交的参数，不真正开始
   --duration SEC                             连接后运行多少秒自动结束
@@ -745,12 +745,10 @@ async function handleStart(args, options) {
     throw new Error(`参数 --bitrate 必须大于 0: ${options.bitrate}`);
   }
   const payTypeOverride = options.payType === undefined ? "auto" : String(options.payType);
-  const regionModel = intOption(
-    options.regionModel,
-    "--region-model",
-    REGION_SELECT_MODEL.LowDelay,
-    { min: 0, max: 2 },
-  );
+  const regionModel =
+    options.regionModel === undefined || String(options.regionModel).toLowerCase() === "auto"
+      ? null
+      : intOption(options.regionModel, "--region-model", 0, { min: 0, max: 2 });
   const syncRegionModel = options.setRegionModel !== false;
   const duration = numberOption(options.duration, "--duration");
   if (duration !== undefined && (!Number.isFinite(duration) || duration <= 0)) {
@@ -795,10 +793,13 @@ async function handleStart(args, options) {
   log(
     `[cloud] 免费=${Number(wallet?.freeTimeInfo?.leftSeconds ?? 0)}s 付费=${Number(wallet?.payTimeInfo?.leftSeconds ?? 0)}s 卡=${card ? `${card.name} day=${card.day} hour=${card.hour}` : "无"} payType=${chosenPayType}(${PAY_TYPE_LABELS[chosenPayType] || chosenPayType})`,
   );
-  if (syncRegionModel) {
-    await cloud.setRegionSelectModel(regionModel);
-    log(`[cloud] 已设置区域选择模型: ${regionModel} (${REGION_SELECT_MODEL[Object.keys(REGION_SELECT_MODEL).find((k) => REGION_SELECT_MODEL[k] === regionModel)] || "?"})`);
-  }
+  const regionSelection = await resolveRegionSelectModel(cloud, {
+    regionModel,
+    syncRegionModel,
+  });
+  log(
+    `[cloud] ${regionSelection.synced ? "已同步区服选择策略" : "区服选择策略"}: ${regionSelection.regionModel} (${regionSelectModelLabel(regionSelection.regionModel)})`,
+  );
   const ping = await collectPing(options, log);
   const scoreResp = await cloud.getRegionToScore(toRegionDelayBody(ping.nodeResult));
   const regions = normalizeRegions(regionScoreList(scoreResp));

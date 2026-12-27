@@ -14,6 +14,8 @@
   --warn: #ffb454;
   --danger: #ff6b6b;
   --danger-soft: rgba(255, 107, 107, 0.14);
+  --gold: #d9b46a;
+  --gold-soft: rgba(217, 180, 106, 0.14);
   --radius: 14px;
 }
 
@@ -62,7 +64,7 @@ code {
 .topbar {
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 14px;
   padding: 14px 22px;
   border-bottom: 1px solid var(--line);
   background: rgba(11, 16, 24, 0.85);
@@ -104,6 +106,7 @@ code {
 .top-status {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   color: var(--muted);
   font-size: 12px;
@@ -112,6 +115,7 @@ code {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  text-align: right;
 }
 
 .status-dot {
@@ -580,11 +584,10 @@ main {
   border-top: 1px solid var(--line);
 }
 
-/* In-game quality/FPS switches live in the bottom 48px toolbar; their
-   popovers open upward over the video stage (toolbar keeps 48px height and
-   stays excluded from target-resolution/input-lock geometry). */
-.stage-quality,
-.stage-fps {
+/* In-game quality switches live in the bottom 48px toolbar; their popovers
+   open upward over the video stage (toolbar keeps 48px height and stays
+   excluded from target-resolution/input-lock geometry). */
+.stage-quality {
   position: relative;
   z-index: 6;
   flex: 0 0 auto;
@@ -594,9 +597,7 @@ main {
 }
 
 .stage-quality[hidden],
-.stage-fps[hidden],
-.stage-quality-panel[hidden],
-.stage-fps-panel[hidden] {
+.stage-quality-panel[hidden] {
   display: none !important;
 }
 
@@ -618,13 +619,11 @@ main {
   border-color: rgba(255, 255, 255, 0.36);
 }
 
-.stage-quality.mouse-locked .stage-quality-toggle,
-.stage-fps.mouse-locked .stage-quality-toggle {
+.stage-quality.mouse-locked .stage-quality-toggle {
   opacity: 0.78;
 }
 
-.stage-quality-panel,
-.stage-fps-panel {
+.stage-quality-panel {
   position: absolute;
   left: 0;
   bottom: calc(100% + 8px);
@@ -638,10 +637,6 @@ main {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.stage-fps-panel {
-  width: min(220px, calc(100vw - 24px));
 }
 
 .stage-quality-title {
@@ -1339,7 +1334,10 @@ body.login-view #errorBanner {
   body.login-view::before,
   body.login-view #errorBanner,
   .login-hero,
-  .login-card-column {
+  .login-card-column,
+  .launcher-panel,
+  .launcher-hero,
+  #launcherPanel .card {
     animation: none;
   }
 }
@@ -1384,4 +1382,570 @@ body.login-view #errorBanner {
 
 .launcher-running .row {
   margin-bottom: 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Launcher: logged-in view theme                                         */
+/* ---------------------------------------------------------------------- */
+
+body[data-role="launcher"]:not(.login-view) {
+  background:
+    radial-gradient(ellipse at 12% -10%, rgba(217, 180, 106, 0.09) 0, transparent 42%),
+    radial-gradient(ellipse at 100% 0%, rgba(90, 167, 255, 0.12) 0, transparent 44%),
+    radial-gradient(ellipse at 50% 120%, rgba(62, 92, 138, 0.16) 0, transparent 55%),
+    #090d15;
+}
+
+body[data-role="launcher"]:not(.login-view) .topbar {
+  background: rgba(8, 12, 20, 0.78);
+  border-bottom-color: rgba(120, 148, 190, 0.16);
+}
+
+body[data-role="launcher"]:not(.login-view) .brand-dot {
+  box-shadow: 0 0 18px rgba(217, 180, 106, 0.36);
+}
+
+.launcher-panel {
+  animation: launcher-fade 0.32s ease-out both;
+}
+
+@keyframes launcher-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes launcher-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.launcher-hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 104px;
+  margin-bottom: 14px;
+  padding: 18px 22px;
+  overflow: hidden;
+  border: 1px solid rgba(217, 180, 106, 0.26);
+  border-radius: 16px;
+  background:
+    linear-gradient(90deg, rgba(7, 12, 20, 0.95) 0%, rgba(7, 12, 20, 0.82) 46%, rgba(7, 12, 20, 0.36) 100%),
+    url("assets/login-bg.webp") center 28% / cover no-repeat;
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  animation: launcher-rise 0.35s ease-out both;
+}
+
+.launcher-hero::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 22px;
+  right: 22px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(242, 220, 168, 0.8) 45%, rgba(217, 180, 106, 0.5) 75%, transparent);
+  pointer-events: none;
+}
+
+.launcher-hero-main {
+  min-width: 0;
+}
+
+.launcher-eyebrow {
+  display: block;
+  margin-bottom: 4px;
+  color: rgba(232, 205, 143, 0.78);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.28em;
+}
+
+.launcher-hero h2 {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: 0.12em;
+  color: #f3e7cf;
+  background: linear-gradient(180deg, #fff6e0 0%, #ecd08f 46%, #c9994a 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.5));
+}
+
+.launcher-hero-sub {
+  margin: 4px 0 0;
+  color: #cfd9e8;
+  font-size: 12.5px;
+  line-height: 1.6;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+}
+
+.launcher-hero-chips {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.hero-chip {
+  padding: 4px 10px;
+  border: 1px solid rgba(217, 180, 106, 0.28);
+  border-radius: 999px;
+  background: rgba(8, 13, 22, 0.62);
+  color: #efdfbd;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(6px);
+}
+
+.launcher-grid > .card {
+  animation: launcher-rise 0.38s ease-out both;
+}
+
+.launcher-grid > .card:nth-child(2) {
+  animation-delay: 0.05s;
+}
+
+#launcherPanel .card {
+  position: relative;
+  background: linear-gradient(180deg, rgba(23, 33, 50, 0.92), rgba(13, 20, 32, 0.96));
+  border-color: rgba(120, 148, 190, 0.24);
+  box-shadow:
+    0 16px 36px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+#launcherPanel .card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 18px;
+  right: 18px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(217, 180, 106, 0.65), transparent);
+  pointer-events: none;
+}
+
+#launcherPanel .card-head {
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.card-title h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.card-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgba(217, 180, 106, 0.25);
+  border-radius: 10px;
+  background: rgba(217, 180, 106, 0.1);
+  color: #e3c889;
+}
+
+.card-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.card-subtitle {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+#btnRefreshWallet {
+  flex: none;
+  color: #e9d8b2;
+  border-color: rgba(217, 180, 106, 0.32);
+  background: rgba(217, 180, 106, 0.08);
+}
+
+#btnRefreshWallet:hover:not(:disabled) {
+  border-color: rgba(217, 180, 106, 0.55);
+  background: rgba(217, 180, 106, 0.16);
+}
+
+.wallet-loading {
+  padding: 10px 0;
+}
+
+#launcherPanel .stat-grid {
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+#launcherPanel .stat {
+  position: relative;
+  overflow: hidden;
+  padding: 11px 12px;
+  border-color: rgba(120, 148, 190, 0.2);
+  background: linear-gradient(160deg, rgba(16, 27, 44, 0.95), rgba(9, 15, 25, 0.95));
+}
+
+#launcherPanel .stat::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: var(--accent);
+  opacity: 0.85;
+}
+
+#launcherPanel .stat-pay::before {
+  background: var(--gold);
+}
+
+#launcherPanel .stat-label {
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+}
+
+#launcherPanel .stat strong {
+  font-size: 21px;
+  color: #f2f7fd;
+}
+
+#launcherPanel .stat-pay strong {
+  color: #f5e7c8;
+}
+
+#launcherPanel .stat-detail {
+  line-height: 1.4;
+}
+
+#launcherPanel .wallet-line {
+  padding: 7px 0;
+  border-top-color: rgba(120, 148, 190, 0.16);
+}
+
+.wallet-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border: 1px solid rgba(217, 180, 106, 0.32);
+  border-radius: 999px;
+  background: rgba(217, 180, 106, 0.12);
+  color: #f4e3bd;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.wallet-note {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+#launcherPanel .account-line {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(120, 148, 190, 0.2);
+  border-radius: 12px;
+  background: rgba(8, 13, 22, 0.55);
+}
+
+.account-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.account-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid rgba(140, 170, 215, 0.3);
+  border-radius: 50%;
+  background: linear-gradient(160deg, rgba(90, 167, 255, 0.25), rgba(217, 180, 106, 0.16));
+  color: #cfe1f8;
+}
+
+.account-avatar svg {
+  width: 17px;
+  height: 17px;
+}
+
+.account-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.account-copy .wallet-key {
+  margin-right: 0;
+  line-height: 1.2;
+}
+
+.account-detail {
+  max-width: 230px;
+  overflow: hidden;
+  color: #e8effa;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#launcherPanel .account-line .btn {
+  flex: none;
+}
+
+#launcherPanel .settings-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+#launcherPanel .wallet-card {
+  align-self: start;
+}
+
+#launcherPanel .field {
+  margin-bottom: 10px;
+}
+
+#launcherPanel .field-full {
+  grid-column: 1 / -1;
+}
+
+#launcherPanel .field select {
+  height: 36px;
+  padding: 0 10px;
+}
+
+.fixed-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.fixed-setting-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid rgba(217, 180, 106, 0.28);
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(217, 180, 106, 0.12), rgba(217, 180, 106, 0.05));
+  color: #f3e2bc;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.fixed-setting-value small {
+  color: rgba(243, 226, 188, 0.62);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+
+.policy-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(90, 167, 255, 0.18);
+  border-radius: 9px;
+  background: rgba(90, 167, 255, 0.06);
+  color: #b9c9de;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.policy-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(90, 167, 255, 0.7);
+}
+
+.toggle-card {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(120, 148, 190, 0.22);
+  border-radius: 10px;
+  background: rgba(9, 15, 25, 0.55);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.toggle-card:hover {
+  border-color: rgba(217, 180, 106, 0.4);
+  background: rgba(12, 20, 32, 0.7);
+}
+
+.toggle-card input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+}
+
+.toggle-switch {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  margin-top: 1px;
+  border: 1px solid rgba(140, 165, 200, 0.35);
+  border-radius: 999px;
+  background: #223146;
+  transition: background 0.18s, border-color 0.18s;
+}
+
+.toggle-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #cfd9e8;
+  transition: transform 0.18s, background 0.18s;
+}
+
+.toggle-card input:checked + .toggle-switch {
+  border-color: rgba(255, 236, 190, 0.7);
+  background: linear-gradient(135deg, #e8cd8f, #c79a4b);
+}
+
+.toggle-card input:checked + .toggle-switch::after {
+  transform: translateX(16px);
+  background: #1b1408;
+}
+
+.toggle-card input:focus-visible + .toggle-switch {
+  box-shadow: 0 0 0 2px rgba(217, 180, 106, 0.35);
+}
+
+.toggle-card input:disabled + .toggle-switch {
+  opacity: 0.45;
+}
+
+.toggle-card:has(input:disabled) {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.toggle-title {
+  color: #e8effa;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.toggle-desc {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+#btnStart.btn-primary {
+  height: 48px;
+  padding: 0 16px;
+  border-color: rgba(255, 236, 190, 0.75);
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f5e1a8 0%, #d9b46a 46%, #b9873f 100%);
+  color: #1b1408;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-indent: 0.16em;
+  box-shadow:
+    0 10px 24px rgba(190, 140, 55, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  transition: filter 0.15s, box-shadow 0.15s, transform 0.1s, opacity 0.15s;
+}
+
+#btnStart.btn-primary:hover:not(:disabled) {
+  border-color: rgba(255, 236, 190, 0.9);
+  background: linear-gradient(135deg, #f5e1a8 0%, #d9b46a 46%, #b9873f 100%);
+  filter: brightness(1.07);
+  box-shadow:
+    0 12px 28px rgba(190, 140, 55, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+#btnStart.btn-primary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+#btnStart.btn-primary:disabled {
+  filter: grayscale(0.45);
+}
+
+#launcherPanel .launcher-progress,
+#launcherPanel .launcher-running {
+  border-color: rgba(120, 148, 190, 0.24);
+  background: linear-gradient(180deg, rgba(13, 21, 34, 0.9), rgba(9, 15, 25, 0.92));
+}
+
+@media (max-width: 860px) {
+  .launcher-hero {
+    padding: 14px 16px;
+  }
+
+  .launcher-hero-chips {
+    display: none;
+  }
 }

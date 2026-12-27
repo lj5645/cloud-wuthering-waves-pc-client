@@ -14,33 +14,40 @@ import {
   normalizeSuperResolutionEnabled,
 } from "../src/super-resolution.mjs";
 
-test("画质增强 Beta follows the official qualityEnhancement=1 + WebGL2 gate", () => {
+test("画质增强 Beta gates on local WebGL2 support only", () => {
   assert.equal(SUPER_RESOLUTION_LEVEL, 2);
   assert.equal(SUPER_RESOLUTION_LABEL, "画质增强 Beta");
-  assert.equal(isSuperResolutionEligible({ qualityEnhancement: 1 }), true);
-  assert.equal(isSuperResolutionEligible({ qualityEnhancement: 0 }), false);
-  assert.equal(isSuperResolutionEligible({ qualityEnhancement: "1" }), false);
-  assert.equal(isSuperResolutionEligible({ qualityEnhancement: true }), false);
+  assert.equal(isSuperResolutionEligible({ webgl2: true }), true);
+  assert.equal(isSuperResolutionEligible({ webgl2: false }), false);
+  assert.equal(isSuperResolutionEligible({ webgl2: "true" }), false);
+  assert.equal(isSuperResolutionEligible({ webgl2: 1 }), false);
+  assert.equal(isSuperResolutionEligible({ qualityEnhancement: 1 }), false);
   assert.equal(isSuperResolutionEligible({}), false);
   assert.equal(isSuperResolutionEligible(null), false);
-  assert.equal(isSuperResolutionEligible("qualityEnhancement"), false);
+  assert.equal(isSuperResolutionEligible("webgl2"), false);
 
-  assert.deepEqual(getSuperResolutionSupport({ qualityEnhancement: 1 }, { webgl2: true }), {
+  assert.deepEqual(getSuperResolutionSupport({ webgl2: true }), {
     level: 2,
     eligible: true,
     webgl2: true,
     supported: true,
   });
-  assert.deepEqual(getSuperResolutionSupport({ qualityEnhancement: 1 }, { webgl2: false }), {
+  assert.deepEqual(getSuperResolutionSupport({ webgl2: false }), {
     level: 2,
-    eligible: true,
+    eligible: false,
     webgl2: false,
     supported: false,
   });
-  assert.deepEqual(getSuperResolutionSupport({ qualityEnhancement: 0 }, { webgl2: true }), {
+  assert.deepEqual(getSuperResolutionSupport({}), {
     level: 2,
     eligible: false,
-    webgl2: true,
+    webgl2: false,
+    supported: false,
+  });
+  assert.deepEqual(getSuperResolutionSupport({ qualityEnhancement: 1 }), {
+    level: 2,
+    eligible: false,
+    webgl2: false,
     supported: false,
   });
   assert.deepEqual(getSuperResolutionSupport(null), {
@@ -57,29 +64,22 @@ test("画质增强 Beta follows the official qualityEnhancement=1 + WebGL2 gate"
   assert.equal(normalizeSuperResolutionEnabled(undefined), false);
 });
 
-test("default blur kernel matches the official symmetric 5-tap Gaussian and sums to 1", () => {
-  assert.equal(SUPER_RESOLUTION_DEFAULTS.blurKernelSize, 5);
+test("default blur kernel matches a symmetric 3-tap Gaussian and sums to 1", () => {
+  assert.equal(SUPER_RESOLUTION_DEFAULTS.blurKernelSize, 3);
   assert.equal(SUPER_RESOLUTION_DEFAULTS.sigma, 1.2);
-  assert.equal(SUPER_RESOLUTION_DEFAULTS.sharpenFactor, 0.75);
+  assert.equal(SUPER_RESOLUTION_DEFAULTS.sharpenFactor, 1.0);
   assert.equal(SUPER_RESOLUTION_DEFAULTS.stride, 1);
-  assert.ok(Math.abs(SUPER_RESOLUTION_DEFAULTS.threshold - 2 / 255) < 1e-12);
+  assert.ok(Math.abs(SUPER_RESOLUTION_DEFAULTS.threshold - 1 / 255) < 1e-12);
 
   const kernel = computeBlurKernel();
   assert.ok(kernel instanceof Float32Array);
-  assert.equal(kernel.length, 5);
-  assert.ok(Math.abs(kernel[0] - kernel[4]) < 1e-7);
-  assert.ok(Math.abs(kernel[1] - kernel[3]) < 1e-7);
-  assert.ok(kernel[2] > kernel[1] && kernel[1] > kernel[0] && kernel[0] > 0);
-  const total = kernel[0] + kernel[1] + kernel[2] + kernel[3] + kernel[4];
+  assert.equal(kernel.length, 3);
+  assert.ok(Math.abs(kernel[0] - kernel[2]) < 1e-7);
+  assert.ok(kernel[1] > kernel[0] && kernel[0] > 0);
+  const total = kernel[0] + kernel[1] + kernel[2];
   assert.ok(Math.abs(total - 1) < 1e-6);
 
-  const expected = [
-    Math.exp(-4 / 2.88),
-    Math.exp(-1 / 2.88),
-    1,
-    Math.exp(-1 / 2.88),
-    Math.exp(-4 / 2.88),
-  ];
+  const expected = [Math.exp(-1 / 2.88), 1, Math.exp(-1 / 2.88)];
   const expectedTotal = expected.reduce((sum, value) => sum + value, 0);
   for (let index = 0; index < expected.length; index += 1) {
     assert.ok(Math.abs(kernel[index] - expected[index] / expectedTotal) < 1e-6);
@@ -91,7 +91,7 @@ test("default blur kernel matches the official symmetric 5-tap Gaussian and sums
   assert.ok(Math.abs(seven.reduce((sum, value) => sum + value, 0) - 1) < 1e-6);
   assert.equal(computeBlurKernel(4).length, 5);
   assert.equal(computeBlurKernel(20).length, 9);
-  const fallback = computeBlurKernel(5, -1);
+  const fallback = computeBlurKernel(3, -1);
   assert.ok(Math.abs(fallback.reduce((sum, value) => sum + value, 0) - 1) < 1e-6);
 });
 
@@ -104,7 +104,7 @@ test("WebGL2 shaders stay self-contained and use the expected uniforms", () => {
     "uniform sampler2D uTexture;",
     "uniform vec2 uTexel;",
     "uniform float uStride;",
-    "uniform float uKernel[5];",
+    "uniform vec3 uKernel;",
     "uniform float uSharpen;",
     "uniform float uThreshold;",
     "smoothstep",
@@ -112,12 +112,10 @@ test("WebGL2 shaders stay self-contained and use the expected uniforms", () => {
   ]) {
     assert.ok(SUPER_RESOLUTION_FRAGMENT_SHADER.includes(token), `missing ${token}`);
   }
-  assert.match(SUPER_RESOLUTION_FRAGMENT_SHADER, /vec2 farUv = clamp\(/);
-  assert.match(
-    SUPER_RESOLUTION_FRAGMENT_SHADER,
-    /float weightSum = max\(0\.0001, uKernel\[2\] \+ 4\.0 \* \(uKernel\[1\] \+ uKernel\[0\]\)\);/,
-  );
-  assert.doesNotMatch(SUPER_RESOLUTION_FRAGMENT_SHADER, /vec3 near2/);
+  assert.match(SUPER_RESOLUTION_FRAGMENT_SHADER, /vec2 stepUv = uTexel \* max\(1\.0, uStride\);/);
+  assert.match(SUPER_RESOLUTION_FRAGMENT_SHADER, /center \* uKernel\.x \+ axial \* uKernel\.y \+ diagonal \* uKernel\.z/);
+  assert.equal((SUPER_RESOLUTION_FRAGMENT_SHADER.match(/texture\(uTexture/g) || []).length, 9);
+  assert.doesNotMatch(SUPER_RESOLUTION_FRAGMENT_SHADER, /uKernel\[/);
   assert.doesNotMatch(SUPER_RESOLUTION_FRAGMENT_SHADER, /https?:\/\//);
 });
 
@@ -132,7 +130,7 @@ function createClassList() {
 
 function createFakeEnhancerEnv() {
   const listeners = new Map();
-  const calls = { drawArrays: 0, texImage2D: 0, deleted: 0 };
+  const calls = { drawArrays: 0, texImage2D: 0, deleted: 0, kernel: null, kernelCalls: 0 };
   const gl = {
     VERTEX_SHADER: 0x8b31,
     FRAGMENT_SHADER: 0x8b30,
@@ -190,7 +188,10 @@ function createFakeEnhancerEnv() {
     uniform1i: () => {},
     uniform2f: () => {},
     uniform1f: () => {},
-    uniform1fv: () => {},
+    uniform3f: (_location, x, y, z) => {
+      calls.kernel = [x, y, z];
+      calls.kernelCalls += 1;
+    },
     viewport: () => {},
     texImage2D: () => {
       calls.texImage2D += 1;
@@ -242,6 +243,12 @@ test("FrameEnhancer draws video frames, reveals the canvas, and cleans up on sto
   assert.equal(canvas.hidden, false);
   assert.equal(calls.texImage2D, 1);
   assert.equal(calls.drawArrays, 1);
+  assert.equal(calls.kernelCalls, 1);
+  assert.equal(calls.kernel.length, 3);
+  assert.ok(calls.kernel.every((value) => value > 0));
+  assert.ok(calls.kernel[0] > calls.kernel[1] && calls.kernel[1] > calls.kernel[2]);
+  const kernelSum = calls.kernel[0] + 4 * calls.kernel[1] + 4 * calls.kernel[2];
+  assert.ok(Math.abs(kernelSum - 1) < 1e-6);
   assert.equal(typeof video.frameCallback, "function");
 
   video.frameCallback();
