@@ -3,7 +3,7 @@
 // user-panel-8c5f5d5c.js and the H5 SDK at https://usercenter.kurogames.com/pro/h5_sdk/).
 // Everything here is public client-side configuration; no user credentials live in this file.
 
-export const EXPERIMENT_VERSION = "0.3.17";
+export const EXPERIMENT_VERSION = "0.3.18";
 
 export const H5 = {
   apiBase: "https://sdkapi.kurogame.com/sdkcom",

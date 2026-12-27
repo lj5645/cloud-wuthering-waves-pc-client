@@ -1,14 +1,21 @@
 name: direct-stream-test
 
-# 实验分支实验原型（experiment/direct-stream）的离线单元测试：
+# 主分支（master）的离线单元测试：
 # 只做语法检查和 node --test（不访问任何线上接口）。
 on:
   workflow_dispatch:
   push:
     branches:
-      - experiment/direct-stream
+      - master
     paths:
-      - 'experiment/direct-stream/**'
+      - 'gui/**'
+      - 'src/**'
+      - 'test/**'
+      - 'build/**'
+      - 'native/**'
+      - 'launcher/**'
+      - 'cli.mjs'
+      - 'package.json'
       - '.github/workflows/direct-stream.yml'
 
 permissions:
@@ -22,9 +29,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: experiment/direct-stream
     steps:
       - name: Checkout
         uses: actions/checkout@v7

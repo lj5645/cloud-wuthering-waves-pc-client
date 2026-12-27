@@ -567,7 +567,7 @@ test("game mouse confinement uses raw input centered in the video content rect w
   const renderer = read("gui/renderer.mjs");
   const preload = read("gui/preload.cjs");
   const helper = read("native/MouseLock.cs");
-  const workflowPath = path.resolve(ROOT, "..", "..", ".github", "workflows", "direct-stream-build.yml");
+  const workflowPath = path.resolve(ROOT, ".github", "workflows", "direct-stream-build.yml");
   assert.ok(fs.existsSync(workflowPath), "CI workflow must exist");
   const workflow = fs.readFileSync(workflowPath, "utf8");
 

@@ -79,7 +79,7 @@ test("resolveDefaultDataDir prefers env, then portable CLI dir, then package roo
 test("resolveElectronDataDir matches the portable beside-exe data layout", () => {
   const packagedDir = path.resolve("/Games/cloud-wuwa-direct-win-x64");
   const appImage = path.resolve("/opt/cloud-wuwa-direct.AppImage");
-  const devRoot = path.resolve("/repo/experiment/direct-stream");
+  const devRoot = path.resolve("/repo/cloud-wuwa-direct");
   assert.equal(
     resolveElectronDataDir({
       envDir: "",

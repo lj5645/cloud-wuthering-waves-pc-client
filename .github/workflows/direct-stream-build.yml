@@ -1,15 +1,23 @@
 name: direct-stream-build-windows
 
-# 实验分支 experiment/direct-stream 的 Windows 构建：
+# 主分支（master）的 Windows 构建：
 # 主产物是 Electron 桌面 GUI 版 cloud-wuwa-direct-<version>-win-x64.zip（自带运行时，双击运行）；
 # 另保留 CLI 诊断版 cloud-wuwa-direct-cli-<version>-win-x64.zip（自带 node/werift/ffmpeg/ffplay）。
 on:
   workflow_dispatch:
   push:
     branches:
-      - experiment/direct-stream
+      - master
     paths:
-      - 'experiment/direct-stream/**'
+      - 'gui/**'
+      - 'src/**'
+      - 'test/**'
+      - 'build/**'
+      - 'native/**'
+      - 'launcher/**'
+      - 'cli.mjs'
+      - 'package.json'
+      - 'README.md'
       - '.github/workflows/direct-stream-build.yml'
 
 permissions:
@@ -23,9 +31,6 @@ jobs:
   build-windows:
     runs-on: windows-latest
     timeout-minutes: 35
-    defaults:
-      run:
-        working-directory: experiment/direct-stream
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -159,7 +164,7 @@ jobs:
         working-directory: .
         run: |
           $ErrorActionPreference = 'Stop'
-          $root = Join-Path (Get-Location) 'experiment/direct-stream'
+          $root = (Get-Location).Path
           $ver = (Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version
           $folderName = "cloud-wuwa-direct-cli-$ver-win-x64"
           $stageRoot = Join-Path $env:RUNNER_TEMP 'direct-stream-stage'
@@ -287,10 +292,10 @@ jobs:
         with:
           name: direct-stream-windows
           path: |
-            experiment/direct-stream/dist/*.zip
-            experiment/direct-stream/dist/MD5SUMS.txt
-            experiment/direct-stream/dist/smoke_result.json
-            experiment/direct-stream/dist/packaged_smoke_result.json
+            dist/*.zip
+            dist/MD5SUMS.txt
+            dist/smoke_result.json
+            dist/packaged_smoke_result.json
           if-no-files-found: error
 
       - name: Publish rolling prerelease (direct-stream-latest)
@@ -304,16 +309,16 @@ jobs:
           $ver = $env:STREAM_VER
           $guiZip = $env:GUI_ZIP
           $cliZip = $env:CLI_ZIP
-          $dist = Join-Path (Get-Location) 'experiment\direct-stream\dist'
+          $dist = Join-Path (Get-Location) 'dist'
           $guiPath = Join-Path $dist $guiZip
           $cliPath = Join-Path $dist $cliZip
           $sumPath = Join-Path $dist 'MD5SUMS.txt'
           foreach ($p in @($guiPath, $cliPath, $sumPath)) {
             if (-not (Test-Path $p)) { throw "Missing release asset: $p" }
           }
-          $title = "Direct stream experiment Windows build #${{ github.run_number }} (v$ver)"
+          $title = "CloudWuwaDirect Windows build #${{ github.run_number }} (v$ver)"
           $notes = @(
-            "Automatic Windows x64 build of the CloudWuwaDirect Electron desktop app (branch experiment/direct-stream).",
+            "Automatic Windows x64 build of the CloudWuwaDirect Electron desktop app (branch master).",
             "",
             "This is an experimental prototype, not an official Kuro Games product. Account/ToS risk is yours.",
             "Offline unit tests and the Electron offline UI smoke passed; real-account live login, stream playback and input are NOT verified on CI.",
@@ -321,6 +326,7 @@ jobs:
             "- commit: ${{ github.sha }}",
             "- workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
             "- version: v$ver",
+            "- layout: 0.3.18 promotes the direct-stream app to the repository root on master; the old Electron web-wrapper project, its workflow and ci-latest release were removed.",
             "",
             "Assets:",
             "- $guiZip — desktop GUI app (recommended). Extract and double-click CloudWuwaDirect.exe; no console window. Bundled Electron runtime, no Node.js/FFmpeg install required.",
