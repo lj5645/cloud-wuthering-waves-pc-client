@@ -5,21 +5,27 @@
 //   lock <hwnd-hex> [left top right bottom [relative|absolute]]
 //       confine the cursor to the game video content rect (normalized client
 //       fractions, excluding the 48px toolbar and any letterbox)
-//       relative (default): keep the cursor centered in the rect and stream
-//         raw relative mouse deltas on stdout for camera look
+//       relative (default): keep the cursor near the rect center (recentered
+//         only when approaching a clip edge) and stream raw relative mouse
+//         deltas on stdout for camera look
 //       absolute: confine the cursor without recentering or raw capture so the
 //         cloud-rendered cursor (OnCursorData show) can move normally
 //   release           release clip/capture (Win+Shift toggle / window close)
 //   quit              release and exit
 // Raw Input (WM_INPUT) keeps reporting relative lLastX/lLastY in relative mode
-// while the cursor is continuously recentered, so camera movement never stops
+// while the cursor is confined to the picture, so camera movement never stops
 // at the window/screen border and releasing the lock leaves the cursor at the
 // center of the picture. stdout lines are: delta <dx> <dy>
+// Pending deltas are flushed on a short one-shot 4ms timer armed by WM_INPUT
+// (immediate when a single input arrives), while a slower 25ms timer verifies
+// focus/clip state. Avoiding per-event heap allocations, unconditional
+// SetCursorPos calls, and 8ms wakeups keeps mouse input responsive under load.
 // The helper also releases automatically when the window is hidden,
 // minimized, not foreground, closed, or stdin reaches EOF.
 // Built by CI with csc.exe /target:winexe (Windows 10+, .NET Framework 4.x).
 
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -94,7 +100,10 @@ static class MouseLock
     delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     const uint GA_ROOT = 2;
-    const int TICK_MS = 8;
+    const int TICK_MS = 25;
+    const int FLUSH_MS = 4;
+    const int EDGE_RECENTER_PX = 24;
+    const uint RAWINPUT_BUFFER_SIZE = 512;
     const uint WM_INPUT = 0x00FF;
     const uint WM_TIMER = 0x0113;
     const uint RID_INPUT = 0x10000003;
@@ -128,6 +137,9 @@ static class MouseLock
 
     [DllImport("user32.dll")]
     static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+
+    [DllImport("user32.dll")]
+    static extern bool GetCursorPos(out POINT point);
 
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool SetCursorPos(int x, int y);
@@ -212,6 +224,10 @@ static class MouseLock
     static WndProcDelegate wndProcDelegate = null;
     static IntPtr classNamePtr = IntPtr.Zero;
     static IntPtr sinkWindow = IntPtr.Zero;
+    static IntPtr rawBuffer = IntPtr.Zero;
+    static bool flushTimerArmed = false;
+    static readonly Stopwatch FlushClock = Stopwatch.StartNew();
+    static long lastFlushMs = 0;
 
     static void EnableDpiAwareness()
     {
@@ -248,6 +264,12 @@ static class MouseLock
         timeBeginPeriod(1);
         try
         {
+            rawBuffer = Marshal.AllocHGlobal((int)RAWINPUT_BUFFER_SIZE);
+            if (rawBuffer == IntPtr.Zero)
+            {
+                Console.Error.WriteLine("CloudWutheringWavesMouseLock: failed to allocate raw input buffer");
+                return 2;
+            }
             if (!CreateSinkWindow())
             {
                 Console.Error.WriteLine("CloudWutheringWavesMouseLock: failed to create raw input sink");
@@ -269,7 +291,16 @@ static class MouseLock
         finally
         {
             ClipCursor(IntPtr.Zero);
-            if (sinkWindow != IntPtr.Zero) KillTimer(sinkWindow, new IntPtr(1));
+            if (sinkWindow != IntPtr.Zero)
+            {
+                KillTimer(sinkWindow, new IntPtr(1));
+                KillTimer(sinkWindow, new IntPtr(2));
+            }
+            if (rawBuffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(rawBuffer);
+                rawBuffer = IntPtr.Zero;
+            }
             if (classNamePtr != IntPtr.Zero) Marshal.FreeHGlobal(classNamePtr);
             timeEndPeriod(1);
         }
@@ -335,7 +366,8 @@ static class MouseLock
         }
         if (msg == WM_TIMER)
         {
-            Tick();
+            if (wParam.ToInt64() == 2) FlushPendingDeltas();
+            else Tick();
             return IntPtr.Zero;
         }
         return DefWindowProc(hwnd, msg, wParam, lParam);
@@ -348,36 +380,77 @@ static class MouseLock
             if (!captureActive) return;
         }
         uint headerSize = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
-        uint size = 0;
-        GetRawInputData(rawInput, RID_INPUT, IntPtr.Zero, ref size, headerSize);
-        if (size < headerSize + 20 || size > 512) return;
+        uint size = RAWINPUT_BUFFER_SIZE;
+        uint copied = GetRawInputData(rawInput, RID_INPUT, rawBuffer, ref size, headerSize);
+        if (copied == uint.MaxValue || copied == 0 || size < headerSize + 20) return;
+        if (Marshal.ReadInt32(rawBuffer, 0) != 0) return; // RIM_TYPEMOUSE
 
-        IntPtr buffer = Marshal.AllocHGlobal((int)size);
-        try
+        int mouseOffset = (int)headerSize;
+        int flags = Marshal.ReadInt16(rawBuffer, mouseOffset);
+        if ((flags & MOUSE_MOVE_ABSOLUTE) != 0) return;
+        int dx = Marshal.ReadInt32(rawBuffer, mouseOffset + 12);
+        int dy = Marshal.ReadInt32(rawBuffer, mouseOffset + 16);
+        if (dx == 0 && dy == 0) return;
+
+        lock (Gate)
         {
-            uint written = size;
-            uint copied = GetRawInputData(rawInput, RID_INPUT, buffer, ref written, headerSize);
-            if (copied == uint.MaxValue || copied == 0 || written < headerSize + 20) return;
-            if (Marshal.ReadInt32(buffer, 0) != 0) return; // RIM_TYPEMOUSE
-
-            int mouseOffset = (int)headerSize;
-            int flags = Marshal.ReadInt16(buffer, mouseOffset);
-            if ((flags & MOUSE_MOVE_ABSOLUTE) != 0) return;
-            int dx = Marshal.ReadInt32(buffer, mouseOffset + 12);
-            int dy = Marshal.ReadInt32(buffer, mouseOffset + 16);
-            if (dx == 0 && dy == 0) return;
-
-            lock (Gate)
+            if (!captureActive) return;
+            pendingDx += dx;
+            pendingDy += dy;
+        }
+        if (FlushClock.ElapsedMilliseconds - lastFlushMs >= FLUSH_MS)
+        {
+            // Flush from WM_INPUT itself so a steady stream of high-rate
+            // raw input can never starve the low-priority WM_TIMER message.
+            FlushPendingDeltas();
+        }
+        else if (!flushTimerArmed)
+        {
+            if (SetTimer(sinkWindow, new IntPtr(2), (uint)FLUSH_MS, IntPtr.Zero) != IntPtr.Zero)
             {
-                if (!captureActive) return;
-                pendingDx += dx;
-                pendingDy += dy;
+                flushTimerArmed = true;
+            }
+            else
+            {
+                FlushPendingDeltas();
             }
         }
-        finally
+    }
+
+    static void DisarmFlushTimer()
+    {
+        if (!flushTimerArmed) return;
+        if (sinkWindow != IntPtr.Zero) KillTimer(sinkWindow, new IntPtr(2));
+        flushTimerArmed = false;
+    }
+
+    static void FlushPendingDeltas()
+    {
+        DisarmFlushTimer();
+        lastFlushMs = FlushClock.ElapsedMilliseconds;
+        long dx = 0;
+        long dy = 0;
+        lock (Gate)
         {
-            Marshal.FreeHGlobal(buffer);
+            if (!captureActive || !lockWanted || !relativeMode || targetHwnd == IntPtr.Zero)
+            {
+                pendingDx = 0;
+                pendingDy = 0;
+                return;
+            }
+            dx = pendingDx;
+            dy = pendingDy;
+            pendingDx = 0;
+            pendingDy = 0;
         }
+        if (dx == 0 && dy == 0) return;
+        if (dx > MAX_DELTA) dx = MAX_DELTA;
+        else if (dx < -MAX_DELTA) dx = -MAX_DELTA;
+        if (dy > MAX_DELTA) dy = MAX_DELTA;
+        else if (dy < -MAX_DELTA) dy = -MAX_DELTA;
+        Console.Out.WriteLine(
+            "delta " + dx.ToString(CultureInfo.InvariantCulture) + " " + dy.ToString(CultureInfo.InvariantCulture));
+        Console.Out.Flush();
     }
 
     static void Tick()
@@ -428,10 +501,11 @@ static class MouseLock
             }
             else if (relative)
             {
-                // Relative camera mode: keep the physical cursor pinned to the
-                // picture center instead of letting it drift to the clip edge.
+                // Relative camera mode: Raw Input carries movement, so keep the
+                // cursor near the center by recentering only when it approaches
+                // a clip edge instead of calling SetCursorPos every tick.
                 appliedRelative = true;
-                CenterCursor(rect);
+                RecenterIfNearEdge(rect);
             }
             else
             {
@@ -440,17 +514,11 @@ static class MouseLock
                 appliedRelative = false;
             }
 
-            long dx = 0;
-            long dy = 0;
             lock (Gate)
             {
                 if (relative)
                 {
                     captureActive = true;
-                    dx = pendingDx;
-                    dy = pendingDy;
-                    pendingDx = 0;
-                    pendingDy = 0;
                 }
                 else
                 {
@@ -459,15 +527,9 @@ static class MouseLock
                     pendingDy = 0;
                 }
             }
-            if (dx != 0 || dy != 0)
+            if (!relative)
             {
-                if (dx > MAX_DELTA) dx = MAX_DELTA;
-                else if (dx < -MAX_DELTA) dx = -MAX_DELTA;
-                if (dy > MAX_DELTA) dy = MAX_DELTA;
-                else if (dy < -MAX_DELTA) dy = -MAX_DELTA;
-                Console.Out.WriteLine(
-                    "delta " + dx.ToString(CultureInfo.InvariantCulture) + " " + dy.ToString(CultureInfo.InvariantCulture));
-                Console.Out.Flush();
+                DisarmFlushTimer();
             }
         }
         else
@@ -478,6 +540,7 @@ static class MouseLock
                 pendingDx = 0;
                 pendingDy = 0;
             }
+            DisarmFlushTimer();
             if (applied)
             {
                 // Explicit release after relative capture: put the cursor back
@@ -503,6 +566,19 @@ static class MouseLock
         int centerX = rect.Left + (rect.Right - rect.Left) / 2;
         int centerY = rect.Top + (rect.Bottom - rect.Top) / 2;
         SetCursorPos(centerX, centerY);
+    }
+
+    static void RecenterIfNearEdge(RECT rect)
+    {
+        POINT point;
+        if (!GetCursorPos(out point)) return;
+        int marginX = Math.Min(EDGE_RECENTER_PX, Math.Max(0, (rect.Right - rect.Left) / 4));
+        int marginY = Math.Min(EDGE_RECENTER_PX, Math.Max(0, (rect.Bottom - rect.Top) / 4));
+        if (point.X <= rect.Left + marginX || point.X >= rect.Right - marginX ||
+            point.Y <= rect.Top + marginY || point.Y >= rect.Bottom - marginY)
+        {
+            CenterCursor(rect);
+        }
     }
 
     static void ReadCommands()

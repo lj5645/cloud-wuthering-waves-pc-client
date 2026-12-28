@@ -70,16 +70,92 @@ export const DS4_BUTTON_TABLE = Object.freeze([
   { value: 0, type: 2 },
 ]);
 
-const PS4_ID_MARKERS = ["054c-", "vendor: 054c", "playstation", "ds4", "ds5", "ps3", "ps4", "ps5"];
+const PS4_ID_MARKERS = [
+  "054c-",
+  "vendor: 054c",
+  "playstation",
+  "dualsense",
+  "dualshock",
+  "ds4",
+  "ds5",
+  "ps3",
+  "ps4",
+  "ps5",
+];
+const XBOX_ID_MARKERS = ["xbox", "xinput"];
+const PS5_PRODUCT_IDS = Object.freeze([0x0ce6, 0x0df2]);
 
 function lowerId(id) {
   return String(id ?? "").toLocaleLowerCase();
 }
 
+function validUsbId(hex) {
+  const value = Number.parseInt(hex, 16);
+  return Number.isInteger(value) && value > 0 && value <= 0xffff ? value : null;
+}
+
+// Chromium exposes the OS controller identity in Gamepad.id. Depending on the
+// platform it looks like "Vendor: 045e Product: 0b13", "054c-05c4-...", or
+// "0x054c:0x05c4". Return the real USB IDs so they can be forwarded unchanged
+// to the game instead of replacing them with a hardcoded family placeholder.
+export function parseGamepadUsbIds(id) {
+  const text = String(id ?? "");
+  if (!text) return null;
+  const named = text.match(
+    /vendor:\s*(?:0x)?([0-9a-f]{1,4})\b[\s,;/|_-]{0,8}product:\s*(?:0x)?([0-9a-f]{1,4})\b/i,
+  );
+  if (named) {
+    const vendorId = validUsbId(named[1]);
+    const productId = validUsbId(named[2]);
+    if (vendorId !== null && productId !== null) return { vendorId, productId };
+  }
+  const colon = text.match(/(?:^|[^0-9a-f])0x([0-9a-f]{4})\s*[:/]\s*0x([0-9a-f]{4})(?![0-9a-f])/i);
+  if (colon) {
+    const vendorId = validUsbId(colon[1]);
+    const productId = validUsbId(colon[2]);
+    if (vendorId !== null && productId !== null) return { vendorId, productId };
+  }
+  const leadingColon = text.match(/^\s*([0-9a-f]{4}):([0-9a-f]{4})(?:[-:\s]|$)/i);
+  if (leadingColon) {
+    const vendorId = validUsbId(leadingColon[1]);
+    const productId = validUsbId(leadingColon[2]);
+    if (vendorId !== null && productId !== null) return { vendorId, productId };
+  }
+  const leadingDash = text.match(/^\s*([0-9a-f]{4})-([0-9a-f]{4})(?:-|\b)/i);
+  if (leadingDash) {
+    const vendorId = validUsbId(leadingDash[1]);
+    const productId = validUsbId(leadingDash[2]);
+    if (vendorId !== null && productId !== null) return { vendorId, productId };
+  }
+  return null;
+}
+
 export function isPlayStationGamepadId(id) {
   const s = lowerId(id);
   if (s.includes("xbox") || s.includes("xinput")) return false;
+  const parsed = parseGamepadUsbIds(id);
+  if (parsed && parsed.vendorId === 0x054c) return true;
   return PS4_ID_MARKERS.some((marker) => s.includes(marker));
+}
+
+export function isXboxGamepadId(id) {
+  const parsed = parseGamepadUsbIds(id);
+  if (parsed) return parsed.vendorId === 0x045e;
+  const s = lowerId(id);
+  return XBOX_ID_MARKERS.some((marker) => s.includes(marker));
+}
+
+export function isPs5GamepadId(id) {
+  if (!isPlayStationGamepadId(id)) return false;
+  const parsed = parseGamepadUsbIds(id);
+  if (parsed) return PS5_PRODUCT_IDS.includes(parsed.productId);
+  const s = lowerId(id);
+  return (
+    s.includes("dualsense") ||
+    s.includes("ds5") ||
+    s.includes("ps5") ||
+    s.includes("playstation 5")
+  );
 }
 
 // Official u(id): PS4/PS5 protocol path only when gsInfo.ps4 is enabled AND
@@ -87,6 +163,67 @@ export function isPlayStationGamepadId(id) {
 export function isPs4GamepadId(id, gsInfo) {
   if (!gsInfo?.ps4) return false;
   return isPlayStationGamepadId(id);
+}
+
+// Choose the connect protocol type without altering the reported device
+// identity. Official web SDK only switches between Xbox and PS4 input paths
+// (gated by gsInfo.ps4) even for DualSense pads; keep that compatibility
+// behavior while OnGamePadDeviceChange carries the real OS IDs.
+export function resolveGamepadPadTypeId(id, gsInfo) {
+  if (isPs4GamepadId(id, gsInfo)) return GAME_PAD_TYPE.PS4_DEVICE_ID;
+  return GAME_PAD_TYPE.XBOX_DEVICE_ID;
+}
+
+// Snapshot of the OS-recognized controller: raw Gamepad.id plus parsed USB
+// IDs. No vendor/product rewriting happens here; missing IDs stay null so the
+// payload builder only falls back when the OS truly gave us nothing.
+export function describeGamepadDevice(pad) {
+  const rawId = String(pad?.id ?? "");
+  const parsed = parseGamepadUsbIds(rawId);
+  const ps = isPlayStationGamepadId(rawId);
+  const xbox = !ps && isXboxGamepadId(rawId);
+  const ps5 = ps && isPs5GamepadId(rawId);
+  return {
+    id: rawId,
+    family: ps ? "ps" : xbox ? "xbox" : "generic",
+    type: ps ? "ps" : "xbox",
+    playStationModel: ps ? (ps5 ? "ps5" : "ps4") : null,
+    vendorId: parsed ? parsed.vendorId : null,
+    productId: parsed ? parsed.productId : null,
+    fromOs: Boolean(parsed),
+  };
+}
+
+export function findGamepadIdentity(pads) {
+  const list = pads && typeof pads[Symbol.iterator] === "function" ? Array.from(pads) : [];
+  for (const pad of list) {
+    if (!pad || pad.connected === false) continue;
+    return describeGamepadDevice(pad);
+  }
+  return null;
+}
+
+export function gamepadDeviceIdentityKey(identity) {
+  if (!identity) return "";
+  const vid = Number.isInteger(identity.vendorId) ? identity.vendorId.toString(16) : "-";
+  const pid = Number.isInteger(identity.productId) ? identity.productId.toString(16) : "-";
+  return [
+    identity.family || "",
+    identity.playStationModel || "",
+    vid,
+    pid,
+    String(identity.id || ""),
+  ].join("|");
+}
+
+export function formatGamepadIdForLog(id, maxLength = 120) {
+  const s = String(id ?? "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return "";
+  if (s.length <= maxLength) return s;
+  return `${s.slice(0, Math.max(0, maxLength - 1))}…`;
 }
 
 // Official page-level detectGamepadType(): first non-null pad decides the

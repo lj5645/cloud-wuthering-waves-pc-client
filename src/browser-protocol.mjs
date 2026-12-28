@@ -645,10 +645,32 @@ export function buildPreLaunchLoginPayload({
   };
 }
 
-// Host sendGamePadDeviceChangeData(); type is the detected family ("xbox"/"ps")
-// or null when no supported gamepad is connected.
-export function buildGamepadDeviceChangePayload(type) {
-  const kind = String(type ?? "").toLowerCase();
+// Host sendGamePadDeviceChangeData(). Accepts either a legacy family string
+// ("xbox"/"ps") or an OS controller identity object ({ vendorId, productId,
+// ... }); real OS USB IDs are forwarded verbatim and only fall back to the
+// official placeholder IDs when the browser/OS gave no parsable IDs.
+export function buildGamepadDeviceChangePayload(type, identity = null) {
+  let kind = "";
+  let info = null;
+  if (type && typeof type === "object") {
+    info = type;
+    kind = String(type.type ?? type.family ?? "").toLowerCase();
+  } else {
+    kind = String(type ?? "").toLowerCase();
+    if (identity && typeof identity === "object") info = identity;
+  }
+  const vendorId = Number(info?.vendorId ?? info?.VendorId);
+  const productId = Number(info?.productId ?? info?.ProductId);
+  if (
+    Number.isInteger(vendorId) &&
+    vendorId > 0 &&
+    vendorId <= 0xffff &&
+    Number.isInteger(productId) &&
+    productId > 0 &&
+    productId <= 0xffff
+  ) {
+    return { IsConnectPad: 1, VendorId: vendorId, ProductId: productId };
+  }
   if (kind === "xbox") return { IsConnectPad: 1, VendorId: 1118, ProductId: 2834 };
   if (kind === "ps" || kind === "playstation") return { IsConnectPad: 1, VendorId: 1356, ProductId: 3302 };
   return { IsConnectPad: 0, VendorId: 0, ProductId: 0 };

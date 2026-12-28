@@ -911,6 +911,47 @@ test("official resolution, DPI, platform, login, prelaunch and gamepad payload h
     VendorId: 0,
     ProductId: 0,
   });
+  // Actual OS-reported USB IDs are forwarded verbatim; family placeholders
+  // are only used when the system gave no parsable identity.
+  assert.deepEqual(
+    buildGamepadDeviceChangePayload({
+      family: "xbox",
+      type: "xbox",
+      vendorId: 0x045e,
+      productId: 0x0b13,
+    }),
+    { IsConnectPad: 1, VendorId: 1118, ProductId: 2835 },
+  );
+  assert.deepEqual(
+    buildGamepadDeviceChangePayload("ps", {
+      vendorId: 0x054c,
+      productId: 0x05c4,
+    }),
+    { IsConnectPad: 1, VendorId: 1356, ProductId: 1476 },
+  );
+  assert.deepEqual(
+    buildGamepadDeviceChangePayload({
+      family: "generic",
+      type: "xbox",
+      vendorId: 0x2dc8,
+      productId: 0x3106,
+    }),
+    { IsConnectPad: 1, VendorId: 11720, ProductId: 12550 },
+  );
+  assert.deepEqual(
+    buildGamepadDeviceChangePayload({
+      family: "ps",
+      type: "ps",
+      playStationModel: "ps4",
+      vendorId: null,
+      productId: null,
+    }),
+    { IsConnectPad: 1, VendorId: 1356, ProductId: 3302 },
+  );
+  assert.deepEqual(
+    buildGamepadDeviceChangePayload({ family: "generic", type: "xbox", vendorId: 0, productId: 0 }),
+    { IsConnectPad: 1, VendorId: 1118, ProductId: 2834 },
+  );
 });
 
 test("safeGameMessageName only allows plain alphanumeric protocol identifiers", () => {

@@ -719,10 +719,19 @@ test("game mouse confinement uses raw input centered in the video content rect w
   assert.match(helper, /SetCursorPos\(centerX, centerY\);/);
   assert.match(helper, /static bool relativeMode = true;/);
   assert.match(helper, /if \(mode == "absolute"\) relative = false;/);
-  assert.match(helper, /else if \(relative\)[\s\S]*?CenterCursor\(rect\);/);
+  assert.match(helper, /const int TICK_MS = 25;/);
+  assert.match(helper, /const int FLUSH_MS = 4;/);
+  assert.match(helper, /rawBuffer = Marshal\.AllocHGlobal\(\(int\)RAWINPUT_BUFFER_SIZE\);/);
+  assert.match(helper, /GetRawInputData\(rawInput, RID_INPUT, rawBuffer, ref size, headerSize\)/);
+  assert.match(helper, /else if \(relative\)[\s\S]*?RecenterIfNearEdge\(rect\);/);
+  assert.match(helper, /static void RecenterIfNearEdge\(RECT rect\)[\s\S]*?GetCursorPos\(out point\)[\s\S]*?CenterCursor\(rect\);/);
   assert.match(helper, /if \(!want && appliedRelative\) CenterCursor\(lastRect\);/);
   assert.match(helper, /if \(relative\)\s*\{\s*captureActive = true;/);
   assert.match(helper, /SetTimer\(sinkWindow, new IntPtr\(1\), \(uint\)TICK_MS, IntPtr\.Zero\)/);
+  assert.match(helper, /SetTimer\(sinkWindow, new IntPtr\(2\), \(uint\)FLUSH_MS, IntPtr\.Zero\)/);
+  const rawInputBody = helper.slice(helper.indexOf("static void HandleRawInput"), helper.indexOf("static void DisarmFlushTimer"));
+  assert.ok(rawInputBody.length > 0);
+  assert.doesNotMatch(rawInputBody, /AllocHGlobal|FreeHGlobal/);
   assert.match(helper, /"delta " \+ dx\.ToString\(CultureInfo\.InvariantCulture\)/);
   assert.match(helper, /TryComputeVideoRect/);
   assert.match(helper, /if \(args\[0\] == "--self-test"\) return 0;/);
@@ -750,6 +759,14 @@ test("game mouse confinement uses raw input centered in the video content rect w
   assert.match(renderer, /function handleRawMouseDelta\(payload\)[\s\S]*?isGameWindowFocused\(\)/);
   assert.match(renderer, /handleRawMouseDelta\(payload\)/);
   assert.match(renderer, /updateLockedMouseState\(rt\.mouseState, \{/);
+  assert.match(renderer, /function flushPendingMouseMove\(rt\)[\s\S]*?sendInputEntries\(/);
+  assert.match(renderer, /function schedulePendingMouseMove\(rt\)[\s\S]*?return flushPendingMouseMove\(rt\);\s*\}/);
+  const scheduleMouseMoveBody = renderer.slice(
+    renderer.indexOf("function schedulePendingMouseMove"),
+    renderer.indexOf("function handleRawMouseDelta"),
+  );
+  assert.ok(scheduleMouseMoveBody.length > 0);
+  assert.doesNotMatch(scheduleMouseMoveBody, /requestAnimationFrame/);
   assert.match(renderer, /function onMouseMove\(event\)[\s\S]*?if \(!isGameWindowFocused\(\)\) return;[\s\S]*?if \(isRelativeMouseMode\(rt\)\) return;/);
   assert.match(renderer, /if \(!isRelativeMouseMode\(rt\)\) updateMouseFromEvent\(rt, event\);/);
   assert.match(renderer, /function isPointInGameVideoContent\(event\)/);

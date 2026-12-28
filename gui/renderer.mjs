@@ -86,12 +86,14 @@ import {
   computeLegacyXboxTransitions,
   createZeroPs4State,
   createZeroXboxState,
-  detectGamepadDeviceType,
-  isPs4GamepadId,
+  findGamepadIdentity,
+  formatGamepadIdForLog,
+  gamepadDeviceIdentityKey,
   normalizeGamepad,
   parseVibrationEffect,
   readPs4NewState,
   readXboxNewState,
+  resolveGamepadPadTypeId,
   sameGamepadState,
 } from "../src/gamepad.mjs";
 import {
@@ -1669,6 +1671,8 @@ function createGamepadRuntimeState() {
     legacyPs4Cache: {},
     legacyXboxCache: {},
     deviceType: null,
+    deviceIdentity: null,
+    deviceIdentityKey: "",
     deviceTypeLogged: "",
     deviceTypeSent: "",
     pollErrorLogged: false,
@@ -3077,6 +3081,8 @@ function resetGamepadConnectionState(rt, { keepLoop = false } = {}) {
   gp.legacyPs4Cache = {};
   gp.legacyXboxCache = {};
   gp.deviceType = null;
+  gp.deviceIdentity = null;
+  gp.deviceIdentityKey = "";
   gp.deviceTypeLogged = "";
   gp.deviceTypeSent = "";
 }
@@ -3093,23 +3099,44 @@ function canSendGamepadInput(rt) {
   );
 }
 
-function sendGamepadDeviceChange(rt, type, { reason = "" } = {}) {
+function formatUsbId(id) {
+  return Number.isInteger(id) ? `0x${id.toString(16).padStart(4, "0")}` : "未知";
+}
+
+function describeGamepadIdentityLabel(identity) {
+  if (!identity) return "未连接手柄";
+  const rawId = formatGamepadIdForLog(identity.id) || "无系统标识";
+  const family =
+    identity.playStationModel === "ps5"
+      ? "PlayStation 5"
+      : identity.family === "ps"
+        ? "PlayStation"
+        : identity.family === "xbox"
+          ? "Xbox"
+          : "通用控制器";
+  const ids =
+    Number.isInteger(identity.vendorId) && Number.isInteger(identity.productId)
+      ? `VID=${formatUsbId(identity.vendorId)} PID=${formatUsbId(identity.productId)}`
+      : "系统未提供 VID/PID";
+  return `${family}（系统识别=${rawId}，${ids}）`;
+}
+
+function sendGamepadDeviceChange(rt, identity, { reason = "" } = {}) {
   if (!rt || rt.closed) return false;
-  const normalized = type === "ps" || type === "xbox" ? type : null;
+  const info = identity && typeof identity === "object" ? identity : null;
+  const key = gamepadDeviceIdentityKey(info);
   let payload;
   try {
-    payload = JSON.stringify(buildGamepadDeviceChangePayload(normalized));
+    payload = JSON.stringify(buildGamepadDeviceChangePayload(info));
   } catch {
     return false;
   }
-  const key = normalized || "none";
-  const label =
-    normalized === "ps" ? "PlayStation 手柄" : normalized === "xbox" ? "Xbox 手柄" : "未连接手柄";
+  const label = describeGamepadIdentityLabel(info);
   const sent = sendAppDataWithKey(rt, "OnGamePadDeviceChange", payload, {
     label: "OnGamePadDeviceChange",
   });
   if (!sent) return false;
-  if (rt.gamepad) rt.gamepad.deviceTypeSent = normalized || "";
+  if (rt.gamepad) rt.gamepad.deviceTypeSent = key;
   if (!rt.gamepadReplyLogged || rt.gamepadReplyLoggedType !== key) {
     rt.gamepadReplyLogged = true;
     rt.gamepadReplyLoggedType = key;
@@ -3118,29 +3145,33 @@ function sendGamepadDeviceChange(rt, type, { reason = "" } = {}) {
   return true;
 }
 
-function applyGamepadDetectedType(rt, detected, sendAllowed) {
+function applyGamepadDetectedType(rt, identity, sendAllowed) {
   const gp = rt?.gamepad;
   if (!gp) return;
-  const normalized = detected === "ps" || detected === "xbox" ? detected : null;
-  const label =
-    normalized === "ps" ? "PlayStation 手柄" : normalized === "xbox" ? "Xbox 手柄" : "当前未连接手柄";
-  if (normalized !== gp.deviceType) {
-    gp.deviceType = normalized;
-    gp.deviceTypeLogged = normalized || "";
-    logLine(`检测到手柄类型：${label}`);
-    if (sendAllowed) sendGamepadDeviceChange(rt, normalized, { reason: "detect" });
+  const info = identity && typeof identity === "object" ? identity : null;
+  const key = gamepadDeviceIdentityKey(info);
+  const label = describeGamepadIdentityLabel(info);
+  if (key !== gp.deviceIdentityKey) {
+    gp.deviceType = info?.type ?? null;
+    gp.deviceIdentity = info;
+    gp.deviceIdentityKey = key;
+    gp.deviceTypeLogged = key;
+    logLine(`检测到手柄：${label}`);
+    if (sendAllowed) sendGamepadDeviceChange(rt, info, { reason: "detect" });
     return;
   }
-  if (sendAllowed && gp.deviceTypeSent !== (normalized || "")) {
-    sendGamepadDeviceChange(rt, normalized, { reason: "sync" });
+  if (sendAllowed && gp.deviceTypeSent !== key) {
+    sendGamepadDeviceChange(rt, info, { reason: "sync" });
   }
 }
 
 function sendGamepadConnect(rt, idx, rawPad) {
   const gp = rt?.gamepad;
   if (!gp) return false;
-  const isPs = isPs4GamepadId(rawPad?.id, rt.gsInfo);
-  const padTypeId = isPs ? GAME_PAD_TYPE.PS4_DEVICE_ID : GAME_PAD_TYPE.XBOX_DEVICE_ID;
+  const padTypeId = resolveGamepadPadTypeId(rawPad?.id, rt.gsInfo);
+  const isPs =
+    padTypeId === GAME_PAD_TYPE.PS4_DEVICE_ID || padTypeId === GAME_PAD_TYPE.PS5_DEVICE_ID;
+  const padTypeLabel = isPs ? "PlayStation" : "Xbox";
   let bytes;
   try {
     bytes = encodeCtrlMsgV2([gamepadConnectV2Entry(true, idx, padTypeId)]);
@@ -3161,7 +3192,7 @@ function sendGamepadConnect(rt, idx, rawPad) {
     delete gp.legacyXboxCache[idx];
   }
   logLine(
-    `手柄已连接（index=${idx}，类型=${isPs ? "PlayStation" : "Xbox"}，协议=${
+    `手柄已连接（index=${idx}，系统识别=${formatGamepadIdForLog(rawPad?.id) || "未知"}，协议类型=${padTypeLabel}，协议=${
       useV2 ? "CtrlMsgV2" : "CtrlMsg"
     }）`,
   );
@@ -3219,9 +3250,9 @@ function pollGamepads(rt) {
   }
   gp.rawByIndex = rawByIndex;
   gp.normalizedByIndex = normalizedByIndex;
-  const detected = detectGamepadDeviceType(Array.from(rawByIndex.values()));
+  const identity = findGamepadIdentity(Array.from(rawByIndex.values()));
   const canSend = canSendGamepadInput(rt);
-  applyGamepadDetectedType(rt, detected, canSend);
+  applyGamepadDetectedType(rt, identity, canSend);
   if (!canSend) return;
 
   for (const idx of Array.from(gp.connectedSeen)) {
@@ -3310,26 +3341,28 @@ function handleGamepadDisconnected(rt, gamepad) {
   gp.normalizedByIndex.delete(idx);
   if (!gp.connectedSeen.has(idx)) return false;
   disconnectGamepadIndex(rt, idx);
-  const detected = detectGamepadDeviceType(Array.from(gp.rawByIndex.values()));
-  applyGamepadDetectedType(rt, detected, canSendGamepadInput(rt));
+  const identity = findGamepadIdentity(Array.from(gp.rawByIndex.values()));
+  applyGamepadDetectedType(rt, identity, canSendGamepadInput(rt));
   return true;
 }
 
 function sendGamepadReply(rt) {
   if (!rt || rt.closed) return false;
-  let detected = null;
+  let identity = null;
   let rawPads = [];
   try {
     const collected = collectGamepads(navigator, []);
     rawPads = collected.filter((pad) => pad && pad.connected !== false);
-    detected = detectGamepadDeviceType(rawPads);
+    identity = findGamepadIdentity(rawPads);
   } catch {
-    detected = rt.gamepad?.deviceType ?? null;
+    identity = rt.gamepad?.deviceIdentity ?? null;
   }
   if (rt.gamepad) {
-    rt.gamepad.deviceType = detected === "ps" || detected === "xbox" ? detected : null;
+    rt.gamepad.deviceType = identity?.type ?? null;
+    rt.gamepad.deviceIdentity = identity;
+    rt.gamepad.deviceIdentityKey = gamepadDeviceIdentityKey(identity);
   }
-  const ok = sendGamepadDeviceChange(rt, detected, { reason: "reply" });
+  const ok = sendGamepadDeviceChange(rt, identity, { reason: "reply" });
   if (!ok) return false;
   if (rt.gamepad && rawPads.length > 0) {
     // Keep cached pad maps aligned with this immediate reply.
@@ -5763,13 +5796,20 @@ function onKeyUp(event) {
   }
 }
 
-function schedulePendingMouseMove(rt) {
-  if (!rt || rt.closed || rt.mouseRaf) return;
-  rt.mouseRaf = requestAnimationFrame(() => {
+function flushPendingMouseMove(rt) {
+  if (!rt || rt.closed) return false;
+  if (rt.mouseRaf) {
+    try {
+      cancelAnimationFrame(rt.mouseRaf);
+    } catch {
+      // ignore cancel errors
+    }
     rt.mouseRaf = 0;
-    const pending = rt.pendingMouse;
-    rt.pendingMouse = null;
-    if (!pending || !isGameWindowFocused() || !isRuntimeActive(rt) || !canSendGameInput(rt)) return;
+  }
+  const pending = rt.pendingMouse;
+  rt.pendingMouse = null;
+  if (!pending || !isGameWindowFocused() || !isRuntimeActive(rt) || !canSendGameInput(rt)) return false;
+  return Boolean(
     sendInputEntries(
       rt,
       [
@@ -5781,8 +5821,15 @@ function schedulePendingMouseMove(rt) {
         }),
       ],
       "mouseMove",
-    );
-  });
+    ),
+  );
+}
+
+function schedulePendingMouseMove(rt) {
+  // Send raw mouse deltas immediately instead of waiting for the next
+  // animation frame. Under video decode/render load a frame callback can be
+  // delayed by a frame or more, which makes the camera feel like CPU lag.
+  return flushPendingMouseMove(rt);
 }
 
 function handleRawMouseDelta(payload) {

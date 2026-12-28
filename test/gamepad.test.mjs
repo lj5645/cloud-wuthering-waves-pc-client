@@ -14,15 +14,23 @@ import {
   createZeroPs4State,
   createZeroXboxState,
   detectGamepadDeviceType,
+  describeGamepadDevice,
+  findGamepadIdentity,
+  formatGamepadIdForLog,
+  gamepadDeviceIdentityKey,
   isPlayStationGamepadId,
   isPs4GamepadId,
+  isPs5GamepadId,
+  isXboxGamepadId,
   listNormalizedGamepads,
   mapDpadButtonsMask,
   normalizeGamepad,
+  parseGamepadUsbIds,
   parseVibrationEffect,
   readPs4Buttons,
   readPs4NewState,
   readXboxNewState,
+  resolveGamepadPadTypeId,
   sameGamepadState,
 } from "../src/gamepad.mjs";
 
@@ -76,6 +84,73 @@ test("device-family detection and PS4 protocol gating follow official rules", ()
   assert.equal(detectGamepadDeviceType([makePad(), makePad({ id: ps4Id })]), "xbox");
   assert.equal(detectGamepadDeviceType([null, undefined]), null);
   assert.equal(detectGamepadDeviceType(null), null);
+});
+
+test("OS gamepad VID/PID identity is parsed and forwarded without family conversion", () => {
+  assert.deepEqual(
+    parseGamepadUsbIds("Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)"),
+    { vendorId: 0x045e, productId: 0x0b13 },
+  );
+  assert.deepEqual(
+    parseGamepadUsbIds("Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 05c4)"),
+    { vendorId: 0x054c, productId: 0x05c4 },
+  );
+  assert.deepEqual(parseGamepadUsbIds("054c-0ce6-DualSense Wireless Controller"), {
+    vendorId: 0x054c,
+    productId: 0x0ce6,
+  });
+  assert.deepEqual(parseGamepadUsbIds("0x054c:0x0ce6 DualSense"), {
+    vendorId: 0x054c,
+    productId: 0x0ce6,
+  });
+  assert.deepEqual(parseGamepadUsbIds("054c:05c4 Wireless Controller"), {
+    vendorId: 0x054c,
+    productId: 0x05c4,
+  });
+  assert.equal(parseGamepadUsbIds("Xbox Wireless Controller"), null);
+  assert.equal(parseGamepadUsbIds("Vendor: 0000 Product: 0000"), null);
+  assert.equal(parseGamepadUsbIds(""), null);
+  assert.equal(parseGamepadUsbIds(null), null);
+
+  const ps5Id = "Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)";
+  const ps5Identity = findGamepadIdentity([null, makePad(), makePad({ id: ps5Id })]);
+  assert.equal(ps5Identity.id, ps5Id);
+  assert.equal(ps5Identity.family, "ps");
+  assert.equal(ps5Identity.type, "ps");
+  assert.equal(ps5Identity.playStationModel, "ps5");
+  assert.equal(ps5Identity.vendorId, 1356);
+  assert.equal(ps5Identity.productId, 3302);
+  assert.equal(ps5Identity.fromOs, true);
+  assert.equal(isPs5GamepadId(ps5Id), true);
+  assert.equal(isPs5GamepadId("054c-05c4-Wireless Controller"), false);
+  assert.equal(isPs5GamepadId("054c-0df2-DualSense Edge Wireless Controller"), true);
+  assert.equal(isXboxGamepadId(makePad().id), true);
+  assert.equal(isXboxGamepadId(ps5Id), false);
+
+  // Real third-party OS IDs may not match Xbox/PS families; keep them intact
+  // while using the Xbox input fallback for protocol compatibility.
+  const thirdPartyId = "8BitDo Ultimate (STANDARD GAMEPAD Vendor: 2dc8 Product: 3106)";
+  const thirdParty = describeGamepadDevice(makePad({ id: thirdPartyId }));
+  assert.equal(thirdParty.family, "generic");
+  assert.equal(thirdParty.type, "xbox");
+  assert.equal(thirdParty.vendorId, 0x2dc8);
+  assert.equal(thirdParty.productId, 0x3106);
+  assert.equal(gamepadDeviceIdentityKey(findGamepadIdentity([makePad()])), gamepadDeviceIdentityKey(describeGamepadDevice(makePad())));
+  assert.notEqual(gamepadDeviceIdentityKey(ps5Identity), gamepadDeviceIdentityKey(describeGamepadDevice(makePad())));
+  assert.equal(gamepadDeviceIdentityKey(null), "");
+  assert.equal(findGamepadIdentity([null, undefined]), null);
+  assert.equal(findGamepadIdentity([{ ...makePad(), connected: false }]), null);
+
+  assert.equal(resolveGamepadPadTypeId(ps5Id, { ps4: true, ps5: true }), GAME_PAD_TYPE.PS4_DEVICE_ID);
+  assert.equal(resolveGamepadPadTypeId(ps5Id, { ps4: true, ps5: false }), GAME_PAD_TYPE.PS4_DEVICE_ID);
+  assert.equal(resolveGamepadPadTypeId(ps5Id, { ps4: false, ps5: true }), GAME_PAD_TYPE.XBOX_DEVICE_ID);
+  assert.equal(resolveGamepadPadTypeId(ps5Id, {}), GAME_PAD_TYPE.XBOX_DEVICE_ID);
+  assert.equal(
+    resolveGamepadPadTypeId("054c-05c4-Wireless Controller", { ps4: true, ps5: true }),
+    GAME_PAD_TYPE.PS4_DEVICE_ID,
+  );
+  assert.equal(formatGamepadIdForLog("  A\nB  "), "A B");
+  assert.equal(formatGamepadIdForLog("x".repeat(20), 10), "xxxxxxxxx…");
 });
 
 test("normalizeGamepad passes standard pads through and remaps legacy 15-button pads", () => {
