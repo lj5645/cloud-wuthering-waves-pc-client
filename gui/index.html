@@ -193,12 +193,10 @@
                 </select>
               </label>
               <label class="field field-wide">
-                <span>超清码率上限（实验）</span>
-                <select id="optBitrateLimit" title="官方超清上限为 10000 kbps；提高后云端可能忽略或拒绝，仅超清档生效；是否生效可查看日志中的 BitrateChange 与底栏实时带宽">
-                  <option value="official" selected>官方默认 · 10000 kbps（约 40MB/分钟）</option>
-                  <option value="15000">15000 kbps · 约 60MB/分钟（实验）</option>
-                  <option value="20000">20000 kbps · 约 80MB/分钟（实验）</option>
-                  <option value="30000">30000 kbps · 约 120MB/分钟（实验）</option>
+                <span>超清动态码率（实验）</span>
+                <select id="optBitrateRange" title="向云端申请 10000–100000 kbps 动态码率范围（首帧发送上限 100000 / 下限 10000），由云端按画面复杂度自动升降，仅超清档生效；若未生效或画面异常请切回官方默认">
+                  <option value="10000-100000" selected>动态 10000–100000 kbps（实验，按画面自动升降）</option>
+                  <option value="official">官方默认 5000–10000 kbps（约 40MB/分钟）</option>
                 </select>
               </label>
             </div>
@@ -259,7 +257,7 @@
               <div class="stage-quality-title">画质选择（官方 超清 / 均衡）</div>
               <button id="btnQualityGear1" class="stage-quality-option" type="button" data-quality-gear="1" aria-pressed="false">
                 <span class="stage-quality-option-label">超清</span>
-                <span id="qualityGear1Detail" class="stage-quality-option-detail">官方 SD 档 · 约 40MB/分钟 · 码率 5000–10000</span>
+                <span id="qualityGear1Detail" class="stage-quality-option-detail">实验动态码率 10000–100000 kbps · 官方默认约 40MB/分钟</span>
               </button>
               <button id="btnQualityGear2" class="stage-quality-option" type="button" data-quality-gear="2" aria-pressed="false">
                 <span class="stage-quality-option-label">均衡</span>

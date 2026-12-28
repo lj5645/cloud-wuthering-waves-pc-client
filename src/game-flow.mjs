@@ -24,7 +24,7 @@ import { buildBizData, buildLaunchParams } from "./protocol.mjs";
 import { measureSpeed, toRegionDelayBody } from "./speed.mjs";
 import { parseDispatchMsg, resolveGsIp, resolveGsPort } from "./welink-dispatch.mjs";
 import { sanitizeGsIpList } from "./reconnect-policy.mjs";
-import { normalizeBitrateLimit } from "./quality.mjs";
+import { normalizeBitrateRange } from "./quality.mjs";
 import { formatServerLabel } from "./server-label.mjs";
 import { createAbortError, isAbortError, uuidV7 } from "./util.mjs";
 
@@ -65,16 +65,20 @@ export function normalizeGameOptions(input = {}) {
     if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid bitrate: ${raw.bitrate}`);
     bitrate = Math.round(n);
   }
-  let bitrateLimit;
+  let bitrateRange;
   if (
-    raw.bitrateLimit !== undefined &&
-    raw.bitrateLimit !== null &&
-    raw.bitrateLimit !== "" &&
-    String(raw.bitrateLimit).toLowerCase() !== "official"
+    raw.bitrateRange !== undefined &&
+    raw.bitrateRange !== null &&
+    raw.bitrateRange !== ""
   ) {
-    bitrateLimit = normalizeBitrateLimit(raw.bitrateLimit);
-    if (bitrateLimit === null) {
-      throw new Error(`invalid bitrateLimit: ${raw.bitrateLimit}`);
+    const text =
+      typeof raw.bitrateRange === "string" ? raw.bitrateRange.trim().toLowerCase() : "";
+    const official = text === "official" || text === "auto" || text === "default";
+    if (!official) {
+      bitrateRange = normalizeBitrateRange(raw.bitrateRange);
+      if (bitrateRange === null) {
+        throw new Error(`invalid bitrateRange: ${JSON.stringify(raw.bitrateRange)}`);
+      }
     }
   }
   const payType = String(raw.payType ?? "auto").toLowerCase() || "auto";
@@ -108,7 +112,7 @@ export function normalizeGameOptions(input = {}) {
     codecType,
     bitrateGear,
     ...(bitrate !== undefined ? { bitrate } : {}),
-    ...(bitrateLimit !== undefined ? { bitrateLimit } : {}),
+    ...(bitrateRange !== undefined ? { bitrateRange } : {}),
     payType,
     regionModel,
     syncRegionModel,
@@ -374,8 +378,8 @@ export async function prepareGame(options = {}) {
   const launchBitRate =
     gameOptions.bitrate !== undefined
       ? gameOptions.bitrate
-      : gameOptions.bitrateGear === 1 && gameOptions.bitrateLimit !== undefined
-        ? gameOptions.bitrateLimit
+      : gameOptions.bitrateGear === 1 && gameOptions.bitrateRange !== undefined
+        ? gameOptions.bitrateRange.max
         : undefined;
   const launchParams = buildLaunchParams({
     width: gameOptions.width,

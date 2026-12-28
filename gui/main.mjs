@@ -20,10 +20,11 @@ import {
 } from "electron";
 import { EXPERIMENT_VERSION, H5, WELINK } from "../src/constants.mjs";
 import {
+  formatBitrateRange,
   getBitrateGearInfo,
   isKnownBitrateGear,
   normalizeBitrateGear,
-  normalizeBitrateLimit,
+  normalizeBitrateRange,
   normalizeFps,
 } from "../src/quality.mjs";
 import { CloudApiError, CloudSelectionError } from "../src/cloud.mjs";
@@ -396,7 +397,7 @@ function normalizeGameOptions(input) {
   const fps = normalizeFps(source.fps);
   const dpi = Math.max(1, Math.min(1000, Math.round(Number(source.dpi) || WELINK.launch.dpi)));
   const bitrateGear = normalizeBitrateGear(source.bitrateGear);
-  const bitrateLimit = normalizeBitrateLimit(source.bitrateLimit);
+  const bitrateRange = normalizeBitrateRange(source.bitrateRange);
   const payType = String(source.payType ?? "auto").slice(0, 24) || "auto";
   const regionModelRaw = source.regionModel;
   let regionModel = null;
@@ -421,7 +422,7 @@ function normalizeGameOptions(input) {
     fps,
     dpi,
     bitrateGear,
-    ...(bitrateLimit !== null ? { bitrateLimit } : {}),
+    ...(bitrateRange !== null ? { bitrateRange } : {}),
     payType,
     regionModel,
     syncRegionModel: source.syncRegionModel !== false,
@@ -1302,7 +1303,7 @@ function registerIpc() {
       const options = normalizeGameOptions(payload?.options);
       appendAppLog(
         "main",
-        `请求启动：${options.width}x${options.height}@${options.fps}fps bitrateGear=${options.bitrateGear} bitrateLimit=${options.bitrateLimit ?? "official"} payType=${options.payType} regionModel=${options.regionModel ?? "auto"} superResolution=${options.superResolution ? 1 : 0}`,
+        `请求启动：${options.width}x${options.height}@${options.fps}fps bitrateGear=${options.bitrateGear} bitrateRange=${formatBitrateRange(options.bitrateRange) ?? "official"} payType=${options.payType} regionModel=${options.regionModel ?? "auto"} superResolution=${options.superResolution ? 1 : 0}`,
       );
       const session = requireSession();
       const prepared = await prepareGame({
@@ -1317,7 +1318,7 @@ function registerIpc() {
         "main",
         `云端启动参数已生成：分辨率 ${launchParams.resolution ?? "?"}，bitRate=${launchParams.bitRate ?? "?"}，` +
           `fps=${launchParams.fps ?? "?"}，codecType=${launchParams.codecType ?? "?"}，` +
-          `version=${launchParams.version ?? "?"}，bitrateGear=${options.bitrateGear}，bitrateLimit=${options.bitrateLimit ?? "official"}`,
+          `version=${launchParams.version ?? "?"}，bitrateGear=${options.bitrateGear}，bitrateRange=${formatBitrateRange(options.bitrateRange) ?? "official"}`,
       );
       const started = await startAndWait({
         prepared,

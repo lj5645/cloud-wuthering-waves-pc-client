@@ -188,9 +188,21 @@ test("normalizeGameOptions applies defaults and validates ranges", () => {
   assert.equal(normalizeGameOptions({ regionModel: "" }).regionModel, null);
   assert.equal(normalizeGameOptions({ regionModel: null }).regionModel, null);
   assert.equal(normalizeGameOptions({ bitrate: "" }).bitrate, undefined);
-  assert.equal(normalizeGameOptions({ bitrateLimit: "15000" }).bitrateLimit, 15000);
-  assert.equal(normalizeGameOptions({ bitrateLimit: "official" }).bitrateLimit, undefined);
-  assert.equal(normalizeGameOptions({ bitrateLimit: "" }).bitrateLimit, undefined);
+  assert.deepEqual(normalizeGameOptions({ bitrateRange: "10000-100000" }).bitrateRange, {
+    min: 10000,
+    max: 100000,
+  });
+  assert.deepEqual(
+    normalizeGameOptions({ bitrateRange: { min: "10000", max: "100000" } }).bitrateRange,
+    { min: 10000, max: 100000 },
+  );
+  assert.deepEqual(normalizeGameOptions({ bitrateRange: "dynamic" }).bitrateRange, {
+    min: 10000,
+    max: 100000,
+  });
+  assert.equal(normalizeGameOptions({ bitrateRange: "official" }).bitrateRange, undefined);
+  assert.equal(normalizeGameOptions({ bitrateRange: "auto" }).bitrateRange, undefined);
+  assert.equal(normalizeGameOptions({ bitrateRange: "" }).bitrateRange, undefined);
 
   const invalid = [
     [{ width: 100 }, /invalid width/],
@@ -207,9 +219,11 @@ test("normalizeGameOptions applies defaults and validates ranges", () => {
     [{ bitrateGear: 3 }, /invalid bitrateGear/],
     [{ bitrate: -1 }, /invalid bitrate/],
     [{ bitrate: "abc" }, /invalid bitrate/],
-    [{ bitrateLimit: 500 }, /invalid bitrateLimit/],
-    [{ bitrateLimit: 50001 }, /invalid bitrateLimit/],
-    [{ bitrateLimit: "abc" }, /invalid bitrateLimit/],
+    [{ bitrateRange: { min: 500, max: 100000 } }, /invalid bitrateRange/],
+    [{ bitrateRange: { min: 10000, max: 100001 } }, /invalid bitrateRange/],
+    [{ bitrateRange: { min: 100000, max: 10000 } }, /invalid bitrateRange/],
+    [{ bitrateRange: "10000-10000" }, /invalid bitrateRange/],
+    [{ bitrateRange: "abc" }, /invalid bitrateRange/],
     [{ payType: "gold" }, /unknown payType/],
     [{ regionModel: 3 }, /invalid regionModel/],
     [{ queuePollMs: 50 }, /invalid queuePollMs/],
@@ -758,19 +772,25 @@ test("startAndWait surfaces missing GS port and missing resolved IP", async () =
   );
 });
 
-test("experimental bitrateLimit overrides launch bitRate only for 超清", async () => {
+test("experimental bitrateRange sets launch bitRate to max only for 超清", async () => {
+  const bitrateRange = { min: 10000, max: 100000 };
   const superHd = await prepareForStart({
-    options: { bitrateGear: 1, bitrateLimit: 15000 },
+    options: { bitrateGear: 1, bitrateRange },
   });
-  assert.equal(superHd.prepared.options.bitrateLimit, 15000);
-  assert.equal(superHd.prepared.launchParams.bitRate, 15000);
-  assert.equal(superHd.prepared.resourceData.wlResourceData.bitRate, 15000);
+  assert.deepEqual(superHd.prepared.options.bitrateRange, bitrateRange);
+  assert.equal(superHd.prepared.launchParams.bitRate, 100000);
+  assert.equal(superHd.prepared.resourceData.wlResourceData.bitRate, 100000);
   assert.equal(superHd.calls.startGame.length, 0);
 
   const balanced = await prepareForStart({
-    options: { bitrateGear: 2, bitrateLimit: 15000 },
+    options: { bitrateGear: 2, bitrateRange },
   });
   assert.equal(balanced.prepared.launchParams.bitRate, 8000);
+
+  const explicit = await prepareForStart({
+    options: { bitrateGear: 1, bitrate: 25000, bitrateRange },
+  });
+  assert.equal(explicit.prepared.launchParams.bitRate, 25000);
 });
 
 test("publicStartSummary exposes only settings, wallet, regions and a server label", async () => {

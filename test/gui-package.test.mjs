@@ -847,15 +847,11 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.doesNotMatch(html, /30 ?帧|帧率选择/);
   assert.match(
     html,
-    /<div class="settings-grid">\s*<label class="field">\s*<span>分辨率<\/span>\s*<select id="optResolution">[\s\S]*?<\/label>\s*<label class="field">\s*<span>画质<\/span>\s*<select id="optBitrateGear"[^>]*>[\s\S]*?<option value="1" selected>超清 · 约 40MB\/分钟<\/option>[\s\S]*?<option value="2">均衡 · 约 24MB\/分钟<\/option>[\s\S]*?<\/select>\s*<\/label>\s*<label class="field field-wide">\s*<span>超清码率上限（实验）<\/span>\s*<select id="optBitrateLimit"[^>]*>[\s\S]*?<option value="official" selected>官方默认 · 10000 kbps（约 40MB\/分钟）<\/option>[\s\S]*?<option value="15000">15000 kbps · 约 60MB\/分钟（实验）<\/option>[\s\S]*?<\/select>\s*<\/label>\s*<\/div>/,
+    /<div class="settings-grid">\s*<label class="field">\s*<span>分辨率<\/span>\s*<select id="optResolution">[\s\S]*?<\/label>\s*<label class="field">\s*<span>画质<\/span>\s*<select id="optBitrateGear"[^>]*>[\s\S]*?<option value="1" selected>超清 · 约 40MB\/分钟<\/option>[\s\S]*?<option value="2">均衡 · 约 24MB\/分钟<\/option>[\s\S]*?<\/select>\s*<\/label>\s*<label class="field field-wide">\s*<span>超清动态码率（实验）<\/span>\s*<select id="optBitrateRange"[^>]*>[\s\S]*?<option value="10000-100000" selected>动态 10000–100000 kbps（实验，按画面自动升降）<\/option>[\s\S]*?<\/select>\s*<\/label>\s*<\/div>/,
   );
   assert.match(
     html,
-    /<option value="20000">20000 kbps · 约 80MB\/分钟（实验）<\/option>/,
-  );
-  assert.match(
-    html,
-    /<option value="30000">30000 kbps · 约 120MB\/分钟（实验）<\/option>/,
+    /<option value="official">官方默认 5000–10000 kbps（约 40MB\/分钟）<\/option>/,
   );
   assert.match(
     css,
@@ -892,7 +888,10 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.match(toolbarHtml, /<div id="stageQuality" class="stage-quality" hidden>/);
   assert.match(toolbarHtml, /id="btnQualityToggle"[^>]*aria-expanded="false"/);
   assert.match(toolbarHtml, /id="stageQualityPanel"[^>]*hidden>/);
-  assert.match(toolbarHtml, /id="btnQualityGear1"[^>]*data-quality-gear="1"[\s\S]*?超清[\s\S]*?40MB\/分钟/);
+  assert.match(
+    toolbarHtml,
+    /id="btnQualityGear1"[^>]*data-quality-gear="1"[\s\S]*?超清[\s\S]*?动态码率 10000–100000 kbps[\s\S]*?40MB\/分钟/,
+  );
   assert.match(toolbarHtml, /id="btnQualityGear2"[^>]*data-quality-gear="2"[\s\S]*?均衡[\s\S]*?24MB\/分钟/);
   assert.doesNotMatch(toolbarHtml, /id="stageFps"|id="btnFpsToggle"|id="stageFpsPanel"|id="btnFps30"|id="btnFps60"|帧率选择/);
   assert.match(toolbarHtml, /Win\+Shift/);
@@ -927,12 +926,13 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   for (const name of [
     "SETTINGS_SCHEMA_VERSION",
     "buildQualitySwitchPackets",
+    "formatBitrateRange",
     "getBitrateGearInfo",
     "getBitrateGearRangeInfo",
     "isKnownBitrateGear",
     "migrateLegacyBitrateGear",
     "normalizeBitrateGear",
-    "normalizeBitrateLimit",
+    "normalizeBitrateRange",
     "normalizeFps",
   ]) {
     assert.match(rendererImports, new RegExp(`\\b${name}\\b`), `renderer missing ${name}`);
@@ -941,7 +941,7 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.match(rendererImports, /from "\.\.\/src\/quality\.mjs"/);
   assert.match(
     main,
-    /import\s*\{[\s\S]*?getBitrateGearInfo,[\s\S]*?isKnownBitrateGear,[\s\S]*?normalizeBitrateGear,[\s\S]*?normalizeBitrateLimit,[\s\S]*?normalizeFps,[\s\S]*?\} from "\.\.\/src\/quality\.mjs"/,
+    /import\s*\{[\s\S]*?formatBitrateRange,[\s\S]*?getBitrateGearInfo,[\s\S]*?isKnownBitrateGear,[\s\S]*?normalizeBitrateGear,[\s\S]*?normalizeBitrateRange,[\s\S]*?normalizeFps,[\s\S]*?\} from "\.\.\/src\/quality\.mjs"/,
   );
   assert.doesNotMatch(main, /\bgetFpsInfo\b|\bisKnownFps\b|reportGameFps|game:report-fps/);
   assert.doesNotMatch(preload, /reportGameFps|game:report-fps/);
@@ -958,10 +958,10 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.doesNotMatch(saveSettings, /payType|regionModel|syncRegionModel/);
   assert.match(readSettings, /fps: WELINK\.launch\.fps/);
   assert.match(readSettings, /bitrateGear: normalizeBitrateGear\(ui\.optBitrateGear\.value\)/);
-  assert.match(saveSettings, /bitrateLimit: normalizeBitrateLimit\(ui\.optBitrateLimit\?\.value\) \?\? "official"/);
-  assert.match(readSettings, /const bitrateLimit = normalizeBitrateLimit\(ui\.optBitrateLimit\?\.value\);/);
-  assert.match(readSettings, /\.\.\.\(bitrateLimit !== null \? \{ bitrateLimit \} : \{\}\)/);
-  assert.match(loadSettings, /raw\.bitrateLimit !== undefined && ui\.optBitrateLimit/);
+  assert.match(saveSettings, /bitrateRange: formatBitrateRange\(ui\.optBitrateRange\?\.value\) \?\? "official"/);
+  assert.match(readSettings, /const bitrateRange = normalizeBitrateRange\(ui\.optBitrateRange\?\.value\);/);
+  assert.match(readSettings, /\.\.\.\(bitrateRange !== null \? \{ bitrateRange \} : \{\}\)/);
+  assert.match(loadSettings, /raw\.bitrateRange !== undefined && ui\.optBitrateRange/);
   assert.match(readSettings, /payType: "auto"/);
   assert.doesNotMatch(readSettings, /regionModel|syncRegionModel/);
   assert.match(renderer, /const migratedGear = migrateLegacyBitrateGear\(raw\);/);
@@ -1031,13 +1031,13 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   );
   assert.match(firstFrame, /const fps = normalizeFps\(rt\.options\?\.fps \?\? state\.currentOptions\?\.fps\);/);
   assert.match(firstFrame, /const gear = getBitrateGearRange\(rt\);/);
-  assert.match(renderer, /function getBitrateLimitOption\(rt\)/);
+  assert.match(renderer, /function getBitrateRangeOption\(rt\)/);
   assert.match(renderer, /function getBitrateGearRange\(rt, gearValue\)/);
   assert.match(
     renderer,
-    /getBitrateGearRangeInfo\([\s\S]*?\{ bitrateLimit: getBitrateLimitOption\(rt\) \}/,
+    /getBitrateGearRangeInfo\([\s\S]*?\{ bitrateRange: getBitrateRangeOption\(rt\) \}/,
   );
-  assert.match(firstFrame, /实验覆盖，官方上限/);
+  assert.match(firstFrame, /实验动态码率/);
   assert.match(firstFrame, /packets\.push\(\{ name: "ResetVideoBitrate", bytes: buildResetVideoBitrateCmdBytes\(gear\.upperLimit\) \}\);/);
   assert.match(firstFrame, /packets\.push\(\{ name: "autoBitrateAdjust", bytes: buildAutoBitrateAdjustCmdBytes\(gear\.lowerLimit\) \}\);/);
   assert.match(firstFrame, /packets\.push\(\{ name: "SetFps", bytes: buildSetFpsCmdBytes\(fps\) \}\);/);
@@ -1083,8 +1083,9 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.match(applyQuality, /if \(!rt\.dc \|\| rt\.dc\.readyState !== "open"\)/);
   assert.match(applyQuality, /if \(!rt\.videoPlaying \|\| !rt\.firstFrameSettingsSent\)/);
   assert.match(applyQuality, /const sameGear = next\.gear === previous\.gear;/);
-  assert.match(applyQuality, /const next = getBitrateGearRangeInfo\(gear, \{ bitrateLimit \}\);/);
-  assert.match(applyQuality, /packets = buildQualitySwitchPackets\(next\.gear, \{ bitrateLimit \}\);/);
+  assert.match(applyQuality, /const bitrateRange = getBitrateRangeOption\(rt\);/);
+  assert.match(applyQuality, /const next = getBitrateGearRangeInfo\(gear, \{ bitrateRange \}\);/);
+  assert.match(applyQuality, /packets = buildQualitySwitchPackets\(next\.gear, \{ bitrateRange \}\);/);
   assert.match(applyQuality, /for \(const packet of packets\)\s*\{[\s\S]*?sendDcBytes\(rt, packet\.bytes\)/);
   assert.match(applyQuality, /已按官方流程重新下发当前画质/);
   assert.match(applyQuality, /rt\.options\.bitrateGear = next\.gear;/);
@@ -1107,8 +1108,9 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
     renderer.indexOf("function cleanupStageUi"),
   );
   assert.match(updateQuality, /if \(!isLiveControlAvailable\(rt\)\)/);
-  assert.match(updateQuality, /const bitrateLimit = rt\.options\?\.bitrateLimit \?\? state\.currentOptions\?\.bitrateLimit;/);
+  assert.match(updateQuality, /const bitrateRange = rt\.options\?\.bitrateRange \?\? state\.currentOptions\?\.bitrateRange;/);
   assert.match(updateQuality, /getBitrateGearRangeInfo\(/);
+  assert.match(updateQuality, /superHdRange\.customRange/);
   assert.match(updateQuality, /ui\.qualityGear1Detail\.textContent/);
   assert.match(updateQuality, /const locked = isRelativeMouseMode\(rt\);/);
   assert.match(updateQuality, /ui\.stageQuality\.classList\.toggle\("mouse-locked", locked\);/);
@@ -1187,7 +1189,7 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
     "btnQualityGear1",
     "btnQualityGear2",
     "qualityGear1Detail",
-    "optBitrateLimit",
+    "optBitrateRange",
   ]) {
     assert.match(uiReady, new RegExp(`ui\\.${id}\\b`), `uiReady missing ${id}`);
   }
@@ -1203,8 +1205,8 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.match(reportHandler, /sendWindowEvent\(launcherWindow, "window:event", \{ type: "game-quality", bitrateGear: gear \}\);/);
   assert.match(reportHandler, /appendAppLog\("game",[\s\S]*?info\.label/);
   assert.match(main, /normalizeGameOptions[\s\S]*?const bitrateGear = normalizeBitrateGear\(source\.bitrateGear\);/);
-  assert.match(main, /normalizeGameOptions[\s\S]*?const bitrateLimit = normalizeBitrateLimit\(source\.bitrateLimit\);/);
-  assert.match(main, /bitrateLimit=\$\{options\.bitrateLimit \?\? "official"\}/);
+  assert.match(main, /normalizeGameOptions[\s\S]*?const bitrateRange = normalizeBitrateRange\(source\.bitrateRange\);/);
+  assert.match(main, /bitrateRange=\$\{formatBitrateRange\(options\.bitrateRange\) \?\? "official"\}/);
   assert.match(main, /normalizeGameOptions[\s\S]*?const fps = normalizeFps\(source\.fps\);/);
   assert.match(main, /normalizeGameOptions[\s\S]*?regionModel = parsedRegionModel;/);
   assert.match(main, /云端启动参数已生成：[\s\S]*?launchParams\.bitRate[\s\S]*?launchParams\.fps[\s\S]*?bitrateGear=\$\{options\.bitrateGear\}/);
@@ -1360,7 +1362,7 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
   assert.match(saveSettings, /superResolution: normalizeSuperResolutionEnabled\(ui\.optSuperResolution\.checked\)/);
   assert.match(readSettings, /superResolution: normalizeSuperResolutionEnabled\(ui\.optSuperResolution\.checked\)/);
   assert.match(renderer, /if \(typeof raw\.superResolution === "boolean"\)\s*\{\s*ui\.optSuperResolution\.checked = normalizeSuperResolutionEnabled\(raw\.superResolution\);\s*\}/);
-  assert.match(renderer, /ui\.optResolution,\s*ui\.optBitrateGear,\s*ui\.optBitrateLimit,\s*ui\.optSuperResolution\]\.filter\(Boolean\)/);
+  assert.match(renderer, /ui\.optResolution,\s*ui\.optBitrateGear,\s*ui\.optBitrateRange,\s*ui\.optSuperResolution\]\.filter\(Boolean\)/);
 
   // Support detection is local WebGL2 only and logs just booleans.
   assert.match(renderer, /function detectWebGl2Support\(\)/);

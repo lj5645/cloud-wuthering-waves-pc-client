@@ -61,39 +61,69 @@ export function getBitrateGearInfo(value) {
   };
 }
 
-// Optional experimental upper-limit override for the 超清 (gear 1) tier. The
-// official page hardcodes 10000/5000, but the launch parameter and
-// ResetVideoBitrate command accept a positive integer; whether the cloud
-// honors values above 10000 is unverified, so this is opt-in only.
-export const BITRATE_LIMIT_MIN = 1000;
-export const BITRATE_LIMIT_MAX = 50000;
-export const BITRATE_LIMIT_OPTIONS = [15000, 20000, 30000];
+// Optional experimental dynamic bitrate range for the 超清 (gear 1) tier.
+// The official page hardcodes 5000-10000, but the cloud SDK's
+// setBitrateRange(lower, upper) accepts a custom range. We request a high
+// upper bound (100000) with a 10000 floor so the cloud can raise bitrate
+// during gameplay and lower it in static scenes. Whether the cloud honors
+// values above 10000 is unverified, so the official range stays selectable.
+export const BITRATE_RANGE_MIN = 1000;
+export const BITRATE_RANGE_MAX = 100000;
+export const DYNAMIC_BITRATE_RANGE = Object.freeze({ min: 10000, max: 100000 });
 
-export function normalizeBitrateLimit(value) {
-  if (value === null || value === undefined || value === "") return null;
-  const text = String(value).trim().toLowerCase();
-  if (!text || text === "official" || text === "auto" || text === "default") return null;
+function toRangeNumber(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? Math.round(value) : null;
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text) return null;
   const n = Number(text);
-  if (!Number.isFinite(n)) return null;
-  const rounded = Math.round(n);
-  if (rounded < BITRATE_LIMIT_MIN || rounded > BITRATE_LIMIT_MAX) return null;
-  return rounded;
+  return Number.isFinite(n) ? Math.round(n) : null;
 }
 
-export function getBitrateGearRangeInfo(value, { bitrateLimit } = {}) {
+export function normalizeBitrateRange(value) {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "string") {
+    const text = value.trim().toLowerCase();
+    if (!text || text === "official" || text === "auto" || text === "default") return null;
+    if (text === "dynamic") return { ...DYNAMIC_BITRATE_RANGE };
+    const match = text.match(/^([+-]?\d+(?:\.\d+)?)\s*[-–~]\s*([+-]?\d+(?:\.\d+)?)$/);
+    if (!match) return null;
+    const min = toRangeNumber(match[1]);
+    const max = toRangeNumber(match[2]);
+    if (min === null || max === null) return null;
+    if (min < BITRATE_RANGE_MIN || max > BITRATE_RANGE_MAX || max <= min) return null;
+    return { min, max };
+  }
+  if (typeof value === "object") {
+    const min = toRangeNumber(value.min);
+    const max = toRangeNumber(value.max);
+    if (min === null || max === null) return null;
+    if (min < BITRATE_RANGE_MIN || max > BITRATE_RANGE_MAX || max <= min) return null;
+    return { min, max };
+  }
+  return null;
+}
+
+export function formatBitrateRange(value) {
+  const range = normalizeBitrateRange(value);
+  return range ? `${range.min}-${range.max}` : null;
+}
+
+export function getBitrateGearRangeInfo(value, { bitrateRange } = {}) {
   const info = getBitrateGearInfo(value);
-  const override = info.gear === 1 ? normalizeBitrateLimit(bitrateLimit) : null;
-  if (override === null || override <= info.upperLimit) {
-    return { ...info, customUpperLimit: null };
+  const range = info.gear === 1 ? normalizeBitrateRange(bitrateRange) : null;
+  if (!range || (range.min === info.lowerLimit && range.max === info.upperLimit)) {
+    return { ...info, customRange: null };
   }
   const scaledMBPerMinute = Math.round(
-    (info.estimatedMBPerMinute * override) / info.upperLimit,
+    (info.estimatedMBPerMinute * range.max) / info.upperLimit,
   );
   return {
     ...info,
-    upperLimit: override,
+    lowerLimit: range.min,
+    upperLimit: range.max,
     estimatedMBPerMinute: Math.max(info.estimatedMBPerMinute, scaledMBPerMinute),
-    customUpperLimit: override,
+    customRange: range,
   };
 }
 
