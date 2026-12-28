@@ -1133,9 +1133,7 @@ function updateNetworkSpeedUi(rt) {
   }
   ui.stageNetSpeed.hidden = false;
   ui.stageNetSpeed.title = "实际接收带宽（含音频与协议开销，扣除 FEC 冗余）";
-  ui.stageNetSpeed.textContent =
-    `带宽：${formatNetworkSpeed(rt.netSpeedBytesPerSecond)} · ` +
-    `${formatNetworkSpeedMbps(rt.netSpeedBytesPerSecond)}`;
+  ui.stageNetSpeed.textContent = `带宽：${formatNetworkSpeed(rt.netSpeedBytesPerSecond)}`;
 }
 
 // Poll live received bytes once per second, matching the official SDK's

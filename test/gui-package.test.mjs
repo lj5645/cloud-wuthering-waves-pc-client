@@ -338,7 +338,7 @@ test("renderer follows the official LocalIm/ChannelType handshake and sends inpu
   assert.ok(netSpeedIndex > toolbarStart, "bandwidth display must live in the bottom toolbar");
   assert.match(
     html,
-    /<span id="stageStatus" class="stage-status"><\/span>\s*<span id="stageNetSpeed" class="stage-net-speed" hidden>带宽：-- MB\/s · -- Mbps<\/span>/,
+    /<span id="stageStatus" class="stage-status"><\/span>\s*<span id="stageNetSpeed" class="stage-net-speed" hidden>带宽：-- MB\/s<\/span>/,
   );
   assert.doesNotMatch(html, /id="inputHint"|input-hint/);
   assert.doesNotMatch(renderer, /inputHint|input-hint/);
@@ -1513,8 +1513,8 @@ test("bottom-right status is region-only and live bandwidth comes from WebRTC in
     renderer.indexOf("function updateNetworkSpeedUi"),
     renderer.indexOf("function startNetworkSpeedMonitor"),
   );
-  assert.match(uiFn, /带宽：\$\{formatNetworkSpeed\(rt\.netSpeedBytesPerSecond\)\} · /);
-  assert.match(uiFn, /formatNetworkSpeedMbps\(rt\.netSpeedBytesPerSecond\)/);
+  assert.match(uiFn, /带宽：\$\{formatNetworkSpeed\(rt\.netSpeedBytesPerSecond\)\}/);
+  assert.doesNotMatch(uiFn, /formatNetworkSpeedMbps/);
 
   assert.match(renderer, /const serverRegion =\s*startResult\.serverRegion \|\| startResult\.primaryRegion \|\| "";/);
   assert.match(renderer, /const serverRegionLabel = formatServerRegion\(\{ region: serverRegion \}\);/);
@@ -1530,6 +1530,7 @@ test("bottom-right status is region-only and live bandwidth comes from WebRTC in
 
   assert.match(main, /const serverRegion = activeGameSession\.summary\?\.primaryRegion \|\| "";/);
   assert.match(main, /serverLabel,\s*serverRegion,/);
-  assert.match(html, /id="stageNetSpeed"[^>]*>带宽：-- MB\/s · -- Mbps</);
+  assert.match(html, /id="stageNetSpeed"[^>]*>带宽：-- MB\/s</);
+  assert.doesNotMatch(html, /id="stageNetSpeed"[^>]*>[^<]*Mbps/);
   assert.match(css, /\.stage-net-speed\s*\{[\s\S]*?font-variant-numeric:\s*tabular-nums;[\s\S]*?white-space:\s*nowrap;/);
 });

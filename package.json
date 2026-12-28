@@ -1,6 +1,6 @@
 {
   "name": "cloud-wuthering-waves-pc-client",
-  "version": "0.3.28",
+  "version": "0.3.29",
   "private": true,
   "description": "Cloud Wuthering Waves PC Client（云·鸣潮PC客户端）：H5 手机号登录、云游戏启动，以及浏览器原生 WebRTC 直连游戏流（键鼠输入）",
   "type": "module",
