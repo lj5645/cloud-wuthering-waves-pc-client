@@ -61,10 +61,46 @@ export function getBitrateGearInfo(value) {
   };
 }
 
+// Optional experimental upper-limit override for the 超清 (gear 1) tier. The
+// official page hardcodes 10000/5000, but the launch parameter and
+// ResetVideoBitrate command accept a positive integer; whether the cloud
+// honors values above 10000 is unverified, so this is opt-in only.
+export const BITRATE_LIMIT_MIN = 1000;
+export const BITRATE_LIMIT_MAX = 50000;
+export const BITRATE_LIMIT_OPTIONS = [15000, 20000, 30000];
+
+export function normalizeBitrateLimit(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const text = String(value).trim().toLowerCase();
+  if (!text || text === "official" || text === "auto" || text === "default") return null;
+  const n = Number(text);
+  if (!Number.isFinite(n)) return null;
+  const rounded = Math.round(n);
+  if (rounded < BITRATE_LIMIT_MIN || rounded > BITRATE_LIMIT_MAX) return null;
+  return rounded;
+}
+
+export function getBitrateGearRangeInfo(value, { bitrateLimit } = {}) {
+  const info = getBitrateGearInfo(value);
+  const override = info.gear === 1 ? normalizeBitrateLimit(bitrateLimit) : null;
+  if (override === null || override <= info.upperLimit) {
+    return { ...info, customUpperLimit: null };
+  }
+  const scaledMBPerMinute = Math.round(
+    (info.estimatedMBPerMinute * override) / info.upperLimit,
+  );
+  return {
+    ...info,
+    upperLimit: override,
+    estimatedMBPerMinute: Math.max(info.estimatedMBPerMinute, scaledMBPerMinute),
+    customUpperLimit: override,
+  };
+}
+
 // Official setBitrateRange order for both 1<->2 switches:
 // ResetVideoBitrate(new upper), then autoBitrateAdjust(new lower).
-export function buildQualitySwitchPackets(value) {
-  const info = getBitrateGearInfo(value);
+export function buildQualitySwitchPackets(value, options = {}) {
+  const info = getBitrateGearRangeInfo(value, options);
   return [
     {
       name: "ResetVideoBitrate",

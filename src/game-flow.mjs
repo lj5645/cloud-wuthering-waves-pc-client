@@ -24,6 +24,7 @@ import { buildBizData, buildLaunchParams } from "./protocol.mjs";
 import { measureSpeed, toRegionDelayBody } from "./speed.mjs";
 import { parseDispatchMsg, resolveGsIp, resolveGsPort } from "./welink-dispatch.mjs";
 import { sanitizeGsIpList } from "./reconnect-policy.mjs";
+import { normalizeBitrateLimit } from "./quality.mjs";
 import { formatServerLabel } from "./server-label.mjs";
 import { createAbortError, isAbortError, uuidV7 } from "./util.mjs";
 
@@ -64,6 +65,18 @@ export function normalizeGameOptions(input = {}) {
     if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid bitrate: ${raw.bitrate}`);
     bitrate = Math.round(n);
   }
+  let bitrateLimit;
+  if (
+    raw.bitrateLimit !== undefined &&
+    raw.bitrateLimit !== null &&
+    raw.bitrateLimit !== "" &&
+    String(raw.bitrateLimit).toLowerCase() !== "official"
+  ) {
+    bitrateLimit = normalizeBitrateLimit(raw.bitrateLimit);
+    if (bitrateLimit === null) {
+      throw new Error(`invalid bitrateLimit: ${raw.bitrateLimit}`);
+    }
+  }
   const payType = String(raw.payType ?? "auto").toLowerCase() || "auto";
   if (!PAY_TYPE_OVERRIDES.includes(payType)) {
     throw new Error(`unknown payType: ${raw.payType} (expected ${PAY_TYPE_OVERRIDES.join("|")})`);
@@ -95,6 +108,7 @@ export function normalizeGameOptions(input = {}) {
     codecType,
     bitrateGear,
     ...(bitrate !== undefined ? { bitrate } : {}),
+    ...(bitrateLimit !== undefined ? { bitrateLimit } : {}),
     payType,
     regionModel,
     syncRegionModel,
@@ -357,13 +371,19 @@ export async function prepareGame(options = {}) {
     .join("；");
   if (regionDetail) log(`[score] 区服延迟排序：${regionDetail}`);
 
+  const launchBitRate =
+    gameOptions.bitrate !== undefined
+      ? gameOptions.bitrate
+      : gameOptions.bitrateGear === 1 && gameOptions.bitrateLimit !== undefined
+        ? gameOptions.bitrateLimit
+        : undefined;
   const launchParams = buildLaunchParams({
     width: gameOptions.width,
     height: gameOptions.height,
     fps: gameOptions.fps,
     dpi: gameOptions.dpi,
     bitRateGear: gameOptions.bitrateGear,
-    ...(gameOptions.bitrate !== undefined ? { bitRate: gameOptions.bitrate } : {}),
+    ...(launchBitRate !== undefined ? { bitRate: launchBitRate } : {}),
     codecType: gameOptions.codecType,
   });
   const bizData = buildBizData({ ua, pingResults: speed.nodeResult });

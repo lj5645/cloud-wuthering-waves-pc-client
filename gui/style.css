@@ -1735,6 +1735,10 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
   gap: 0 12px;
 }
 
+#launcherPanel .settings-grid .field-wide {
+  grid-column: 1 / -1;
+}
+
 #launcherPanel .wallet-card {
   align-self: start;
 }

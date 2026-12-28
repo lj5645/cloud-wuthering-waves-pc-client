@@ -7,9 +7,11 @@ import {
   SETTINGS_SCHEMA_VERSION,
   buildQualitySwitchPackets,
   getBitrateGearInfo,
+  getBitrateGearRangeInfo,
   isKnownBitrateGear,
   migrateLegacyBitrateGear,
   normalizeBitrateGear,
+  normalizeBitrateLimit,
   normalizeFps,
 } from "../src/quality.mjs";
 import {
@@ -179,6 +181,7 @@ const ui = {
   btnLogout: $("btnLogout"),
   optResolution: $("optResolution"),
   optBitrateGear: $("optBitrateGear"),
+  optBitrateLimit: $("optBitrateLimit"),
   optSuperResolution: $("optSuperResolution"),
   btnStart: $("btnStart"),
   launcherStartProgress: $("launcherStartProgress"),
@@ -209,6 +212,7 @@ const ui = {
   stageQualityPanel: $("stageQualityPanel"),
   btnQualityGear1: $("btnQualityGear1"),
   btnQualityGear2: $("btnQualityGear2"),
+  qualityGear1Detail: $("qualityGear1Detail"),
   stageSuperResSection: $("stageSuperResSection"),
   btnSuperRes: $("btnSuperRes"),
   superResLabel: $("superResLabel"),
@@ -373,6 +377,15 @@ function loadSettings() {
         ui.optBitrateGear.value = value;
       }
     }
+    if (raw.bitrateLimit !== undefined && ui.optBitrateLimit) {
+      const value =
+        raw.bitrateLimit === "official"
+          ? "official"
+          : String(normalizeBitrateLimit(raw.bitrateLimit) ?? "official");
+      if (Array.from(ui.optBitrateLimit.options).some((o) => o.value === value)) {
+        ui.optBitrateLimit.value = value;
+      }
+    }
     if (typeof raw.superResolution === "boolean") {
       ui.optSuperResolution.checked = normalizeSuperResolutionEnabled(raw.superResolution);
     }
@@ -397,6 +410,7 @@ function saveSettings() {
         resolution: ui.optResolution.value,
         fps: WELINK.launch.fps,
         bitrateGear: normalizeBitrateGear(ui.optBitrateGear.value),
+        bitrateLimit: normalizeBitrateLimit(ui.optBitrateLimit?.value) ?? "official",
         superResolution: normalizeSuperResolutionEnabled(ui.optSuperResolution.checked),
       }),
     );
@@ -410,11 +424,13 @@ function saveSettings() {
 
 function readSettings() {
   const [width, height] = ui.optResolution.value.split("x").map((n) => Number(n));
+  const bitrateLimit = normalizeBitrateLimit(ui.optBitrateLimit?.value);
   return {
     width,
     height,
     fps: WELINK.launch.fps,
     bitrateGear: normalizeBitrateGear(ui.optBitrateGear.value),
+    ...(bitrateLimit !== null ? { bitrateLimit } : {}),
     payType: "auto",
     superResolution: normalizeSuperResolutionEnabled(ui.optSuperResolution.checked),
   };
@@ -478,7 +494,7 @@ function updateFullscreenUi() {
 }
 
 function settingsControls() {
-  return [ui.optResolution, ui.optBitrateGear, ui.optSuperResolution].filter(Boolean);
+  return [ui.optResolution, ui.optBitrateGear, ui.optBitrateLimit, ui.optSuperResolution].filter(Boolean);
 }
 
 function updateStartButton() {
@@ -1545,17 +1561,26 @@ function updateQualityUi(rt, { closePanel = false } = {}) {
     closeQualityPanel();
     return;
   }
-  const info = getBitrateGearInfo(
+  const bitrateLimit = rt.options?.bitrateLimit ?? state.currentOptions?.bitrateLimit;
+  const info = getBitrateGearRangeInfo(
     rt.options?.bitrateGear ?? state.currentOptions?.bitrateGear,
+    { bitrateLimit },
   );
   const locked = isRelativeMouseMode(rt);
   ui.stageQuality.hidden = false;
   ui.stageQuality.classList.toggle("mouse-locked", locked);
   if (ui.btnQualityToggle) {
-    ui.btnQualityToggle.textContent = `画质：${info.label} ▾`;
+    const experimental = info.customUpperLimit ? "（实验）" : "";
+    ui.btnQualityToggle.textContent = `画质：${info.label}${experimental} ▾`;
     ui.btnQualityToggle.title =
-      `当前画质：${info.label}（约 ${info.estimatedMBPerMinute}MB/分钟）。` +
+      `当前画质：${info.label}${experimental}（约 ${info.estimatedMBPerMinute}MB/分钟）。` +
       "按 Win+Shift 释放鼠标后可切换";
+  }
+  if (ui.qualityGear1Detail) {
+    const superHdRange = getBitrateGearRangeInfo(1, { bitrateLimit });
+    ui.qualityGear1Detail.textContent = superHdRange.customUpperLimit
+      ? `实验码率上限 ${superHdRange.customUpperLimit} · 约 ${superHdRange.estimatedMBPerMinute}MB/分钟 · 码率 ${superHdRange.lowerLimit}–${superHdRange.upperLimit}`
+      : `官方 SD 档 · 约 ${superHdRange.estimatedMBPerMinute}MB/分钟 · 码率 ${superHdRange.lowerLimit}–${superHdRange.upperLimit}`;
   }
   for (const option of ui.stageQuality.querySelectorAll("[data-quality-gear]")) {
     const active = Number(option.dataset.qualityGear) === info.gear;
@@ -3611,9 +3636,17 @@ function getPhysicalResolutionForGame(rt) {
   return getGameVideoResolution(rt);
 }
 
-function getBitrateGearRange(rt) {
-  const info = getBitrateGearInfo(
-    rt?.options?.bitrateGear ?? state.currentOptions?.bitrateGear ?? WELINK.launch.defaultBitRateGear,
+function getBitrateLimitOption(rt) {
+  return rt?.options?.bitrateLimit ?? state.currentOptions?.bitrateLimit;
+}
+
+function getBitrateGearRange(rt, gearValue) {
+  const info = getBitrateGearRangeInfo(
+    gearValue ??
+      rt?.options?.bitrateGear ??
+      state.currentOptions?.bitrateGear ??
+      WELINK.launch.defaultBitRateGear,
+    { bitrateLimit: getBitrateLimitOption(rt) },
   );
   return {
     gear: info.gear,
@@ -3621,6 +3654,7 @@ function getBitrateGearRange(rt) {
     estimatedMBPerMinute: info.estimatedMBPerMinute,
     upperLimit: info.upperLimit,
     lowerLimit: info.lowerLimit,
+    customUpperLimit: info.customUpperLimit,
   };
 }
 
@@ -3738,8 +3772,11 @@ function applyFirstFrameSettings(rt) {
   rt.firstFrameSettingsSent = true;
   if (!rt.firstFrameSettingsLogged) {
     rt.firstFrameSettingsLogged = true;
+    const customNote = gear.customUpperLimit
+      ? `（实验覆盖，官方上限 ${getBitrateGearInfo(gear.gear).upperLimit} kbps）`
+      : "";
     logLine(
-      `已按官方首帧流程发送设置：画质「${gear.label}」，码率上限/下限 ${gear.upperLimit}/${gear.lowerLimit} kbps，` +
+      `已按官方首帧流程发送设置：画质「${gear.label}」${customNote}，码率上限/下限 ${gear.upperLimit}/${gear.lowerLimit} kbps，` +
         `FPS=${fps}，启动器分辨率 ${physical.width}×${physical.height}`,
     );
   }
@@ -3774,14 +3811,16 @@ function applyQualityGear(rt, gear) {
     logLine("切换画质失败：游戏画面或首帧设置尚未就绪");
     return false;
   }
-  const next = getBitrateGearInfo(gear);
-  const previous = getBitrateGearInfo(
+  const bitrateLimit = getBitrateLimitOption(rt);
+  const next = getBitrateGearRangeInfo(gear, { bitrateLimit });
+  const previous = getBitrateGearRangeInfo(
     rt.options?.bitrateGear ?? state.currentOptions?.bitrateGear,
+    { bitrateLimit },
   );
   const sameGear = next.gear === previous.gear;
   let packets;
   try {
-    packets = buildQualitySwitchPackets(next.gear);
+    packets = buildQualitySwitchPackets(next.gear, { bitrateLimit });
   } catch (err) {
     logLine(`切换画质失败：${String(err?.message || err).slice(0, 120)}`);
     return false;
@@ -5451,7 +5490,8 @@ async function handleStartGame() {
   updateLauncherProgress("正在启动云游戏", "正在登录云端并申请启动...");
   setStatus("正在启动云游戏...", "busy");
   logLine(
-    `[启动] 开始启动：${options.width}×${options.height} @${options.fps}FPS，码率档位 ${options.bitrateGear}，扣费方式自动（官方逻辑），区服策略自动（跟随账号）`,
+    `[启动] 开始启动：${options.width}×${options.height} @${options.fps}FPS，码率档位 ${options.bitrateGear}` +
+      `${options.bitrateLimit ? `（实验上限 ${options.bitrateLimit} kbps）` : ""}，扣费方式自动（官方逻辑），区服策略自动（跟随账号）`,
   );
 
   let res;
@@ -6268,6 +6308,8 @@ function finishBoot(webrtcProbe = null) {
         ui.stageQualityPanel &&
         ui.btnQualityGear1 &&
         ui.btnQualityGear2 &&
+        ui.qualityGear1Detail &&
+        ui.optBitrateLimit &&
         ui.stageSuperResSection &&
         ui.btnSuperRes &&
         ui.superResLabel &&
@@ -6350,7 +6392,8 @@ async function bootGameWindow() {
       source: bootInfo.target?.source,
     });
   logLine(
-    `[游戏窗口] 本次启动目标：${options.width}×${options.height} @${options.fps || "?"}FPS；` +
+    `[游戏窗口] 本次启动目标：${options.width}×${options.height} @${options.fps || "?"}FPS` +
+      `${options.bitrateLimit ? `，实验码率上限 ${options.bitrateLimit} kbps` : ""}；` +
       `服务器：${bootServerLabel}（sdkData 内容不记录）`,
   );
   // Confine the OS cursor to the game window by default; Win+Shift releases

@@ -4,15 +4,20 @@ import assert from "node:assert/strict";
 import { WELINK } from "../src/constants.mjs";
 import { decodeSimpleCmdBytes } from "../src/browser-protocol.mjs";
 import {
+  BITRATE_LIMIT_MAX,
+  BITRATE_LIMIT_MIN,
+  BITRATE_LIMIT_OPTIONS,
   FPS_OPTIONS,
   SETTINGS_SCHEMA_VERSION,
   buildQualitySwitchPackets,
   getBitrateGearInfo,
+  getBitrateGearRangeInfo,
   getFpsInfo,
   isKnownBitrateGear,
   isKnownFps,
   migrateLegacyBitrateGear,
   normalizeBitrateGear,
+  normalizeBitrateLimit,
   normalizeFps,
 } from "../src/quality.mjs";
 
@@ -74,6 +79,61 @@ test("live quality switch sends ResetVideoBitrate(upper) then autoBitrateAdjust(
   );
   assert.equal(decodeSimpleCmdBytes(balanced[0].bytes).arg, "8000");
   assert.equal(decodeSimpleCmdBytes(balanced[1].bytes).arg, "2000");
+});
+
+test("experimental bitrate limit overrides only the 超清 upper bound", () => {
+  assert.deepEqual(BITRATE_LIMIT_OPTIONS, [15000, 20000, 30000]);
+  assert.equal(BITRATE_LIMIT_MIN, 1000);
+  assert.equal(BITRATE_LIMIT_MAX, 50000);
+  assert.equal(normalizeBitrateLimit("official"), null);
+  assert.equal(normalizeBitrateLimit(""), null);
+  assert.equal(normalizeBitrateLimit(null), null);
+  assert.equal(normalizeBitrateLimit("abc"), null);
+  assert.equal(normalizeBitrateLimit(0), null);
+  assert.equal(normalizeBitrateLimit(999), null);
+  assert.equal(normalizeBitrateLimit(50001), null);
+  assert.equal(normalizeBitrateLimit("15000.4"), 15000);
+  assert.deepEqual(getBitrateGearRangeInfo(1, { bitrateLimit: 15000 }), {
+    gear: 1,
+    label: "超清",
+    upperLimit: 15000,
+    lowerLimit: 5000,
+    estimatedMBPerMinute: 60,
+    customUpperLimit: 15000,
+  });
+  assert.deepEqual(getBitrateGearRangeInfo(1, { bitrateLimit: 10000 }), {
+    gear: 1,
+    label: "超清",
+    upperLimit: 10000,
+    lowerLimit: 5000,
+    estimatedMBPerMinute: 40,
+    customUpperLimit: null,
+  });
+  assert.deepEqual(getBitrateGearRangeInfo(2, { bitrateLimit: 15000 }), {
+    gear: 2,
+    label: "均衡",
+    upperLimit: 8000,
+    lowerLimit: 2000,
+    estimatedMBPerMinute: 24,
+    customUpperLimit: null,
+  });
+  const custom = buildQualitySwitchPackets(1, { bitrateLimit: 15000 });
+  assert.deepEqual(
+    custom.map((packet) => [packet.name, packet.value]),
+    [
+      ["ResetVideoBitrate", 15000],
+      ["autoBitrateAdjust", 5000],
+    ],
+  );
+  assert.equal(decodeSimpleCmdBytes(custom[0].bytes).arg, "15000");
+  assert.equal(decodeSimpleCmdBytes(custom[1].bytes).arg, "5000");
+  assert.deepEqual(
+    buildQualitySwitchPackets(2, { bitrateLimit: 15000 }).map((packet) => [packet.name, packet.value]),
+    [
+      ["ResetVideoBitrate", 8000],
+      ["autoBitrateAdjust", 2000],
+    ],
+  );
 });
 
 test("legacy default gear-2 settings migrate to 超清 once with schema v2", () => {

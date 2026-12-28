@@ -188,6 +188,9 @@ test("normalizeGameOptions applies defaults and validates ranges", () => {
   assert.equal(normalizeGameOptions({ regionModel: "" }).regionModel, null);
   assert.equal(normalizeGameOptions({ regionModel: null }).regionModel, null);
   assert.equal(normalizeGameOptions({ bitrate: "" }).bitrate, undefined);
+  assert.equal(normalizeGameOptions({ bitrateLimit: "15000" }).bitrateLimit, 15000);
+  assert.equal(normalizeGameOptions({ bitrateLimit: "official" }).bitrateLimit, undefined);
+  assert.equal(normalizeGameOptions({ bitrateLimit: "" }).bitrateLimit, undefined);
 
   const invalid = [
     [{ width: 100 }, /invalid width/],
@@ -204,6 +207,9 @@ test("normalizeGameOptions applies defaults and validates ranges", () => {
     [{ bitrateGear: 3 }, /invalid bitrateGear/],
     [{ bitrate: -1 }, /invalid bitrate/],
     [{ bitrate: "abc" }, /invalid bitrate/],
+    [{ bitrateLimit: 500 }, /invalid bitrateLimit/],
+    [{ bitrateLimit: 50001 }, /invalid bitrateLimit/],
+    [{ bitrateLimit: "abc" }, /invalid bitrateLimit/],
     [{ payType: "gold" }, /unknown payType/],
     [{ regionModel: 3 }, /invalid regionModel/],
     [{ queuePollMs: 50 }, /invalid queuePollMs/],
@@ -750,6 +756,21 @@ test("startAndWait surfaces missing GS port and missing resolved IP", async () =
     }),
     /无法解析游戏服务器地址/,
   );
+});
+
+test("experimental bitrateLimit overrides launch bitRate only for 超清", async () => {
+  const superHd = await prepareForStart({
+    options: { bitrateGear: 1, bitrateLimit: 15000 },
+  });
+  assert.equal(superHd.prepared.options.bitrateLimit, 15000);
+  assert.equal(superHd.prepared.launchParams.bitRate, 15000);
+  assert.equal(superHd.prepared.resourceData.wlResourceData.bitRate, 15000);
+  assert.equal(superHd.calls.startGame.length, 0);
+
+  const balanced = await prepareForStart({
+    options: { bitrateGear: 2, bitrateLimit: 15000 },
+  });
+  assert.equal(balanced.prepared.launchParams.bitRate, 8000);
 });
 
 test("publicStartSummary exposes only settings, wallet, regions and a server label", async () => {
