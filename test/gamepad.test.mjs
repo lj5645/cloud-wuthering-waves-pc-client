@@ -272,7 +272,23 @@ test("readXboxNewState and readPs4NewState build V2 state objects", () => {
     }),
   );
   assert.deepEqual(xbox, {
-    wbuttons: 4606,
+    wbuttons: 4096,
+    leftTrigger: 127,
+    rightTrigger: 255,
+    LX: 0,
+    LY: 0,
+    RX: 0,
+    RY: 0,
+  });
+
+  const triggersOnly = readXboxNewState(
+    makePad({
+      buttons: makeButtons({ 6: 0.5, 7: 1 }),
+      axes: [0, 0, 0, 0],
+    }),
+  );
+  assert.deepEqual(triggersOnly, {
+    wbuttons: 0,
     leftTrigger: 127,
     rightTrigger: 255,
     LX: 0,

@@ -39,11 +39,11 @@ export const XINPUT_BUTTON_BITS = Object.freeze([
   4096, 8192, 16384, 32768, 256, 512, 255, 255, 32, 16, 64, 128, 1, 2, 4, 8, 0, 0,
 ]);
 
-// Bits summed by the CtrlMsgV2 Xbox path. Official V2 reuses the legacy bit
-// table, including 255 at trigger indices 6/7, while also sending the analog
-// trigger fields separately.
+// Bits summed by the CtrlMsgV2 Xbox path. Official V2 uses 0 at trigger
+// indices 6/7 (unlike the legacy table's 255 placeholders); trigger values are
+// sent only in the separate analog leftTrigger/rightTrigger fields.
 export const XINPUT_V2_BUTTON_BITS = Object.freeze([
-  4096, 8192, 16384, 32768, 256, 512, 255, 255, 32, 16, 64, 128, 1, 2, 4, 8, 0, 0,
+  4096, 8192, 16384, 32768, 256, 512, 0, 0, 32, 16, 64, 128, 1, 2, 4, 8, 0, 0,
 ]);
 
 // Official DS4 button table (type 0 = pad buttons, 1 = cus, 2 = exp;
