@@ -113,7 +113,7 @@ test("OS gamepad VID/PID identity is parsed and forwarded without family convers
   assert.equal(parseGamepadUsbIds(null), null);
 
   const ps5Id = "Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)";
-  const ps5Identity = findGamepadIdentity([null, makePad(), makePad({ id: ps5Id })]);
+  const ps5Identity = findGamepadIdentity([null, makePad({ id: ps5Id }), makePad()]);
   assert.equal(ps5Identity.id, ps5Id);
   assert.equal(ps5Identity.family, "ps");
   assert.equal(ps5Identity.type, "ps");
