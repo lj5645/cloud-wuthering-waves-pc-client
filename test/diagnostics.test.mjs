@@ -148,8 +148,11 @@ function statsReport() {
         packetsReceived: 100,
         bytesReceived: 50000,
         packetsLost: 2,
+        framesReceived: 52,
         framesDecoded: 50,
         framesDropped: 1,
+        totalDecodeTime: 1.25,
+        totalProcessingDelay: 0.5,
         framesPerSecond: 59.94,
         frameWidth: 1920,
         frameHeight: 1080,
@@ -240,7 +243,10 @@ test("summarizeStats picks the active inbound stream and never copies addresses"
       bytesReceived: 200,
     },
   ]);
+  assert.equal(summary.inbound.video.framesReceived, 52);
   assert.equal(summary.inbound.video.framesDecoded, 50);
+  assert.equal(summary.inbound.video.totalDecodeTime, 1.25);
+  assert.equal(summary.inbound.video.totalProcessingDelay, 0.5);
   assert.equal(summary.inbound.video.frameWidth, 1920);
   assert.equal(summary.inbound.video.framesPerSecond, 59.94);
   assert.equal(summary.inbound.video.decoderImplementation, "ExternalDecoder");

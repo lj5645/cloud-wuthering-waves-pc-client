@@ -129,6 +129,12 @@ import {
   sampleNetworkSpeed,
 } from "../src/network-speed.mjs";
 import {
+  VIDEO_FRAME_LONG_GAP_MS,
+  createVideoPacingTracker,
+  recordVideoPacingFrame,
+  takeVideoPacingWindow,
+} from "../src/video-pacing.mjs";
+import {
   formatServerLabel,
   formatServerRegion,
   sanitizeServerAddressText,
@@ -1098,6 +1104,27 @@ function refreshStageStatus(rt) {
 
 const NETWORK_HEALTH_LOG_INTERVAL_MS = 15000;
 
+function nowPerformanceMs() {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+function readVideoPlaybackQuality() {
+  const video = ui.gameVideo;
+  if (!video || typeof video.getVideoPlaybackQuality !== "function") return null;
+  try {
+    const quality = video.getVideoPlaybackQuality();
+    if (!quality) return null;
+    const total = Number(quality.totalVideoFrames);
+    const dropped = Number(quality.droppedVideoFrames);
+    if (!Number.isFinite(total) || !Number.isFinite(dropped)) return null;
+    return { total, dropped };
+  } catch {
+    return null;
+  }
+}
+
 function logNetworkHealthFromReport(rt, report, at) {
   let summary;
   try {
@@ -1109,12 +1136,21 @@ function logNetworkHealthFromReport(rt, report, at) {
   rt.lastStatsAt = at;
   const video = summary.inbound?.video;
   if (!video) return;
+  const framesDecoded = Number(video.framesDecoded) || 0;
+  rt.videoDecodedState = { at, frames: framesDecoded };
+  const playbackQuality = readVideoPlaybackQuality();
   const current = {
     at,
     packetsReceived: Number(video.packetsReceived) || 0,
     packetsLost: Number(video.packetsLost) || 0,
-    framesDecoded: Number(video.framesDecoded) || 0,
+    framesReceived: Number(video.framesReceived) || 0,
+    framesDecoded,
     framesDropped: Number(video.framesDropped) || 0,
+    totalDecodeTime: Number(video.totalDecodeTime) || 0,
+    totalProcessingDelay: Number(video.totalProcessingDelay) || 0,
+    jitter: Number(video.jitter) || 0,
+    playbackTotal: playbackQuality ? playbackQuality.total : null,
+    playbackDropped: playbackQuality ? playbackQuality.dropped : null,
   };
   const previous = rt.netHealthPrev;
   if (!previous) {
@@ -1132,6 +1168,28 @@ function logNetworkHealthFromReport(rt, report, at) {
   const decoded = Math.max(0, current.framesDecoded - previous.framesDecoded);
   const dropped = Math.max(0, current.framesDropped - previous.framesDropped);
   const fps = elapsedSec > 0 ? decoded / elapsedSec : 0;
+  const decodeTimeDelta = Math.max(0, current.totalDecodeTime - previous.totalDecodeTime);
+  const decodeMsPerFrame = decoded > 0 ? (decodeTimeDelta * 1000) / decoded : 0;
+  const playbackDropped =
+    current.playbackDropped !== null && previous.playbackDropped !== null
+      ? Math.max(0, current.playbackDropped - previous.playbackDropped)
+      : null;
+  const pacingWindow = rt.videoPacing
+    ? takeVideoPacingWindow(rt.videoPacing.tracker, nowPerformanceMs())
+    : null;
+  const displayText = pacingWindow
+    ? `，显示 ${
+        pacingWindow.elapsedMs > 0 && pacingWindow.frames > 0
+          ? `${pacingWindow.fps.toFixed(0)} fps`
+          : "--"
+      }（>${VIDEO_FRAME_LONG_GAP_MS}ms 卡顿 ${pacingWindow.longGaps} 次/最大间隔 ${
+        pacingWindow.maxGapMs > 0 ? `${Math.round(pacingWindow.maxGapMs)}ms` : "--"
+      }）`
+    : "";
+  const playbackDropText =
+    playbackDropped !== null ? `，播放丢帧 ${playbackDropped}` : "";
+  const decodeText = decoded > 0 ? `，解码 ${decodeMsPerFrame.toFixed(1)} ms/帧` : "";
+  const jitterMs = Math.max(0, current.jitter) * 1000;
   const rttSeconds = summary.candidatePairs?.selected?.currentRoundTripTime;
   const rttText =
     typeof rttSeconds === "number" && Number.isFinite(rttSeconds) && rttSeconds > 0
@@ -1142,8 +1200,8 @@ function logNetworkHealthFromReport(rt, report, at) {
     : "--";
   logLine(
     `[网络] 接收 ${formatNetworkSpeedMbps(rt.netSpeedBytesPerSecond)}（${formatNetworkSpeed(rt.netSpeedBytesPerSecond)}），` +
-      `云端码率 ${serverBitrate}，画面 ${fps.toFixed(0)} fps，视频丢包 ${lossPercent.toFixed(1)}%（${lost}/${totalPackets}），` +
-      `丢帧 ${dropped}，RTT ${rttText}`,
+      `云端码率 ${serverBitrate}，画面 ${fps.toFixed(0)} fps${displayText}，视频丢包 ${lossPercent.toFixed(1)}%（${lost}/${totalPackets}），` +
+      `丢帧 ${dropped}${playbackDropText}，抖动 ${jitterMs.toFixed(1)}ms${decodeText}，RTT ${rttText}`,
   );
 }
 
@@ -1213,6 +1271,61 @@ function stopNetworkSpeedMonitor(rt) {
   rt.netSpeedMeter = null;
   rt.netSpeedBytesPerSecond = null;
   rt.netHealthPrev = null;
+  rt.videoDecodedState = null;
+}
+
+// Track how many decoded video frames actually reach the page compositor via
+// requestVideoFrameCallback. WebRTC counters cannot show presentation judder
+// caused by local rendering/overlay load.
+function startVideoPacingMonitor(rt) {
+  if (!rt || rt.closed || !ui.gameVideo) return;
+  stopVideoPacingMonitor(rt);
+  const video = ui.gameVideo;
+  if (typeof video.requestVideoFrameCallback !== "function") return;
+  const connId = rt.connId;
+  const tracker = createVideoPacingTracker(Date.now());
+  const pacing = { tracker, callbackId: 0, active: true };
+  rt.videoPacing = pacing;
+  const isCurrent = () =>
+    pacing.active &&
+    rt.videoPacing === pacing &&
+    isRuntimeActive(rt) &&
+    !rt.closed &&
+    rt.connId === connId;
+  const onFrame = () => {
+    pacing.callbackId = 0;
+    if (!isCurrent()) return;
+    recordVideoPacingFrame(tracker, nowPerformanceMs());
+    try {
+      pacing.callbackId = video.requestVideoFrameCallback(onFrame);
+    } catch {
+      pacing.active = false;
+    }
+  };
+  try {
+    pacing.callbackId = video.requestVideoFrameCallback(onFrame);
+  } catch {
+    pacing.active = false;
+  }
+}
+
+function stopVideoPacingMonitor(rt) {
+  if (!rt || !rt.videoPacing) return;
+  const pacing = rt.videoPacing;
+  rt.videoPacing = null;
+  pacing.active = false;
+  if (
+    pacing.callbackId &&
+    ui.gameVideo &&
+    typeof ui.gameVideo.cancelVideoFrameCallback === "function"
+  ) {
+    try {
+      ui.gameVideo.cancelVideoFrameCallback(pacing.callbackId);
+    } catch {
+      // ignore cancel errors
+    }
+  }
+  pacing.callbackId = 0;
 }
 
 function blurStageUiFocus() {
@@ -1242,7 +1355,7 @@ let superResolutionPerfBaseline = null;
 const SUPER_RESOLUTION_PERF_SAMPLE_MS = 2500;
 const SUPER_RESOLUTION_MIN_SOURCE_FPS = 40;
 const SUPER_RESOLUTION_MAX_SOURCE_FPS = 120;
-const SUPER_RESOLUTION_MIN_RENDER_RATIO = 0.7;
+const SUPER_RESOLUTION_MIN_RENDER_RATIO = 0.85;
 const SUPER_RESOLUTION_SLOW_SAMPLE_LIMIT = 2;
 
 function detectWebGl2Support() {
@@ -1306,23 +1419,41 @@ function stopSuperResolutionPerfWatch() {
   superResolutionPerfBaseline = null;
 }
 
-function captureSuperResolutionPerfBaseline(enhancer, at) {
+function readVideoPacingState(rt) {
+  const tracker = rt?.videoPacing?.tracker;
+  if (!tracker) return null;
+  return {
+    startedAt: tracker.startedAt,
+    frames: tracker.frames,
+    at: nowPerformanceMs(),
+  };
+}
+
+function captureSuperResolutionPerfBaseline(rt, enhancer, at) {
+  const decodedState = rt?.videoDecodedState;
   return {
     at,
     drawn: Number(enhancer.frameCount) || 0,
     decoded: getVideoDecodedFrames(),
+    decodedRtc:
+      decodedState && Number.isFinite(decodedState.at)
+        ? { at: decodedState.at, frames: Number(decodedState.frames) || 0 }
+        : null,
+    pacing: readVideoPacingState(rt),
     slowSamples: 0,
   };
 }
 
 // Auto-disable the local enhancement if it cannot keep up with a high-frame
 // stream for two consecutive samples (~5s), so the raw video stays smooth.
+// Checks both the overlay draw rate and the video element's presented frame
+// cadence (rVFC), never just the RTC decoded frame rate.
 function startSuperResolutionPerfWatch(rt) {
   if (!isGameRole || !rt || rt.closed || !rt.superResolutionEnabled) return;
   if (superResolutionPerfTimer) return;
   const enhancer = superResolutionEnhancer;
   if (!enhancer) return;
-  superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(enhancer, Date.now());
+  superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(rt, enhancer, Date.now());
   superResolutionPerfTimer = setInterval(() => {
     const current = runtime;
     if (!current || current !== rt || current.closed || !isRuntimeActive(rt)) {
@@ -1334,16 +1465,16 @@ function startSuperResolutionPerfWatch(rt) {
     if (!activeEnhancer) return;
     const now = Date.now();
     if (!rt.videoPlaying) {
-      superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(activeEnhancer, now);
+      superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(rt, activeEnhancer, now);
       return;
     }
     if (typeof document !== "undefined" && document.hidden) {
-      superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(activeEnhancer, now);
+      superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(rt, activeEnhancer, now);
       return;
     }
     const baseline = superResolutionPerfBaseline;
     if (!baseline) {
-      superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(activeEnhancer, now);
+      superResolutionPerfBaseline = captureSuperResolutionPerfBaseline(rt, activeEnhancer, now);
       return;
     }
     const elapsedMs = now - baseline.at;
@@ -1352,24 +1483,65 @@ function startSuperResolutionPerfWatch(rt) {
     const decoded = getVideoDecodedFrames();
     const renderFps = (Math.max(0, drawn - baseline.drawn) * 1000) / elapsedMs;
     const sourceFps = (Math.max(0, decoded - baseline.decoded) * 1000) / elapsedMs;
-    let slowSamples = baseline.slowSamples;
+    const decodedNow = rt.videoDecodedState;
+    let decodedRtcFps = null;
+    if (decodedNow && baseline.decodedRtc) {
+      const rtcElapsedMs = decodedNow.at - baseline.decodedRtc.at;
+      if (rtcElapsedMs > 0) {
+        decodedRtcFps =
+          (Math.max(0, (Number(decodedNow.frames) || 0) - baseline.decodedRtc.frames) * 1000) /
+          rtcElapsedMs;
+      }
+    }
+    const referenceFps =
+      decodedRtcFps !== null && Number.isFinite(decodedRtcFps) ? decodedRtcFps : sourceFps;
+    const currentPacing = readVideoPacingState(rt);
+    let presentedFps = null;
     if (
-      sourceFps >= SUPER_RESOLUTION_MIN_SOURCE_FPS &&
-      sourceFps <= SUPER_RESOLUTION_MAX_SOURCE_FPS &&
-      renderFps < sourceFps * SUPER_RESOLUTION_MIN_RENDER_RATIO
+      baseline.pacing &&
+      currentPacing &&
+      baseline.pacing.startedAt === currentPacing.startedAt
     ) {
+      const pacingElapsedMs = currentPacing.at - baseline.pacing.at;
+      if (pacingElapsedMs > 0) {
+        presentedFps =
+          (Math.max(0, currentPacing.frames - baseline.pacing.frames) * 1000) /
+          pacingElapsedMs;
+      }
+    }
+    const inRange =
+      referenceFps >= SUPER_RESOLUTION_MIN_SOURCE_FPS &&
+      referenceFps <= SUPER_RESOLUTION_MAX_SOURCE_FPS;
+    const renderSlow = renderFps < referenceFps * SUPER_RESOLUTION_MIN_RENDER_RATIO;
+    const presentSlow =
+      presentedFps !== null &&
+      presentedFps < referenceFps * SUPER_RESOLUTION_MIN_RENDER_RATIO;
+    let slowSamples = baseline.slowSamples;
+    if (inRange && (renderSlow || presentSlow)) {
       slowSamples += 1;
       if (slowSamples >= SUPER_RESOLUTION_SLOW_SAMPLE_LIMIT) {
         handleSuperResolutionRuntimeFailure(
           rt,
-          `性能不足（增强 ${renderFps.toFixed(0)}fps / 画面 ${sourceFps.toFixed(0)}fps）`,
+          `性能不足（增强 ${renderFps.toFixed(0)}fps / 显示 ${
+            presentedFps === null ? "--" : presentedFps.toFixed(0)
+          }fps / 解码 ${referenceFps.toFixed(0)}fps）`,
         );
         return;
       }
     } else {
       slowSamples = 0;
     }
-    superResolutionPerfBaseline = { at: now, drawn, decoded, slowSamples };
+    superResolutionPerfBaseline = {
+      at: now,
+      drawn,
+      decoded,
+      decodedRtc:
+        decodedNow && Number.isFinite(decodedNow.at)
+          ? { at: decodedNow.at, frames: Number(decodedNow.frames) || 0 }
+          : null,
+      pacing: currentPacing,
+      slowSamples,
+    };
   }, 1000);
 }
 
@@ -1607,6 +1779,7 @@ function updateQualityUi(rt, { closePanel = false } = {}) {
 
 function cleanupStageUi() {
   resetMouseLockChord();
+  if (runtime) stopVideoPacingMonitor(runtime);
   stopSuperResolutionRenderer();
   resetSuperResolutionUi();
   try {
@@ -2289,6 +2462,7 @@ function clearRestartTimers(rt) {
 function teardownConnection(rt, { sendExit = false } = {}) {
   if (!rt) return;
   stopNetworkSpeedMonitor(rt);
+  stopVideoPacingMonitor(rt);
   const dc = rt.dc;
   const remoteDc = rt.remoteDc;
   const ws = rt.ws;
@@ -6051,6 +6225,7 @@ function bindUiEvents() {
     if (!rt || rt.closed) return;
     rt.videoPlaying = true;
     rt.gameStarted = true;
+    startVideoPacingMonitor(rt);
     syncMouseStateGameSize(rt);
     const wasReconnect = rt.reconnectActive;
     clearError();

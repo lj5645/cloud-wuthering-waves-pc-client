@@ -283,7 +283,7 @@ test("FrameEnhancer draws video frames, reveals the canvas, and cleans up on sto
   const enhancer = new FrameEnhancer({ video, canvas });
   assert.equal(enhancer.start(), true);
   assert.equal(calls.contextOptions.failIfMajorPerformanceCaveat, true);
-  assert.equal(calls.contextOptions.desynchronized, true);
+  assert.equal(calls.contextOptions.desynchronized, undefined);
   assert.equal(enhancer.frameCount, 1);
   assert.equal(canvas.width, 1920);
   assert.equal(canvas.height, 1080);

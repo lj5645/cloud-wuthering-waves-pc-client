@@ -80,6 +80,7 @@ test("GUI files, icons and imports are present", () => {
     "src/server-label.mjs",
     "src/quality.mjs",
     "src/super-resolution.mjs",
+    "src/video-pacing.mjs",
     "native/MouseLock.cs",
   ]) {
     assert.ok(exists(file), `missing ${file}`);
@@ -1454,11 +1455,13 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
     renderer.indexOf('ui.gameVideo.addEventListener("loadedmetadata"'),
   );
   assert.match(playing, /applySuperResolutionOnPlaying\(rt\);/);
+  assert.match(playing, /startVideoPacingMonitor\(rt\);/);
   const teardown = renderer.slice(
     renderer.indexOf("function teardownConnection"),
     renderer.indexOf("function closeRuntime"),
   );
   assert.match(teardown, /stopSuperResolutionRenderer\(\);/);
+  assert.match(teardown, /stopVideoPacingMonitor\(rt\);/);
   assert.match(teardown, /rt\.superResolutionEnabled = false;/);
   assert.match(teardown, /rt\.superResolutionAutoTried = false;/);
   const cleanup = renderer.slice(
@@ -1466,6 +1469,7 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
     renderer.indexOf("// Runtime lifecycle"),
   );
   assert.match(cleanup, /stopSuperResolutionRenderer\(\);/);
+  assert.match(cleanup, /stopVideoPacingMonitor\(runtime\);/);
   assert.match(cleanup, /resetSuperResolutionUi\(\);/);
   const beforeUnload = renderer.slice(
     renderer.indexOf('window.addEventListener("beforeunload"'),
@@ -1488,6 +1492,13 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
   assert.match(renderer, /function startSuperResolutionPerfWatch\(rt\)/);
   assert.match(renderer, /function stopSuperResolutionPerfWatch\(\)/);
   assert.match(renderer, /SUPER_RESOLUTION_PERF_SAMPLE_MS\s*=\s*2500/);
+  assert.match(renderer, /SUPER_RESOLUTION_MIN_RENDER_RATIO\s*=\s*0\.85/);
+  assert.match(renderer, /function startVideoPacingMonitor\(rt\)/);
+  assert.match(renderer, /function stopVideoPacingMonitor\(rt\)/);
+  assert.match(renderer, /requestVideoFrameCallback\(onFrame\)/);
+  assert.match(renderer, /recordVideoPacingFrame\(tracker, nowPerformanceMs\(\)\)/);
+  assert.match(renderer, /readVideoPacingState\(rt\)/);
+  assert.match(renderer, /presentedFps < referenceFps \* SUPER_RESOLUTION_MIN_RENDER_RATIO/);
   assert.match(renderer, /性能不足/);
   assert.match(renderer, /handleSuperResolutionRuntimeFailure\(\s*rt,\s*`性能不足/);
   const disableFn = renderer.slice(
@@ -1603,6 +1614,14 @@ test("bottom-right status is region-only and live bandwidth comes from WebRTC in
   assert.match(monitor, /setInterval\(sample, NETWORK_SPEED_POLL_INTERVAL_MS\)/);
   assert.match(renderer, /function logNetworkHealthFromReport\(rt, report, at\)/);
   assert.match(renderer, /\[网络\] 接收/);
+  assert.match(renderer, /from "\.\.\/src\/video-pacing\.mjs";/);
+  assert.match(renderer, /rt\.videoDecodedState = \{ at, frames: framesDecoded \};/);
+  assert.match(renderer, /takeVideoPacingWindow\(rt\.videoPacing\.tracker, nowPerformanceMs\(\)\)/);
+  assert.match(renderer, /显示 \$\{/);
+  assert.match(renderer, /播放丢帧 \$\{playbackDropped\}/);
+  assert.match(renderer, /解码 \$\{decodeMsPerFrame\.toFixed\(1\)\} ms\/帧/);
+  assert.match(renderer, /抖动 \$\{jitterMs\.toFixed\(1\)\}ms/);
+  assert.match(renderer, /const SUPER_RESOLUTION_MIN_RENDER_RATIO = 0\.85;/);
   assert.match(monitor, /rt\.netSpeedMeter !== meter/);
   assert.match(monitor, /rt\.connId === connId && rt\.pc === pc/);
 

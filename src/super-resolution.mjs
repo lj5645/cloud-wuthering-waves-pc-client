@@ -330,7 +330,10 @@ export class FrameEnhancer {
         premultipliedAlpha: false,
         preserveDrawingBuffer: false,
         powerPreference: "high-performance",
-        desynchronized: true,
+        // Stay on the normal compositor path. desynchronized:true can commit
+        // the overlay outside the video frame's vsync and look like judder or
+        // tearing during fast motion; the official enhancement canvas also
+        // uses the default context attributes.
         failIfMajorPerformanceCaveat: true,
       });
     } catch (err) {
