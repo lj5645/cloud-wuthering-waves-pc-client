@@ -147,8 +147,17 @@ code {
   gap: 10px;
 }
 
+.account-menu {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
 .account-badge {
-  max-width: 220px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -157,6 +166,94 @@ code {
   padding: 5px 10px;
   border: 1px solid var(--line);
   border-radius: 999px;
+  cursor: default;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+.account-badge-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-badge::after {
+  content: "▾";
+  flex: none;
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.account-menu:hover .account-badge,
+.account-menu:focus-within .account-badge {
+  border-color: rgba(217, 180, 106, 0.45);
+  background: rgba(217, 180, 106, 0.08);
+  color: #f1e5cc;
+}
+
+.account-popup {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 252px;
+  padding: 11px;
+  border: 1px solid rgba(217, 180, 106, 0.3);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(20, 30, 47, 0.98), rgba(10, 16, 26, 0.98));
+  box-shadow:
+    0 16px 38px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s;
+}
+
+.account-popup::before {
+  content: "";
+  position: absolute;
+  top: -10px;
+  left: 0;
+  right: 0;
+  height: 10px;
+}
+
+.account-menu:hover .account-popup,
+.account-menu:focus-within .account-popup {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.account-popup-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+
+.account-popup-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.account-popup-label {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.account-logout {
+  width: 100%;
+  justify-content: center;
 }
 
 main {
@@ -199,16 +296,20 @@ main {
   margin: 0;
 }
 
-.login-grid,
-.launcher-grid {
+.login-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 18px;
 }
 
+.launcher-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+
 @media (max-width: 900px) {
-  .login-grid,
-  .launcher-grid {
+  .login-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -400,8 +501,7 @@ main {
   font-size: 11px;
 }
 
-.wallet-line,
-.account-line {
+.wallet-line {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -415,11 +515,6 @@ main {
   color: var(--muted);
   margin-right: 8px;
   font-size: 12px;
-}
-
-.account-line {
-  margin-top: 8px;
-  padding-top: 12px;
 }
 
 .warn-line {
@@ -1405,6 +1500,10 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
   box-shadow: 0 0 18px rgba(217, 180, 106, 0.36);
 }
 
+body[data-role="launcher"]:not(.login-view) main {
+  padding: 16px 22px 18px;
+}
+
 .launcher-panel {
   animation: launcher-fade 0.32s ease-out both;
 }
@@ -1432,12 +1531,13 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
 .launcher-hero {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px 16px;
   min-height: 104px;
   margin-bottom: 14px;
-  padding: 18px 22px;
+  padding: 16px 22px;
   overflow: hidden;
   border: 1px solid rgba(217, 180, 106, 0.26);
   border-radius: 16px;
@@ -1462,6 +1562,7 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
 }
 
 .launcher-hero-main {
+  flex: 1 1 260px;
   min-width: 0;
 }
 
@@ -1496,33 +1597,50 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
 }
 
-.launcher-hero-chips {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 5px;
+.launcher-wallet {
+  flex: 0 1 420px;
+  min-width: 320px;
+  max-width: 440px;
+  padding: 10px 12px;
+  border: 1px solid rgba(217, 180, 106, 0.22);
+  border-radius: 12px;
+  background: rgba(8, 13, 22, 0.68);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  backdrop-filter: blur(8px);
 }
 
-.hero-chip {
-  padding: 4px 10px;
-  border: 1px solid rgba(217, 180, 106, 0.28);
-  border-radius: 999px;
-  background: rgba(8, 13, 22, 0.62);
-  color: #efdfbd;
+.launcher-wallet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.launcher-wallet-title {
+  color: #e7d6b1;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+#btnRefreshWallet {
+  flex: none;
+  padding: 3px 9px;
+  color: #e9d8b2;
+  border-color: rgba(217, 180, 106, 0.32);
+  background: rgba(217, 180, 106, 0.08);
   font-size: 11px;
-  line-height: 1.3;
-  white-space: nowrap;
-  letter-spacing: 0.04em;
-  backdrop-filter: blur(6px);
+  line-height: 1.4;
+}
+
+#btnRefreshWallet:hover:not(:disabled) {
+  border-color: rgba(217, 180, 106, 0.55);
+  background: rgba(217, 180, 106, 0.16);
 }
 
 .launcher-grid > .card {
   animation: launcher-rise 0.38s ease-out both;
-}
-
-.launcher-grid > .card:nth-child(2) {
-  animation-delay: 0.05s;
 }
 
 #launcherPanel .card {
@@ -1587,36 +1705,31 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
   line-height: 1.4;
 }
 
-#btnRefreshWallet {
-  flex: none;
-  color: #e9d8b2;
-  border-color: rgba(217, 180, 106, 0.32);
-  background: rgba(217, 180, 106, 0.08);
-}
-
-#btnRefreshWallet:hover:not(:disabled) {
-  border-color: rgba(217, 180, 106, 0.55);
-  background: rgba(217, 180, 106, 0.16);
-}
-
 .wallet-loading {
-  padding: 10px 0;
+  padding: 4px 0 2px;
+  font-size: 11.5px;
 }
 
-#launcherPanel .stat-grid {
-  gap: 10px;
-  margin-bottom: 10px;
+#launcherPanel .launcher-wallet .stat-grid {
+  gap: 8px;
+  margin-bottom: 6px;
 }
 
-#launcherPanel .stat {
+#launcherPanel .launcher-wallet .stat {
   position: relative;
   overflow: hidden;
-  padding: 11px 12px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 1px;
+  padding: 6px 9px 6px 11px;
   border-color: rgba(120, 148, 190, 0.2);
+  border-radius: 9px;
   background: linear-gradient(160deg, rgba(16, 27, 44, 0.95), rgba(9, 15, 25, 0.95));
 }
 
-#launcherPanel .stat::before {
+#launcherPanel .launcher-wallet .stat::before {
   content: "";
   position: absolute;
   top: 0;
@@ -1627,31 +1740,57 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
   opacity: 0.85;
 }
 
-#launcherPanel .stat-pay::before {
+#launcherPanel .launcher-wallet .stat-pay::before {
   background: var(--gold);
 }
 
-#launcherPanel .stat-label {
-  font-size: 11.5px;
-  letter-spacing: 0.04em;
+#launcherPanel .launcher-wallet .stat-label {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
-#launcherPanel .stat strong {
-  font-size: 21px;
+#launcherPanel .launcher-wallet .stat strong {
   color: #f2f7fd;
+  font-size: 17px;
+  line-height: 1.2;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
-#launcherPanel .stat-pay strong {
+#launcherPanel .launcher-wallet .stat-pay strong {
   color: #f5e7c8;
 }
 
-#launcherPanel .stat-detail {
-  line-height: 1.4;
+#launcherPanel .launcher-wallet .stat-detail {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.3;
 }
 
-#launcherPanel .wallet-line {
-  padding: 7px 0;
-  border-top-color: rgba(120, 148, 190, 0.16);
+.launcher-wallet .wallet-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+}
+
+#launcherPanel .launcher-wallet .wallet-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding: 0;
+  border-top: none;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+#launcherPanel .launcher-wallet .wallet-key {
+  margin-right: 5px;
+  font-size: 10.5px;
 }
 
 .wallet-pill {
@@ -1666,26 +1805,15 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
   line-height: 1.4;
 }
 
-.wallet-note {
-  margin: 2px 0 0;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.5;
+#launcherPanel .launcher-wallet .wallet-pill {
+  padding: 1px 7px;
+  font-size: 10.5px;
 }
 
-#launcherPanel .account-line {
-  margin-top: 10px;
-  padding: 10px 12px;
-  border: 1px solid rgba(120, 148, 190, 0.2);
-  border-radius: 12px;
-  background: rgba(8, 13, 22, 0.55);
-}
-
-.account-identity {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
+#launcherPanel .launcher-wallet .warn-line {
+  margin-top: 4px;
+  font-size: 10.5px;
+  line-height: 1.45;
 }
 
 .account-avatar {
@@ -1705,42 +1833,17 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
   height: 17px;
 }
 
-.account-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.account-copy .wallet-key {
-  margin-right: 0;
-  line-height: 1.2;
-}
-
 .account-detail {
-  max-width: 230px;
-  overflow: hidden;
+  max-width: 190px;
   color: #e8effa;
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-#launcherPanel .account-line .btn {
-  flex: none;
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
 }
 
 #launcherPanel .settings-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 12px;
-}
-
-#launcherPanel .settings-grid .field-wide {
-  grid-column: 1 / -1;
-}
-
-#launcherPanel .wallet-card {
-  align-self: start;
 }
 
 #launcherPanel .field {
@@ -1915,12 +2018,13 @@ body[data-role="launcher"]:not(.login-view) .brand-dot {
   background: linear-gradient(180deg, rgba(13, 21, 34, 0.9), rgba(9, 15, 25, 0.92));
 }
 
-@media (max-width: 860px) {
+@media (max-width: 760px) {
   .launcher-hero {
     padding: 14px 16px;
   }
 
-  .launcher-hero-chips {
-    display: none;
+  .launcher-wallet {
+    flex-basis: 100%;
+    max-width: none;
   }
 }

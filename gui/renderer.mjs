@@ -9,11 +9,12 @@ import {
   formatBitrateRange,
   getBitrateGearInfo,
   getBitrateGearRangeInfo,
+  getQualityOptionValue,
   isKnownBitrateGear,
   migrateLegacyBitrateGear,
   normalizeBitrateGear,
-  normalizeBitrateRange,
   normalizeFps,
+  parseQualityOption,
 } from "../src/quality.mjs";
 import {
   SUPER_RESOLUTION_LABEL,
@@ -145,7 +146,9 @@ const ui = {
   appVersion: $("appVersion"),
   statusDot: $("statusDot"),
   statusText: $("statusText"),
+  accountMenu: $("accountMenu"),
   accountBadge: $("accountBadge"),
+  accountBadgeText: $("accountBadgeText"),
   errorBanner: $("errorBanner"),
   booting: $("booting"),
   loginPanel: $("loginPanel"),
@@ -182,7 +185,6 @@ const ui = {
   btnLogout: $("btnLogout"),
   optResolution: $("optResolution"),
   optBitrateGear: $("optBitrateGear"),
-  optBitrateRange: $("optBitrateRange"),
   optSuperResolution: $("optSuperResolution"),
   btnStart: $("btnStart"),
   launcherStartProgress: $("launcherStartProgress"),
@@ -372,29 +374,25 @@ function loadSettings() {
       const exists = Array.from(ui.optResolution.options).some((o) => o.value === raw.resolution);
       if (exists) ui.optResolution.value = raw.resolution;
     }
-    if (raw.bitrateGear !== undefined) {
-      const value = String(raw.bitrateGear);
+    if (raw.bitrateGear !== undefined || raw.bitrateRange !== undefined) {
+      const gear = normalizeBitrateGear(raw.bitrateGear);
+      // Settings saved before the combined selector may omit bitrateRange;
+      // keep the previous default of 超清（动态码率）for that case.
+      const range =
+        raw.bitrateRange === undefined || raw.bitrateRange === null ? "dynamic" : raw.bitrateRange;
+      const value = getQualityOptionValue(gear, range);
       if (Array.from(ui.optBitrateGear.options).some((o) => o.value === value)) {
         ui.optBitrateGear.value = value;
-      }
-    }
-    if (raw.bitrateRange !== undefined && ui.optBitrateRange) {
-      const value =
-        raw.bitrateRange === "official"
-          ? "official"
-          : formatBitrateRange(raw.bitrateRange) ?? "official";
-      if (Array.from(ui.optBitrateRange.options).some((o) => o.value === value)) {
-        ui.optBitrateRange.value = value;
       }
     }
     if (typeof raw.superResolution === "boolean") {
       ui.optSuperResolution.checked = normalizeSuperResolutionEnabled(raw.superResolution);
     }
     // <=0.3.9 saved gear 2 (均衡) by default; migrate that old default to
-    // gear 1 (超清) once, then mark the stored settings as schema v2.
+    // the default 超清（动态码率）profile once, then mark settings as schema v2.
     const migratedGear = migrateLegacyBitrateGear(raw);
     if (migratedGear !== null) {
-      ui.optBitrateGear.value = String(migratedGear);
+      ui.optBitrateGear.value = getQualityOptionValue(migratedGear, "dynamic");
       saveSettings();
     }
   } catch {
@@ -404,14 +402,15 @@ function loadSettings() {
 
 function saveSettings() {
   try {
+    const quality = parseQualityOption(ui.optBitrateGear.value);
     localStorage.setItem(
       SETTINGS_KEY,
       JSON.stringify({
         settingsSchemaVersion: SETTINGS_SCHEMA_VERSION,
         resolution: ui.optResolution.value,
         fps: WELINK.launch.fps,
-        bitrateGear: normalizeBitrateGear(ui.optBitrateGear.value),
-        bitrateRange: formatBitrateRange(ui.optBitrateRange?.value) ?? "official",
+        bitrateGear: quality.bitrateGear,
+        bitrateRange: formatBitrateRange(quality.bitrateRange) ?? "official",
         superResolution: normalizeSuperResolutionEnabled(ui.optSuperResolution.checked),
       }),
     );
@@ -425,13 +424,13 @@ function saveSettings() {
 
 function readSettings() {
   const [width, height] = ui.optResolution.value.split("x").map((n) => Number(n));
-  const bitrateRange = normalizeBitrateRange(ui.optBitrateRange?.value);
+  const quality = parseQualityOption(ui.optBitrateGear.value);
   return {
     width,
     height,
     fps: WELINK.launch.fps,
-    bitrateGear: normalizeBitrateGear(ui.optBitrateGear.value),
-    ...(bitrateRange !== null ? { bitrateRange } : {}),
+    bitrateGear: quality.bitrateGear,
+    ...(quality.bitrateRange ? { bitrateRange: quality.bitrateRange } : {}),
     payType: "auto",
     superResolution: normalizeSuperResolutionEnabled(ui.optSuperResolution.checked),
   };
@@ -478,13 +477,15 @@ function updateAccountUi() {
     if (summary.username) parts.push(summary.username);
     if (summary.phoneMasked) parts.push(summary.phoneMasked);
     const label = parts.join(" · ") || "已登录";
-    ui.accountBadge.textContent = label;
+    if (ui.accountBadgeText) ui.accountBadgeText.textContent = label;
     ui.accountBadge.hidden = false;
+    if (ui.accountMenu) ui.accountMenu.hidden = false;
     const savedAt = summary.updatedAt ? `（保存于 ${formatLocalDateTime(summary.updatedAt)}）` : "";
     ui.accountDetail.textContent = `${label}${savedAt}`;
   } else {
-    ui.accountBadge.textContent = "";
+    if (ui.accountBadgeText) ui.accountBadgeText.textContent = "";
     ui.accountBadge.hidden = true;
+    if (ui.accountMenu) ui.accountMenu.hidden = true;
     ui.accountDetail.textContent = "-";
   }
 }
@@ -495,7 +496,7 @@ function updateFullscreenUi() {
 }
 
 function settingsControls() {
-  return [ui.optResolution, ui.optBitrateGear, ui.optBitrateRange, ui.optSuperResolution].filter(Boolean);
+  return [ui.optResolution, ui.optBitrateGear, ui.optSuperResolution].filter(Boolean);
 }
 
 function updateStartButton() {
@@ -847,7 +848,7 @@ function handleWindowEvent(payload) {
     return;
   }
   if (payload.type === "game-quality") {
-    applyLauncherGameQuality(payload.bitrateGear);
+    applyLauncherGameQuality(payload.bitrateGear, payload.bitrateRange);
     return;
   }
   if (payload.type === "game-super-resolution") {
@@ -863,12 +864,15 @@ function handleWindowEvent(payload) {
   }
 }
 
-function applyLauncherGameQuality(gear) {
+function applyLauncherGameQuality(gear, bitrateRange) {
   if (!isKnownBitrateGear(gear) || !ui.optBitrateGear) return;
-  const info = getBitrateGearInfo(gear);
-  ui.optBitrateGear.value = String(info.gear);
+  const value = getQualityOptionValue(gear, bitrateRange);
+  if (!Array.from(ui.optBitrateGear.options).some((option) => option.value === value)) return;
+  ui.optBitrateGear.value = value;
   saveSettings();
-  logLine(`[游戏窗口] 画质已同步为「${info.label}」（已保存到启动器设置）`);
+  const info = getBitrateGearRangeInfo(gear, { bitrateRange });
+  const label = info.customRange ? `${info.label}（动态码率）` : info.label;
+  logLine(`[游戏窗口] 画质已同步为「${label}」（已保存到启动器设置）`);
 }
 
 function applyLauncherGameSuperResolution(enabled) {
@@ -6314,7 +6318,9 @@ function finishBoot(webrtcProbe = null) {
         ui.btnQualityGear1 &&
         ui.btnQualityGear2 &&
         ui.qualityGear1Detail &&
-        ui.optBitrateRange &&
+        ui.optBitrateGear &&
+        ui.accountMenu &&
+        ui.accountBadge &&
         ui.stageSuperResSection &&
         ui.btnSuperRes &&
         ui.superResLabel &&

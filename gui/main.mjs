@@ -1044,10 +1044,16 @@ function registerIpc() {
       const gear = normalizeBitrateGear(payload.bitrateGear);
       if (activeGameSession?.options) activeGameSession.options.bitrateGear = gear;
       const info = getBitrateGearInfo(gear);
+      const bitrateRange = formatBitrateRange(activeGameSession?.options?.bitrateRange) ?? "official";
+      const modeLabel = gear === 1 && bitrateRange !== "official" ? `动态码率 ${bitrateRange} kbps` : "官方码率";
       if (launcherWindow && !launcherWindow.isDestroyed()) {
-        sendWindowEvent(launcherWindow, "window:event", { type: "game-quality", bitrateGear: gear });
+        sendWindowEvent(launcherWindow, "window:event", {
+          type: "game-quality",
+          bitrateGear: gear,
+          bitrateRange,
+        });
       }
-      appendAppLog("game", `游戏窗口报告画质已切换为「${info.label}」（档位 ${gear}）`);
+      appendAppLog("game", `游戏窗口报告画质已切换为「${info.label}」（${modeLabel}，档位 ${gear}）`);
       return { ok: true, bitrateGear: gear };
     } catch (err) {
       return { ok: false, error: serializeError(err) };
@@ -1449,10 +1455,10 @@ function showLauncherWindow() {
 
 function createLauncherWindow() {
   const win = new BrowserWindow({
-    width: 1000,
-    height: 740,
+    width: 960,
+    height: 620,
     minWidth: 860,
-    minHeight: 620,
+    minHeight: 560,
     title: APP_TITLE,
     backgroundColor: "#0b1018",
     autoHideMenuBar: true,

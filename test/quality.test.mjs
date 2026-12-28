@@ -8,18 +8,21 @@ import {
   BITRATE_RANGE_MIN,
   DYNAMIC_BITRATE_RANGE,
   FPS_OPTIONS,
+  QUALITY_OPTION_SUPER_DYNAMIC,
   SETTINGS_SCHEMA_VERSION,
   buildQualitySwitchPackets,
   formatBitrateRange,
   getBitrateGearInfo,
   getBitrateGearRangeInfo,
   getFpsInfo,
+  getQualityOptionValue,
   isKnownBitrateGear,
   isKnownFps,
   migrateLegacyBitrateGear,
   normalizeBitrateGear,
   normalizeBitrateRange,
   normalizeFps,
+  parseQualityOption,
 } from "../src/quality.mjs";
 
 test("quality tiers match official 超清/均衡 ranges and default to 超清", () => {
@@ -173,6 +176,26 @@ test("experimental dynamic bitrate range applies only to 超清", () => {
       ["autoBitrateAdjust", 2000],
     ],
   );
+});
+
+test("combined quality selector binds 超清 dynamic range to the quality tier", () => {
+  assert.equal(QUALITY_OPTION_SUPER_DYNAMIC, "1-dynamic");
+  assert.deepEqual(parseQualityOption("1-dynamic"), {
+    bitrateGear: 1,
+    bitrateRange: { min: 10000, max: 100000 },
+  });
+  assert.deepEqual(parseQualityOption("1"), { bitrateGear: 1 });
+  assert.deepEqual(parseQualityOption("2"), { bitrateGear: 2 });
+  assert.deepEqual(parseQualityOption("bad"), { bitrateGear: 1 });
+  assert.deepEqual(parseQualityOption(undefined), { bitrateGear: 1 });
+  assert.equal(getQualityOptionValue(1, "10000-100000"), "1-dynamic");
+  assert.equal(getQualityOptionValue(1, { min: 10000, max: 100000 }), "1-dynamic");
+  assert.equal(getQualityOptionValue(1, "dynamic"), "1-dynamic");
+  assert.equal(getQualityOptionValue(1, "official"), "1");
+  assert.equal(getQualityOptionValue(1, undefined), "1");
+  assert.equal(getQualityOptionValue("2", "10000-100000"), "2");
+  assert.equal(getQualityOptionValue(2, undefined), "2");
+  assert.equal(getQualityOptionValue("bad", "10000-100000"), "1-dynamic");
 });
 
 test("legacy default gear-2 settings migrate to 超清 once with schema v2", () => {

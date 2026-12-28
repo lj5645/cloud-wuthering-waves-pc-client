@@ -23,7 +23,21 @@
         <span id="statusText">正在初始化...</span>
       </div>
       <div class="top-actions">
-        <span id="accountBadge" class="account-badge" hidden></span>
+        <div id="accountMenu" class="account-menu" hidden>
+          <span id="accountBadge" class="account-badge" tabindex="0" hidden><span id="accountBadgeText" class="account-badge-text">-</span></span>
+          <div id="accountPopup" class="account-popup" role="menu" aria-label="账号信息">
+            <div class="account-popup-head">
+              <span class="account-avatar" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="8" r="4"/></svg>
+              </span>
+              <div class="account-popup-copy">
+                <span class="account-popup-label">当前账号</span>
+                <span id="accountDetail" class="account-detail">-</span>
+              </div>
+            </div>
+            <button id="btnLogout" class="btn btn-small btn-danger-ghost account-logout" type="button" role="menuitem">退出登录</button>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -98,24 +112,9 @@
             <h2>云•鸣潮</h2>
             <p class="launcher-hero-sub">欢迎回来，漂泊者。云端索拉里斯已就绪，随时可以启程。</p>
           </div>
-          <div class="launcher-hero-chips" aria-hidden="true">
-            <span class="hero-chip">超清 / 均衡</span>
-            <span class="hero-chip">官方自动策略</span>
-          </div>
-        </div>
-
-        <div class="launcher-grid">
-          <div class="card wallet-card">
-            <div class="card-head">
-              <div class="card-title">
-                <span class="card-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-                </span>
-                <div>
-                  <h3>可用游戏时长</h3>
-                  <p class="card-subtitle">自动读取账号的免费、付费与卡片时长</p>
-                </div>
-              </div>
+          <div class="launcher-wallet" aria-label="可用游戏时长">
+            <div class="launcher-wallet-head">
+              <span class="launcher-wallet-title">可用游戏时长</span>
               <button id="btnRefreshWallet" class="btn btn-small btn-refresh" type="button">刷新时长</button>
             </div>
             <div id="walletLoading" class="hint wallet-loading">正在查询时长...</div>
@@ -141,25 +140,14 @@
                   <span class="wallet-key">扣费方式</span>
                   <span id="walletAutoPay" class="wallet-pill">-</span>
                 </div>
-                <p class="wallet-note">按官方逻辑自动选择扣费类型，无需手动设置。</p>
-                <div id="walletAutoError" class="warn-line" hidden></div>
               </div>
+              <div id="walletAutoError" class="warn-line" hidden></div>
             </div>
             <div id="walletError" class="warn-line" hidden></div>
-            <div class="account-line">
-              <div class="account-identity">
-                <span class="account-avatar" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="8" r="4"/></svg>
-                </span>
-                <div class="account-copy">
-                  <span class="wallet-key">当前账号</span>
-                  <span id="accountDetail" class="account-detail">-</span>
-                </div>
-              </div>
-              <button id="btnLogout" class="btn btn-small btn-danger-ghost" type="button">退出登录</button>
-            </div>
           </div>
+        </div>
 
+        <div class="launcher-grid">
           <div class="card settings-card">
             <div class="card-head">
               <div class="card-title">
@@ -187,16 +175,10 @@
               </label>
               <label class="field">
                 <span>画质</span>
-                <select id="optBitrateGear" title="超清（官方 SD 档，约 40MB/分钟）/ 均衡（官方 HD 档，约 24MB/分钟）；进入游戏后也可在下方工具栏的「画质」按钮实时切换">
-                  <option value="1" selected>超清 · 约 40MB/分钟</option>
-                  <option value="2">均衡 · 约 24MB/分钟</option>
-                </select>
-              </label>
-              <label class="field field-wide">
-                <span>超清动态码率（实验）</span>
-                <select id="optBitrateRange" title="向云端申请 10000–100000 kbps 动态码率范围（首帧发送上限 100000 / 下限 10000），由云端按画面复杂度自动升降，仅超清档生效；若未生效或画面异常请切回官方默认">
-                  <option value="10000-100000" selected>动态 10000–100000 kbps（实验，按画面自动升降）</option>
-                  <option value="official">官方默认 5000–10000 kbps（约 40MB/分钟）</option>
+                <select id="optBitrateGear" title="超清（动态码率）：默认，向云端申请 10000–100000 kbps 动态码率范围（首帧上限 100000 / 下限 10000，由云端按画面复杂度自动升降）；超清（官方码率）：官方 5000–10000 kbps，约 40MB/分钟；均衡：官方 8000/2000 kbps，约 24MB/分钟。进入游戏后也可在下方工具栏的「画质」按钮实时切换">
+                  <option value="1-dynamic" selected>超清（动态码率）</option>
+                  <option value="1">超清（官方码率 · 约 40MB/分钟）</option>
+                  <option value="2">均衡（约 24MB/分钟）</option>
                 </select>
               </label>
             </div>

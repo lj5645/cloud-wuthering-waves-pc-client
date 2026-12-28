@@ -109,6 +109,26 @@ export function formatBitrateRange(value) {
   return range ? `${range.min}-${range.max}` : null;
 }
 
+// Combined launcher quality selector values: 超清（动态码率）binds gear 1 with
+// the experimental dynamic range, while 超清 uses the official 5000-10000
+// range and 均衡 stays gear 2. Persisted settings keep the separate
+// bitrateGear/bitrateRange fields so older versions and the CLI still work.
+export const QUALITY_OPTION_SUPER_DYNAMIC = "1-dynamic";
+
+export function getQualityOptionValue(bitrateGear, bitrateRange) {
+  const gear = normalizeBitrateGear(bitrateGear);
+  if (gear !== 1) return "2";
+  return normalizeBitrateRange(bitrateRange) ? QUALITY_OPTION_SUPER_DYNAMIC : "1";
+}
+
+export function parseQualityOption(value) {
+  if (String(value) === QUALITY_OPTION_SUPER_DYNAMIC) {
+    return { bitrateGear: 1, bitrateRange: { ...DYNAMIC_BITRATE_RANGE } };
+  }
+  if (String(value) === "2") return { bitrateGear: 2 };
+  return { bitrateGear: 1 };
+}
+
 export function getBitrateGearRangeInfo(value, { bitrateRange } = {}) {
   const info = getBitrateGearInfo(value);
   const range = info.gear === 1 ? normalizeBitrateRange(bitrateRange) : null;

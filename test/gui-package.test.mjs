@@ -573,7 +573,7 @@ test("topbar status aligns right before the account badge and empty wallet cards
   assert.ok(header.indexOf('class="brand"') >= 0);
   assert.ok(header.indexOf('class="top-status"') > header.indexOf('class="brand"'));
   assert.ok(header.indexOf('class="top-actions"') > header.indexOf('class="top-status"'));
-  assert.match(header, /<div class="top-status">\s*<span id="statusDot"[^>]*><\/span>\s*<span id="statusText">正在初始化\.\.\.<\/span>\s*<\/div>\s*<div class="top-actions">\s*<span id="accountBadge"/);
+  assert.match(header, /<div class="top-status">\s*<span id="statusDot"[^>]*><\/span>\s*<span id="statusText">正在初始化\.\.\.<\/span>\s*<\/div>\s*<div class="top-actions">\s*<div id="accountMenu" class="account-menu" hidden>\s*<span id="accountBadge"/);
   assert.match(
     css,
     /\.top-status\s*\{[\s\S]*?justify-content:\s*flex-end;[\s\S]*?flex:\s*1;[\s\S]*?text-align:\s*right;/,
@@ -581,11 +581,43 @@ test("topbar status aligns right before the account badge and empty wallet cards
   assert.match(renderer, /setStatus\("等待登录", ""\);/);
   assert.match(renderer, /setStatus\("就绪", "ok"\);/);
 
+  // Account info sits in the top-right; hovering or focusing it opens the
+  // popup containing the logout action. Logout is no longer inside the wallet.
+  assert.match(header, /id="accountPopup" class="account-popup"/);
+  assert.match(header, /<span id="accountDetail" class="account-detail">-<\/span>/);
+  assert.match(header, /<button id="btnLogout"[^>]*>退出登录<\/button>/);
+  assert.doesNotMatch(html, /account-line/);
+  assert.match(
+    css,
+    /\.account-popup\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?opacity:\s*0;[\s\S]*?visibility:\s*hidden;[\s\S]*?pointer-events:\s*none;/,
+  );
+  assert.match(
+    css,
+    /\.account-menu:hover \.account-popup,\s*\.account-menu:focus-within \.account-popup\s*\{[\s\S]*?opacity:\s*1;[\s\S]*?visibility:\s*visible;[\s\S]*?pointer-events:\s*auto;/,
+  );
+  assert.match(renderer, /if \(ui\.accountMenu\) ui\.accountMenu\.hidden = false;/);
+  assert.match(renderer, /if \(ui\.accountMenu\) ui\.accountMenu\.hidden = true;/);
+
+  // Duration moved into the launcher hero where the old two chips were shown;
+  // the chips and separate wallet card are gone.
+  const hero = html.slice(html.indexOf('<div class="launcher-hero">'), html.indexOf('<div class="launcher-grid">'));
+  assert.match(hero, /class="launcher-wallet"/);
+  assert.match(hero, /id="btnRefreshWallet"/);
+  assert.match(hero, /id="walletFree"/);
+  assert.match(hero, /id="walletPay"/);
+  assert.doesNotMatch(hero, /超清 \/ 均衡|官方自动策略/);
+  assert.doesNotMatch(html, /launcher-hero-chips|hero-chip/);
+  assert.doesNotMatch(html, /class="card wallet-card"/);
+  assert.doesNotMatch(css, /\.launcher-hero-chips|\.hero-chip|\.wallet-card/);
+  assert.match(
+    css,
+    /\.launcher-grid\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*minmax\(0,\s*1fr\);\s*gap:\s*18px;\s*\}/,
+  );
+
   // Wallet: only render a card row when the account actually has a card;
   // pay mode is auto-selected by official logic and shown as a pill.
   assert.match(html, /<div id="walletCardLine" class="wallet-line" hidden>/);
   assert.match(html, /<span id="walletAutoPay" class="wallet-pill">-<\/span>/);
-  assert.match(html, /按官方逻辑自动选择扣费类型，无需手动设置。/);
   const describe = renderer.slice(
     renderer.indexOf("function describeCard"),
     renderer.indexOf("function formatLocalDateTime"),
@@ -624,6 +656,10 @@ test("launcher auto-hides while the game window runs and returns when it exits; 
   assert.match(main, /function hideLauncherForGame\(\)/);
   assert.match(main, /function showLauncherWindow\(\)/);
   assert.match(launcherCreate, /win\.once\("ready-to-show", \(\) => \{[\s\S]*?win\.show\(\);/);
+  assert.match(
+    launcherCreate,
+    /width:\s*960,\s*height:\s*620,\s*minWidth:\s*860,\s*minHeight:\s*560,/,
+  );
   assert.ok(!launcherCreate.includes("attachFullscreenEvents"), "launcher must not attach fullscreen listeners");
   assert.ok(!launcherCreate.includes("window:set-fullscreen"));
   assert.match(gameCreate, /win\.once\("ready-to-show", \(\) => \{\s*if \(win\.isDestroyed\(\)\) return;\s*hideLauncherForGame\(\);\s*win\.show\(\);\s*win\.focus\(\);\s*\}\);/);
@@ -847,21 +883,14 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.doesNotMatch(html, /30 ?帧|帧率选择/);
   assert.match(
     html,
-    /<div class="settings-grid">\s*<label class="field">\s*<span>分辨率<\/span>\s*<select id="optResolution">[\s\S]*?<\/label>\s*<label class="field">\s*<span>画质<\/span>\s*<select id="optBitrateGear"[^>]*>[\s\S]*?<option value="1" selected>超清 · 约 40MB\/分钟<\/option>[\s\S]*?<option value="2">均衡 · 约 24MB\/分钟<\/option>[\s\S]*?<\/select>\s*<\/label>\s*<label class="field field-wide">\s*<span>超清动态码率（实验）<\/span>\s*<select id="optBitrateRange"[^>]*>[\s\S]*?<option value="10000-100000" selected>动态 10000–100000 kbps（实验，按画面自动升降）<\/option>[\s\S]*?<\/select>\s*<\/label>\s*<\/div>/,
+    /<div class="settings-grid">\s*<label class="field">\s*<span>分辨率<\/span>\s*<select id="optResolution">[\s\S]*?<\/label>\s*<label class="field">\s*<span>画质<\/span>\s*<select id="optBitrateGear"[^>]*>\s*<option value="1-dynamic" selected>超清（动态码率）<\/option>\s*<option value="1">超清（官方码率 · 约 40MB\/分钟）<\/option>\s*<option value="2">均衡（约 24MB\/分钟）<\/option>\s*<\/select>\s*<\/label>\s*<\/div>/,
   );
-  assert.match(
-    html,
-    /<option value="official">官方默认 5000–10000 kbps（约 40MB\/分钟）<\/option>/,
-  );
+  assert.doesNotMatch(html, /id="optBitrateRange"|超清动态码率（实验）|field-wide/);
   assert.match(
     css,
     /#launcherPanel \.settings-grid\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);[\s\S]*?gap:\s*0 12px;/,
   );
-  assert.match(
-    css,
-    /#launcherPanel \.settings-grid \.field-wide\s*\{\s*grid-column:\s*1 \/ -1;\s*\}/,
-  );
-  assert.doesNotMatch(css, /\.fixed-setting|#launcherPanel \.field-full/);
+  assert.doesNotMatch(css, /\.field-wide|\.fixed-setting|#launcherPanel \.field-full/);
   assert.match(
     cli,
     /--bitrate-gear 1\|2[\s\S]*?画质档位（1=超清 10000\/5000，2=均衡 8000\/2000；默认 1）/,
@@ -929,11 +958,12 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
     "formatBitrateRange",
     "getBitrateGearInfo",
     "getBitrateGearRangeInfo",
+    "getQualityOptionValue",
     "isKnownBitrateGear",
     "migrateLegacyBitrateGear",
     "normalizeBitrateGear",
-    "normalizeBitrateRange",
     "normalizeFps",
+    "parseQualityOption",
   ]) {
     assert.match(rendererImports, new RegExp(`\\b${name}\\b`), `renderer missing ${name}`);
   }
@@ -954,20 +984,27 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.doesNotMatch(loadSettings, /optFps|optPayType|optRegionModel|optSyncRegionModel|raw\.fps|raw\.payType|raw\.regionModel|raw\.syncRegionModel/);
   assert.match(saveSettings, /settingsSchemaVersion: SETTINGS_SCHEMA_VERSION/);
   assert.match(saveSettings, /fps: WELINK\.launch\.fps/);
-  assert.match(saveSettings, /bitrateGear: normalizeBitrateGear\(ui\.optBitrateGear\.value\)/);
+  assert.match(saveSettings, /const quality = parseQualityOption\(ui\.optBitrateGear\.value\);/);
+  assert.match(saveSettings, /bitrateGear: quality\.bitrateGear,/);
+  assert.match(saveSettings, /bitrateRange: formatBitrateRange\(quality\.bitrateRange\) \?\? "official"/);
   assert.doesNotMatch(saveSettings, /payType|regionModel|syncRegionModel/);
   assert.match(readSettings, /fps: WELINK\.launch\.fps/);
-  assert.match(readSettings, /bitrateGear: normalizeBitrateGear\(ui\.optBitrateGear\.value\)/);
-  assert.match(saveSettings, /bitrateRange: formatBitrateRange\(ui\.optBitrateRange\?\.value\) \?\? "official"/);
-  assert.match(readSettings, /const bitrateRange = normalizeBitrateRange\(ui\.optBitrateRange\?\.value\);/);
-  assert.match(readSettings, /\.\.\.\(bitrateRange !== null \? \{ bitrateRange \} : \{\}\)/);
-  assert.match(loadSettings, /raw\.bitrateRange !== undefined && ui\.optBitrateRange/);
+  assert.match(readSettings, /const quality = parseQualityOption\(ui\.optBitrateGear\.value\);/);
+  assert.match(readSettings, /bitrateGear: quality\.bitrateGear,/);
+  assert.match(readSettings, /\.\.\.\(quality\.bitrateRange \? \{ bitrateRange: quality\.bitrateRange \} : \{\}\)/);
+  assert.match(loadSettings, /raw\.bitrateGear !== undefined \|\| raw\.bitrateRange !== undefined/);
+  assert.match(
+    loadSettings,
+    /const range =\s*raw\.bitrateRange === undefined \|\| raw\.bitrateRange === null \? "dynamic" : raw\.bitrateRange;/,
+  );
+  assert.match(loadSettings, /const value = getQualityOptionValue\(gear, range\);/);
+  assert.doesNotMatch(loadSettings, /optBitrateRange/);
   assert.match(readSettings, /payType: "auto"/);
   assert.doesNotMatch(readSettings, /regionModel|syncRegionModel/);
   assert.match(renderer, /const migratedGear = migrateLegacyBitrateGear\(raw\);/);
   assert.match(
     renderer,
-    /if \(migratedGear !== null\)\s*\{[\s\S]*?ui\.optBitrateGear\.value = String\(migratedGear\);[\s\S]*?saveSettings\(\);/,
+    /if \(migratedGear !== null\)\s*\{[\s\S]*?ui\.optBitrateGear\.value = getQualityOptionValue\(migratedGear, "dynamic"\);[\s\S]*?saveSettings\(\);/,
   );
 
   // First-frame setup waits for videoPlaying + LocalIm/ChannelType/PackedData
@@ -1146,9 +1183,11 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
     renderer.indexOf("function applyLauncherGameSuperResolution"),
   );
   assert.match(launcherQuality, /if \(!isKnownBitrateGear\(gear\) \|\| !ui\.optBitrateGear\) return;/);
-  assert.match(launcherQuality, /ui\.optBitrateGear\.value = String\(info\.gear\);/);
+  assert.match(launcherQuality, /const value = getQualityOptionValue\(gear, bitrateRange\);/);
+  assert.match(launcherQuality, /ui\.optBitrateGear\.value = value;/);
   assert.match(launcherQuality, /saveSettings\(\);/);
-  assert.match(renderer, /if \(payload\.type === "game-quality"\)\s*\{\s*applyLauncherGameQuality\(payload\.bitrateGear\);/);
+  assert.match(launcherQuality, /const label = info\.customRange \? `\$\{info\.label\}（动态码率）` : info\.label;/);
+  assert.match(renderer, /if \(payload\.type === "game-quality"\)\s*\{\s*applyLauncherGameQuality\(payload\.bitrateGear, payload\.bitrateRange\);/);
   assert.match(renderer, /ui\.btnQualityToggle\.addEventListener\("click", toggleQualityPanel\);/);
   assert.match(renderer, /ui\.btnQualityGear1\.addEventListener\("click", \(\) => selectQualityGear\(1\)\);/);
   assert.match(renderer, /ui\.btnQualityGear2\.addEventListener\("click", \(\) => selectQualityGear\(2\)\);/);
@@ -1189,7 +1228,9 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
     "btnQualityGear1",
     "btnQualityGear2",
     "qualityGear1Detail",
-    "optBitrateRange",
+    "optBitrateGear",
+    "accountMenu",
+    "accountBadge",
   ]) {
     assert.match(uiReady, new RegExp(`ui\\.${id}\\b`), `uiReady missing ${id}`);
   }
@@ -1202,7 +1243,11 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.match(reportHandler, /if \(!isGameAppFrame\(event\)\) return forbiddenError\(\);/);
   assert.match(reportHandler, /if \(!isKnownBitrateGear\(payload\?\.bitrateGear\)\)/);
   assert.match(reportHandler, /activeGameSession\.options\.bitrateGear = gear;/);
-  assert.match(reportHandler, /sendWindowEvent\(launcherWindow, "window:event", \{ type: "game-quality", bitrateGear: gear \}\);/);
+  assert.match(reportHandler, /const bitrateRange = formatBitrateRange\(activeGameSession\?\.options\?\.bitrateRange\) \?\? "official";/);
+  assert.match(
+    reportHandler,
+    /sendWindowEvent\(launcherWindow, "window:event", \{\s*type: "game-quality",\s*bitrateGear: gear,\s*bitrateRange,\s*\}\);/,
+  );
   assert.match(reportHandler, /appendAppLog\("game",[\s\S]*?info\.label/);
   assert.match(main, /normalizeGameOptions[\s\S]*?const bitrateGear = normalizeBitrateGear\(source\.bitrateGear\);/);
   assert.match(main, /normalizeGameOptions[\s\S]*?const bitrateRange = normalizeBitrateRange\(source\.bitrateRange\);/);
@@ -1362,7 +1407,7 @@ test("画质增强 Beta uses local WebGL2 gating, overlay and launcher sync", ()
   assert.match(saveSettings, /superResolution: normalizeSuperResolutionEnabled\(ui\.optSuperResolution\.checked\)/);
   assert.match(readSettings, /superResolution: normalizeSuperResolutionEnabled\(ui\.optSuperResolution\.checked\)/);
   assert.match(renderer, /if \(typeof raw\.superResolution === "boolean"\)\s*\{\s*ui\.optSuperResolution\.checked = normalizeSuperResolutionEnabled\(raw\.superResolution\);\s*\}/);
-  assert.match(renderer, /ui\.optResolution,\s*ui\.optBitrateGear,\s*ui\.optBitrateRange,\s*ui\.optSuperResolution\]\.filter\(Boolean\)/);
+  assert.match(renderer, /ui\.optResolution,\s*ui\.optBitrateGear,\s*ui\.optSuperResolution\]\.filter\(Boolean\)/);
 
   // Support detection is local WebGL2 only and logs just booleans.
   assert.match(renderer, /function detectWebGl2Support\(\)/);
