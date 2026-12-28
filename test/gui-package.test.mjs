@@ -1108,7 +1108,7 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
     renderer.indexOf("function cleanupStageUi"),
   );
   assert.match(updateQuality, /if \(!isLiveControlAvailable\(rt\)\)/);
-  assert.match(updateQuality, /const bitrateRange = rt\.options\?\.bitrateRange \?\? state\.currentOptions\?\.bitrateRange;/);
+  assert.match(updateQuality, /const bitrateRange = getBitrateRangeOption\(rt\);/);
   assert.match(updateQuality, /getBitrateGearRangeInfo\(/);
   assert.match(updateQuality, /superHdRange\.customRange/);
   assert.match(updateQuality, /ui\.qualityGear1Detail\.textContent/);
