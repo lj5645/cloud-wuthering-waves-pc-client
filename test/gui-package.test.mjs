@@ -921,7 +921,7 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.doesNotMatch(html, /30 ?帧|帧率选择/);
   assert.match(
     html,
-    /<div class="settings-grid">\s*<label class="field">\s*<span>分辨率<\/span>\s*<select id="optResolution">[\s\S]*?<\/label>\s*<label class="field">\s*<span>画质<\/span>\s*<select id="optBitrateGear"[^>]*>\s*<option value="1-dynamic" selected>超清（动态码率）<\/option>\s*<option value="1">超清（官方码率 · 约 40MB\/分钟）<\/option>\s*<option value="2">均衡（约 24MB\/分钟）<\/option>\s*<\/select>\s*<\/label>\s*<\/div>/,
+    /<div class="settings-grid">\s*<label class="field">\s*<span>分辨率<\/span>\s*<select id="optResolution">[\s\S]*?<\/label>\s*<label class="field">\s*<span>画质<\/span>\s*<select id="optBitrateGear"[^>]*>\s*<option value="1" selected>超清（官方码率 · 约 40MB\/分钟）<\/option>\s*<option value="2">均衡（约 24MB\/分钟）<\/option>\s*<option value="1-dynamic">超清（动态码率）<\/option>\s*<\/select>\s*<\/label>\s*<\/div>/,
   );
   assert.doesNotMatch(html, /id="optBitrateRange"|超清动态码率（实验）|field-wide/);
   assert.match(
@@ -957,7 +957,7 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.match(toolbarHtml, /id="stageQualityPanel"[^>]*hidden>/);
   assert.match(
     toolbarHtml,
-    /id="btnQualityGear1"[^>]*data-quality-gear="1"[\s\S]*?超清[\s\S]*?动态码率 10000–100000 kbps[\s\S]*?40MB\/分钟/,
+    /id="btnQualityGear1"[^>]*data-quality-gear="1"[\s\S]*?超清[\s\S]*?官方 SD 档[\s\S]*?40MB\/分钟[\s\S]*?5000–10000/,
   );
   assert.match(toolbarHtml, /id="btnQualityGear2"[^>]*data-quality-gear="2"[\s\S]*?均衡[\s\S]*?24MB\/分钟/);
   assert.doesNotMatch(toolbarHtml, /id="stageFps"|id="btnFpsToggle"|id="stageFpsPanel"|id="btnFps30"|id="btnFps60"|帧率选择/);
@@ -998,7 +998,7 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
     "getBitrateGearRangeInfo",
     "getQualityOptionValue",
     "isKnownBitrateGear",
-    "migrateLegacyBitrateGear",
+    "migrateLegacyQualityOption",
     "normalizeBitrateGear",
     "normalizeFps",
     "parseQualityOption",
@@ -1015,7 +1015,8 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.doesNotMatch(preload, /reportGameFps|game:report-fps/);
   assert.doesNotMatch(renderer, /optFps|optPayType|optRegionModel|optSyncRegionModel|stageFps|btnFps|reportGameFps|getFpsInfo|isKnownFps|applyLauncherGameFps|closeFpsPanel|updateFpsUi|applyFps\b|toggleFpsPanel|selectFps\b|game-fps/);
 
-  // Settings: <=0.3.9 implicit gear 2 migrates once to gear 1 with schema v2.
+  // Settings: old default profiles (均衡 <=0.3.9, 超清（动态码率）0.3.10–0.3.36)
+  // migrate once to the 超清（官方码率） default with schema v3.
   const loadSettings = renderer.slice(renderer.indexOf("function loadSettings"), renderer.indexOf("function saveSettings"));
   const saveSettings = renderer.slice(renderer.indexOf("function saveSettings"), renderer.indexOf("function readSettings"));
   const readSettings = renderer.slice(renderer.indexOf("function readSettings"), renderer.indexOf("// Login/import inputs"));
@@ -1033,16 +1034,16 @@ test("in-game toolbar quality controls use official protocol and sync launcher s
   assert.match(loadSettings, /raw\.bitrateGear !== undefined \|\| raw\.bitrateRange !== undefined/);
   assert.match(
     loadSettings,
-    /const range =\s*raw\.bitrateRange === undefined \|\| raw\.bitrateRange === null \? "dynamic" : raw\.bitrateRange;/,
+    /const range =\s*raw\.bitrateRange === undefined \|\| raw\.bitrateRange === null \? "official" : raw\.bitrateRange;/,
   );
   assert.match(loadSettings, /const value = getQualityOptionValue\(gear, range\);/);
   assert.doesNotMatch(loadSettings, /optBitrateRange/);
   assert.match(readSettings, /payType: "auto"/);
   assert.doesNotMatch(readSettings, /regionModel|syncRegionModel/);
-  assert.match(renderer, /const migratedGear = migrateLegacyBitrateGear\(raw\);/);
+  assert.match(renderer, /const migratedValue = migrateLegacyQualityOption\(raw\);/);
   assert.match(
     renderer,
-    /if \(migratedGear !== null\)\s*\{[\s\S]*?ui\.optBitrateGear\.value = getQualityOptionValue\(migratedGear, "dynamic"\);[\s\S]*?saveSettings\(\);/,
+    /if \(migratedValue !== null\)\s*\{\s*ui\.optBitrateGear\.value = migratedValue;\s*saveSettings\(\);/,
   );
 
   // First-frame setup waits for videoPlaying + LocalIm/ChannelType/PackedData

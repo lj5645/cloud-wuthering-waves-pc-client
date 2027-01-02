@@ -11,7 +11,7 @@ import {
   getBitrateGearRangeInfo,
   getQualityOptionValue,
   isKnownBitrateGear,
-  migrateLegacyBitrateGear,
+  migrateLegacyQualityOption,
   normalizeBitrateGear,
   normalizeFps,
   parseQualityOption,
@@ -385,9 +385,9 @@ function loadSettings() {
     if (raw.bitrateGear !== undefined || raw.bitrateRange !== undefined) {
       const gear = normalizeBitrateGear(raw.bitrateGear);
       // Settings saved before the combined selector may omit bitrateRange;
-      // keep the previous default of 超清（动态码率）for that case.
+      // the default profile is 超清（官方码率）.
       const range =
-        raw.bitrateRange === undefined || raw.bitrateRange === null ? "dynamic" : raw.bitrateRange;
+        raw.bitrateRange === undefined || raw.bitrateRange === null ? "official" : raw.bitrateRange;
       const value = getQualityOptionValue(gear, range);
       if (Array.from(ui.optBitrateGear.options).some((o) => o.value === value)) {
         ui.optBitrateGear.value = value;
@@ -396,11 +396,11 @@ function loadSettings() {
     if (typeof raw.superResolution === "boolean") {
       ui.optSuperResolution.checked = normalizeSuperResolutionEnabled(raw.superResolution);
     }
-    // <=0.3.9 saved gear 2 (均衡) by default; migrate that old default to
-    // the default 超清（动态码率）profile once, then mark settings as schema v2.
-    const migratedGear = migrateLegacyBitrateGear(raw);
-    if (migratedGear !== null) {
-      ui.optBitrateGear.value = getQualityOptionValue(migratedGear, "dynamic");
+    // Old defaults (均衡 in <=0.3.9, 超清（动态码率）in 0.3.10–0.3.36) migrate
+    // to the 超清（官方码率）default once, then settings are saved as schema v3.
+    const migratedValue = migrateLegacyQualityOption(raw);
+    if (migratedValue !== null) {
+      ui.optBitrateGear.value = migratedValue;
       saveSettings();
     }
   } catch {

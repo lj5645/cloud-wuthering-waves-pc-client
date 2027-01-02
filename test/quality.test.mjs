@@ -18,7 +18,7 @@ import {
   getQualityOptionValue,
   isKnownBitrateGear,
   isKnownFps,
-  migrateLegacyBitrateGear,
+  migrateLegacyQualityOption,
   normalizeBitrateGear,
   normalizeBitrateRange,
   normalizeFps,
@@ -198,17 +198,55 @@ test("combined quality selector binds 超清 dynamic range to the quality tier",
   assert.equal(getQualityOptionValue("bad", "10000-100000"), "1-dynamic");
 });
 
-test("legacy default gear-2 settings migrate to 超清 once with schema v2", () => {
-  assert.equal(SETTINGS_SCHEMA_VERSION, 2);
-  assert.equal(migrateLegacyBitrateGear({ bitrateGear: 2 }), 1);
-  assert.equal(migrateLegacyBitrateGear({ bitrateGear: "2" }), 1);
-  assert.equal(migrateLegacyBitrateGear({ bitrateGear: "2", settingsSchemaVersion: 1 }), 1);
-  assert.equal(migrateLegacyBitrateGear({ bitrateGear: 1 }), null);
-  assert.equal(migrateLegacyBitrateGear({ bitrateGear: 1, settingsSchemaVersion: 1 }), null);
-  assert.equal(migrateLegacyBitrateGear({ bitrateGear: 2, settingsSchemaVersion: 2 }), null);
-  assert.equal(migrateLegacyBitrateGear({ bitrateGear: 1, settingsSchemaVersion: 2 }), null);
-  assert.equal(migrateLegacyBitrateGear({}), null);
-  assert.equal(migrateLegacyBitrateGear(null), null);
+test("legacy default quality profiles migrate to 超清（官方码率） once with schema v3", () => {
+  assert.equal(SETTINGS_SCHEMA_VERSION, 3);
+  // <=0.3.9 defaulted to gear 2 (均衡).
+  assert.equal(migrateLegacyQualityOption({ bitrateGear: 2 }), "1");
+  assert.equal(migrateLegacyQualityOption({ bitrateGear: "2" }), "1");
+  assert.equal(migrateLegacyQualityOption({ bitrateGear: "2", settingsSchemaVersion: 1 }), "1");
+  // Gear 1 without a saved range already loads as the official profile.
+  assert.equal(migrateLegacyQualityOption({ bitrateGear: 1 }), null);
+  assert.equal(migrateLegacyQualityOption({ bitrateGear: 1, settingsSchemaVersion: 1 }), null);
+  // 0.3.10–0.3.36 defaulted to 超清（动态码率） (gear 1 + custom range).
+  assert.equal(migrateLegacyQualityOption({ bitrateGear: 1, bitrateRange: "10000-100000" }), "1");
+  assert.equal(
+    migrateLegacyQualityOption({
+      bitrateGear: 1,
+      bitrateRange: "10000-100000",
+      settingsSchemaVersion: 2,
+    }),
+    "1",
+  );
+  assert.equal(
+    migrateLegacyQualityOption({
+      bitrateGear: "1",
+      bitrateRange: { min: 10000, max: 100000 },
+      settingsSchemaVersion: 2,
+    }),
+    "1",
+  );
+  // Explicit official / 均衡 choices from the old schema are preserved.
+  assert.equal(
+    migrateLegacyQualityOption({ bitrateGear: 1, bitrateRange: "official", settingsSchemaVersion: 2 }),
+    null,
+  );
+  assert.equal(migrateLegacyQualityOption({ bitrateGear: 2, settingsSchemaVersion: 2 }), null);
+  assert.equal(
+    migrateLegacyQualityOption({ bitrateGear: 2, bitrateRange: "official", settingsSchemaVersion: 2 }),
+    null,
+  );
+  // Schema v3 keeps explicit 超清（动态码率） and 均衡 choices.
+  assert.equal(
+    migrateLegacyQualityOption({
+      bitrateGear: 1,
+      bitrateRange: "10000-100000",
+      settingsSchemaVersion: 3,
+    }),
+    null,
+  );
+  assert.equal(migrateLegacyQualityOption({ bitrateGear: 2, settingsSchemaVersion: 3 }), null);
+  assert.equal(migrateLegacyQualityOption({}), null);
+  assert.equal(migrateLegacyQualityOption(null), null);
 });
 
 test("official in-game FPS options are 30帧 and 60帧 only", () => {

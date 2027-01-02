@@ -13,8 +13,9 @@ import {
 } from "./browser-protocol.mjs";
 
 // Stored GUI settings (localStorage) schema. v1 (<=0.3.9) defaulted to gear 2;
-// v2 (0.3.10+) defaults to gear 1 (超清).
-export const SETTINGS_SCHEMA_VERSION = 2;
+// v2 (0.3.10–0.3.36) defaulted to 超清（动态码率）; v3 (0.3.37+) defaults to
+// 超清（官方码率）.
+export const SETTINGS_SCHEMA_VERSION = 3;
 
 const DEFAULT_BITRATE_GEAR = Number(WELINK.launch.defaultBitRateGear);
 
@@ -111,8 +112,9 @@ export function formatBitrateRange(value) {
 
 // Combined launcher quality selector values: 超清（动态码率）binds gear 1 with
 // the experimental dynamic range, while 超清 uses the official 5000-10000
-// range and 均衡 stays gear 2. Persisted settings keep the separate
-// bitrateGear/bitrateRange fields so older versions and the CLI still work.
+// range (the default) and 均衡 stays gear 2. Persisted settings keep the
+// separate bitrateGear/bitrateRange fields so older versions and the CLI
+// still work.
 export const QUALITY_OPTION_SUPER_DYNAMIC = "1-dynamic";
 
 export function getQualityOptionValue(bitrateGear, bitrateRange) {
@@ -165,12 +167,22 @@ export function buildQualitySwitchPackets(value, options = {}) {
   ];
 }
 
-// <=0.3.9 stored gear 2 (均衡) by default. Migrate that old value to gear 1
-// (超清) once (until the settings schema marker is saved), while later
-// explicit 均衡 choices (schema v2) are preserved.
-export function migrateLegacyBitrateGear(raw) {
+// Legacy default profiles migrate once (until the current schema marker is
+// saved) to the v3 default 超清（官方码率）selector value "1":
+// - <=0.3.9 stored gear 2 (均衡) by default;
+// - 0.3.10–0.3.36 stored 超清（动态码率） (gear 1 + custom range) by default.
+// Explicit choices saved with the current schema (e.g. 均衡 or 动态码率) are
+// preserved.
+export function migrateLegacyQualityOption(raw) {
   if (!raw || typeof raw !== "object") return null;
-  if (Number(raw.settingsSchemaVersion) >= SETTINGS_SCHEMA_VERSION) return null;
-  if (String(raw.bitrateGear ?? "") !== "2") return null;
-  return 1;
+  const version = Number(raw.settingsSchemaVersion) || 0;
+  if (version >= SETTINGS_SCHEMA_VERSION) return null;
+  if (version < 2 && String(raw.bitrateGear ?? "") === "2") return "1";
+  if (
+    normalizeBitrateGear(raw.bitrateGear) === 1 &&
+    normalizeBitrateRange(raw.bitrateRange) !== null
+  ) {
+    return "1";
+  }
+  return null;
 }

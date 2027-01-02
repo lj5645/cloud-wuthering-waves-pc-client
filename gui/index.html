@@ -175,10 +175,10 @@
               </label>
               <label class="field">
                 <span>画质</span>
-                <select id="optBitrateGear" title="超清（动态码率）：默认，向云端申请 10000–100000 kbps 动态码率范围（首帧上限 100000 / 下限 10000，由云端按画面复杂度自动升降）；超清（官方码率）：官方 5000–10000 kbps，约 40MB/分钟；均衡：官方 8000/2000 kbps，约 24MB/分钟。进入游戏后也可在下方工具栏的「画质」按钮实时切换">
-                  <option value="1-dynamic" selected>超清（动态码率）</option>
-                  <option value="1">超清（官方码率 · 约 40MB/分钟）</option>
+                <select id="optBitrateGear" title="超清（官方码率）：默认，官方 5000–10000 kbps，约 40MB/分钟；均衡：官方 8000/2000 kbps，约 24MB/分钟；超清（动态码率）：向云端申请 10000–100000 kbps 动态码率范围（首帧上限 100000 / 下限 10000，由云端按画面复杂度自动升降）。进入游戏后也可在下方工具栏的「画质」按钮实时切换">
+                  <option value="1" selected>超清（官方码率 · 约 40MB/分钟）</option>
                   <option value="2">均衡（约 24MB/分钟）</option>
+                  <option value="1-dynamic">超清（动态码率）</option>
                 </select>
               </label>
             </div>
@@ -239,7 +239,7 @@
               <div class="stage-quality-title">画质选择（官方 超清 / 均衡）</div>
               <button id="btnQualityGear1" class="stage-quality-option" type="button" data-quality-gear="1" aria-pressed="false">
                 <span class="stage-quality-option-label">超清</span>
-                <span id="qualityGear1Detail" class="stage-quality-option-detail">实验动态码率 10000–100000 kbps · 官方默认约 40MB/分钟</span>
+                <span id="qualityGear1Detail" class="stage-quality-option-detail">官方 SD 档 · 约 40MB/分钟 · 码率 5000–10000</span>
               </button>
               <button id="btnQualityGear2" class="stage-quality-option" type="button" data-quality-gear="2" aria-pressed="false">
                 <span class="stage-quality-option-label">均衡</span>
