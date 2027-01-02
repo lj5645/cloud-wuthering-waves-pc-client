@@ -1050,7 +1050,9 @@ async function setMouseLockState(locked, { fromMain = false, reason = "" } = {})
     }
     if (!state.mouseLockAnnounced || actual !== previous) {
       state.mouseLockAnnounced = true;
-      if (actual) {
+      if (actual && lockMode === "absolute") {
+        logLine("鼠标已限制在游戏画面内（云端光标显示中，按 Win+Shift 可释放鼠标）");
+      } else if (actual) {
         logLine("鼠标已居中锁定在游戏画面内（按 Win+Shift 可释放鼠标，再按一次重新锁定）");
       } else {
         logLine("鼠标锁定已释放（按 Win+Shift 可重新锁定在游戏画面内，或直接点击游戏画面自动锁定）");

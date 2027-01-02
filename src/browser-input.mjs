@@ -623,6 +623,14 @@ export function updateMouseState(state, input = {}) {
   };
 }
 
+// The official web SDK binds both `pointerrawupdate` and `mousemove` on the
+// locked video element and feeds each event into the same handler with no
+// guard against double handling, so every physical movement reaches the cloud
+// twice. Our native helper already reports raw device deltas exactly once, so
+// scale by the same factor to match the official page's camera look and
+// virtual-cursor speed.
+export const LOCKED_MOUSE_OFFICIAL_SCALE = 2;
+
 // Native raw-input deltas are batched by the helper over a short timer tick.
 // Preserve the official SDK's per-event +/-127 clamp semantics by splitting a
 // batched delta into clamped steps instead of truncating the total, so
@@ -636,8 +644,8 @@ export function updateLockedMouseState(state, input = {}) {
   const maxBatchDelta = 1000000;
   const batchDelta = (value) =>
     Math.trunc(clampNumber(finiteNumber(value, 0), -maxBatchDelta, maxBatchDelta));
-  let remainingX = batchDelta(input.dx ?? 0);
-  let remainingY = batchDelta(input.dy ?? 0);
+  let remainingX = batchDelta(input.dx ?? 0) * LOCKED_MOUSE_OFFICIAL_SCALE;
+  let remainingY = batchDelta(input.dy ?? 0) * LOCKED_MOUSE_OFFICIAL_SCALE;
   let current = state || createMouseState(gameWidth, gameHeight);
   if (remainingX === 0 && remainingY === 0) return current;
   let guard = 0;

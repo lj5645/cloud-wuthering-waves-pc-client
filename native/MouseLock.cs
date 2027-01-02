@@ -5,21 +5,23 @@
 //   lock <hwnd-hex> [left top right bottom [relative|absolute]]
 //       confine the cursor to the game video content rect (normalized client
 //       fractions, excluding the 48px toolbar and any letterbox)
-//       relative (default): keep the cursor near the rect center (recentered
-//         only when approaching a clip edge) and stream raw relative mouse
-//         deltas on stdout for camera look
+//       relative (default): pin the cursor to the rect center on every tick and
+//         stream raw relative mouse deltas on stdout for camera look
 //       absolute: confine the cursor without recentering or raw capture so the
 //         cloud-rendered cursor (OnCursorData show) can move normally
 //   release           release clip/capture (Win+Shift toggle / window close)
 //   quit              release and exit
 // Raw Input (WM_INPUT) keeps reporting relative lLastX/lLastY in relative mode
-// while the cursor is confined to the picture, so camera movement never stops
-// at the window/screen border and releasing the lock leaves the cursor at the
-// center of the picture. stdout lines are: delta <dx> <dy>
+// while the cursor is pinned to the picture center, so camera movement never
+// stops at the window/screen border, the hidden cursor never drifts toward an
+// edge, and releasing the lock leaves the cursor at the center of the picture.
+// stdout lines are: delta <dx> <dy>
 // Pending deltas are flushed on a short one-shot 4ms timer armed by WM_INPUT
 // (immediate when a single input arrives), while a slower 25ms timer verifies
-// focus/clip state. Avoiding per-event heap allocations, unconditional
-// SetCursorPos calls, and 8ms wakeups keeps mouse input responsive under load.
+// focus/clip state and recenters the hidden cursor. lock/release commands post
+// an immediate tick so mode switches (OnCursorData show/hide) take effect at
+// once instead of waiting for the next timer tick. The raw input buffer is
+// allocated once to avoid per-event heap allocations under load.
 // The helper also releases automatically when the window is hidden,
 // minimized, not foreground, closed, or stdin reaches EOF.
 // Built by CI with csc.exe /target:winexe (Windows 10+, .NET Framework 4.x).
@@ -102,10 +104,10 @@ static class MouseLock
     const uint GA_ROOT = 2;
     const int TICK_MS = 25;
     const int FLUSH_MS = 4;
-    const int EDGE_RECENTER_PX = 24;
     const uint RAWINPUT_BUFFER_SIZE = 512;
     const uint WM_INPUT = 0x00FF;
     const uint WM_TIMER = 0x0113;
+    const uint WM_APP_TICK = 0x8001;
     const uint RID_INPUT = 0x10000003;
     const uint RIDEV_INPUTSINK = 0x00000100;
     const int MOUSE_MOVE_ABSOLUTE = 0x0001;
@@ -137,9 +139,6 @@ static class MouseLock
 
     [DllImport("user32.dll")]
     static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
-
-    [DllImport("user32.dll")]
-    static extern bool GetCursorPos(out POINT point);
 
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool SetCursorPos(int x, int y);
@@ -188,6 +187,9 @@ static class MouseLock
 
     [DllImport("user32.dll")]
     static extern IntPtr DispatchMessage(ref MSG msg);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
     static extern void PostQuitMessage(int exitCode);
@@ -364,6 +366,11 @@ static class MouseLock
             HandleRawInput(lParam);
             return IntPtr.Zero;
         }
+        if (msg == WM_APP_TICK)
+        {
+            Tick();
+            return IntPtr.Zero;
+        }
         if (msg == WM_TIMER)
         {
             if (wParam.ToInt64() == 2) FlushPendingDeltas();
@@ -496,22 +503,17 @@ static class MouseLock
                 applied = true;
                 lastRect = rect;
                 hadRect = true;
-                appliedRelative = relative;
-                if (relative) CenterCursor(rect);
             }
-            else if (relative)
+            // Relative camera mode (OnCursorData hide): Raw Input carries the
+            // movement, so pin the hidden OS cursor to the center of the
+            // picture every tick; it then never drifts toward an edge, and
+            // Win+Shift always reveals it at the center. Absolute cloud-cursor
+            // mode (OnCursorData show) only confines the cursor: never
+            // recenter and never capture raw deltas.
+            appliedRelative = relative;
+            if (relative)
             {
-                // Relative camera mode: Raw Input carries movement, so keep the
-                // cursor near the center by recentering only when it approaches
-                // a clip edge instead of calling SetCursorPos every tick.
-                appliedRelative = true;
-                RecenterIfNearEdge(rect);
-            }
-            else
-            {
-                // Absolute cloud-cursor mode (OnCursorData show): only confine
-                // the cursor; never recenter or capture raw deltas.
-                appliedRelative = false;
+                CenterCursor(rect);
             }
 
             lock (Gate)
@@ -568,17 +570,11 @@ static class MouseLock
         SetCursorPos(centerX, centerY);
     }
 
-    static void RecenterIfNearEdge(RECT rect)
+    static void PostTick()
     {
-        POINT point;
-        if (!GetCursorPos(out point)) return;
-        int marginX = Math.Min(EDGE_RECENTER_PX, Math.Max(0, (rect.Right - rect.Left) / 4));
-        int marginY = Math.Min(EDGE_RECENTER_PX, Math.Max(0, (rect.Bottom - rect.Top) / 4));
-        if (point.X <= rect.Left + marginX || point.X >= rect.Right - marginX ||
-            point.Y <= rect.Top + marginY || point.Y >= rect.Bottom - marginY)
-        {
-            CenterCursor(rect);
-        }
+        // Run Tick on the UI thread right away instead of waiting up to
+        // TICK_MS: a mode switch or release must recenter/capture immediately.
+        if (sinkWindow != IntPtr.Zero) PostMessage(sinkWindow, WM_APP_TICK, IntPtr.Zero, IntPtr.Zero);
     }
 
     static void ReadCommands()
@@ -619,6 +615,7 @@ static class MouseLock
                 captureActive = false;
                 quitRequested = true;
             }
+            PostTick();
             return;
         }
         if (command == "release")
@@ -631,6 +628,7 @@ static class MouseLock
                 pendingDx = 0;
                 pendingDy = 0;
             }
+            PostTick();
             return;
         }
         if (command == "lock" && parts.Length >= 2)
@@ -689,6 +687,7 @@ static class MouseLock
                 pendingDx = 0;
                 pendingDy = 0;
             }
+            PostTick();
         }
     }
 

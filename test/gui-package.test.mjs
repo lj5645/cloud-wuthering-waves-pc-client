@@ -724,10 +724,26 @@ test("game mouse confinement uses raw input centered in the video content rect w
   assert.match(helper, /const int FLUSH_MS = 4;/);
   assert.match(helper, /rawBuffer = Marshal\.AllocHGlobal\(\(int\)RAWINPUT_BUFFER_SIZE\);/);
   assert.match(helper, /GetRawInputData\(rawInput, RID_INPUT, rawBuffer, ref size, headerSize\)/);
-  assert.match(helper, /else if \(relative\)[\s\S]*?RecenterIfNearEdge\(rect\);/);
-  assert.match(helper, /static void RecenterIfNearEdge\(RECT rect\)[\s\S]*?GetCursorPos\(out point\)[\s\S]*?CenterCursor\(rect\);/);
+  assert.doesNotMatch(helper, /RecenterIfNearEdge|EDGE_RECENTER_PX|GetCursorPos/);
+  const tickBody = helper.slice(
+    helper.indexOf("static void Tick()"),
+    helper.indexOf("static bool applied = false;"),
+  );
+  assert.ok(tickBody.length > 0);
+  assert.match(
+    tickBody,
+    /appliedRelative = relative;\s*if \(relative\)\s*\{\s*CenterCursor\(rect\);\s*\}/,
+  );
+  assert.match(tickBody, /if \(relative\)\s*\{\s*captureActive = true;/);
   assert.match(helper, /if \(!want && appliedRelative\) CenterCursor\(lastRect\);/);
-  assert.match(helper, /if \(relative\)\s*\{\s*captureActive = true;/);
+  assert.match(helper, /static void PostTick\(\)[\s\S]*?PostMessage\(sinkWindow, WM_APP_TICK, IntPtr\.Zero, IntPtr\.Zero\);/);
+  assert.match(helper, /if \(msg == WM_APP_TICK\)\s*\{\s*Tick\(\);\s*return IntPtr\.Zero;\s*\}/);
+  const handleCommandBody = helper.slice(
+    helper.indexOf("static void HandleCommand"),
+    helper.indexOf("static bool TryParseRatio"),
+  );
+  assert.ok(handleCommandBody.length > 0);
+  assert.ok((handleCommandBody.match(/PostTick\(\);/g) || []).length >= 3);
   assert.match(helper, /SetTimer\(sinkWindow, new IntPtr\(1\), \(uint\)TICK_MS, IntPtr\.Zero\)/);
   assert.match(helper, /SetTimer\(sinkWindow, new IntPtr\(2\), \(uint\)FLUSH_MS, IntPtr\.Zero\)/);
   const rawInputBody = helper.slice(helper.indexOf("static void HandleRawInput"), helper.indexOf("static void DisarmFlushTimer"));
@@ -741,6 +757,10 @@ test("game mouse confinement uses raw input centered in the video content rect w
   assert.match(renderer, /void setMouseLockState\(true, \{ reason: "启动游戏默认锁定" \}\);/);
   assert.match(renderer, /function setMouseLockState\(locked,/);
   assert.match(renderer, /api\.setMouseLock\(\{ locked: targetLocked, rect: lockRect, mode: lockMode \}\)/);
+  assert.match(
+    renderer,
+    /if \(actual && lockMode === "absolute"\)\s*\{\s*logLine\("鼠标已限制在游戏画面内（云端光标显示中，按 Win\+Shift 可释放鼠标）"\);\s*\} else if \(actual\)\s*\{\s*logLine\("鼠标已居中锁定在游戏画面内（按 Win\+Shift 可释放鼠标，再按一次重新锁定）"\);/,
+  );
   assert.match(renderer, /state\.mouseLocked = targetLocked;\s*if \(runtime\) applyGameCursorStyle\(runtime\);/);
   assert.match(renderer, /function currentMouseLockRectPayload\(\)/);
   assert.match(renderer, /function currentMouseLockMode\(rt = runtime\)/);

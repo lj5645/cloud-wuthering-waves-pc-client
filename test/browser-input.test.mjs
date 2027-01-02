@@ -5,6 +5,7 @@ import {
   INPUT_DEVICE,
   INPUT_OP,
   INPUT_STATE,
+  LOCKED_MOUSE_OFFICIAL_SCALE,
   MOUSE_BUTTON_ACTIONS,
   OP_MAPPING_DEVICE,
   clampMovementDelta,
@@ -544,10 +545,11 @@ test("updateLockedMouseState splits batched raw deltas into clamped steps withou
     dx: 300,
     dy: -200,
   });
-  assert.equal(state.mouseX, 300);
-  assert.equal(state.mouseY, -200);
-  assert.equal(state.cursorX, 1260);
-  assert.equal(state.cursorY, 340);
+  // 300/-200 raw counts become 600/-400 after the official double handling.
+  assert.equal(state.mouseX, 600);
+  assert.equal(state.mouseY, -400);
+  assert.equal(state.cursorX, 1560);
+  assert.equal(state.cursorY, 140);
   assert.equal(initial.mouseX, 0);
   assert.equal(initial.cursorX, 960);
 });
@@ -564,8 +566,8 @@ test("updateLockedMouseState keeps accumulating relative camera deltas at the cu
   });
   assert.equal(state.cursorX, 999);
   assert.equal(state.cursorY, 0);
-  assert.equal(state.mouseX, 500);
-  assert.equal(state.mouseY, -500);
+  assert.equal(state.mouseX, 1000);
+  assert.equal(state.mouseY, -1000);
 
   // Repeated raw batches while the clipped cursor stays at the edge must
   // continue producing unbounded mouseX/mouseY for camera look.
@@ -579,8 +581,8 @@ test("updateLockedMouseState keeps accumulating relative camera deltas at the cu
   });
   assert.equal(state.cursorX, 999);
   assert.equal(state.cursorY, 0);
-  assert.equal(state.mouseX, 1000);
-  assert.equal(state.mouseY, -1000);
+  assert.equal(state.mouseX, 2000);
+  assert.equal(state.mouseY, -2000);
 });
 
 test("updateLockedMouseState scales clamped steps by the rendered video rect", () => {
@@ -589,15 +591,16 @@ test("updateLockedMouseState scales clamped steps by the rendered video rect", (
     gameHeight: 500,
     rectWidth: 500,
     rectHeight: 250,
-    dx: 200,
-    dy: -200,
+    dx: 100,
+    dy: -50,
   });
-  // Steps 127 + 73 scale by 2x to 254 + 146 = 400 virtual cursor pixels;
-  // X moves from 500 to 900 and Y clamps at the bottom edge (250 - 400 < 0).
+  // Raw 100/-50 becomes 200/-100; steps 127 + 73 scale by 2x to 254 + 146 =
+  // 400 virtual cursor pixels, and -100 scales to -200: X moves from 500 to
+  // 900, Y from 250 to 50.
   assert.equal(state.cursorX, 900);
-  assert.equal(state.cursorY, 0);
+  assert.equal(state.cursorY, 50);
   assert.equal(state.mouseX, 200);
-  assert.equal(state.mouseY, -200);
+  assert.equal(state.mouseY, -100);
 
   const unchanged = updateLockedMouseState(state, {
     gameWidth: 1000,
@@ -617,10 +620,10 @@ test("updateLockedMouseState scales clamped steps by the rendered video rect", (
   });
   assert.equal(fresh.gameWidth, 640);
   assert.equal(fresh.gameHeight, 360);
-  assert.equal(fresh.cursorX, 330);
-  assert.equal(fresh.cursorY, 200);
-  assert.equal(fresh.mouseX, 10);
-  assert.equal(fresh.mouseY, 20);
+  assert.equal(fresh.cursorX, 340);
+  assert.equal(fresh.cursorY, 220);
+  assert.equal(fresh.mouseX, 20);
+  assert.equal(fresh.mouseY, 40);
 
   const nonFinite = updateLockedMouseState(state, {
     gameWidth: 1000,
@@ -629,6 +632,25 @@ test("updateLockedMouseState scales clamped steps by the rendered video rect", (
     dy: Number.POSITIVE_INFINITY,
   });
   assert.equal(nonFinite, state);
+});
+
+test("updateLockedMouseState matches the official double-handled mouse stream", () => {
+  // The official SDK runs both pointerrawupdate and mousemove on the locked
+  // video element, so one raw count is sent twice; keep camera speed equal to
+  // the official web page.
+  assert.equal(LOCKED_MOUSE_OFFICIAL_SCALE, 2);
+  const state = updateLockedMouseState(createMouseState(1920, 1080), {
+    gameWidth: 1920,
+    gameHeight: 1080,
+    rectWidth: 1920,
+    rectHeight: 1080,
+    dx: 10,
+    dy: -5,
+  });
+  assert.equal(state.mouseX, 20);
+  assert.equal(state.mouseY, -10);
+  assert.equal(state.cursorX, 980);
+  assert.equal(state.cursorY, 530);
 });
 
 test("updateMouseState ignores non-finite movement and repairs non-finite accumulators", () => {
